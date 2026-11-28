@@ -40,8 +40,11 @@ test('native instruction → exact session pointer → production notification r
  const ready=queue.filter(e=>e.reference.includes('response-v1-'));assert.equal(ready.length,2);assert.equal(queue.some(e=>JSON.stringify(e).includes('END_ONE')),false);assert.equal(JSON.stringify(queue).includes('DO_NOT_DISCLOSE'),false);
  for(let i=0;i<2;i++){
   const result:any=await call('fleet_instruction_receipt',{requestId:'response-'+(i+1),refresh:true});assert.equal(result.receipt.truncated,true);assert.ok(Buffer.byteLength(result.receipt.result)<=4096);assert.equal(result.fullResponse.reference,ready[i].reference);assert.deepEqual(result.fullResponse.target,owner);
-  let cursor:string|undefined,text='';do{const p:any=await call('fleet_response_read',{...selectors,reference:ready[i].reference,...(cursor?{cursor}:{})});text+=p.text;cursor=p.nextCursor??undefined;if(!cursor){assert.equal(p.totalBytes,Buffer.byteLength(originals[i]));assert.equal(p.sourceSha256,responseHash(text));assert.equal(p.sourceState.state,'result');}}while(cursor);
+  const notification={...selectors,reference:ready[i].reference,notificationDeadline:ready[i].deadline};
+  const readArgs=i===0?{...selectors,reference:ready[i].reference}:notification;
+  let cursor:string|undefined,text='';do{const p:any=await call('fleet_response_read',{...readArgs,...(cursor?{cursor}:{})});text+=p.text;cursor=p.nextCursor??undefined;if(!cursor){assert.equal(p.totalBytes,Buffer.byteLength(originals[i]));assert.equal(p.sourceSha256,responseHash(text));assert.equal(p.sourceState.state,'result');}}while(cursor);
   assert.equal(text,originals[i]);
+  assert.deepEqual(await call('fleet_response_read',notification),{status:'already_read'});
  }
  const count=queue.length;await peer.settleTurn(ctx);await new Promise(r=>setTimeout(r,15));assert.equal(queue.length,count);assert.equal(delivered.length,2);
 });

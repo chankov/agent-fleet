@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {mkdtemp,mkdir,chmod,rm,symlink} from 'node:fs/promises';
 import {unlinkSync,symlinkSync} from 'node:fs';
@@ -8,7 +9,7 @@ import {join,dirname} from 'node:path';
 import {socketTempBase} from '../../../bin/test/helpers/test-temp.js';
 import {CodexUnixQueueRpc} from './lib/codex-unix-queue-rpc.ts';
 import {CodexDesktopQueueHost,desktopQueuePin,type DesktopQueueApproval} from './lib/codex-desktop-queue-host.ts';
-import {targetKey} from './lib/fleet-codex-instruction-store.ts';
+import {InstructionLedger,targetKey} from './lib/fleet-codex-instruction-store.ts';
 import {encodeQuestionReference,decodeQuestionReference} from '../../harnesses/lib/fleet-question-reference.ts';
 import {FleetCodexEventBridge,type AddressedFleetEvent} from '../../harnesses/lib/fleet-codex-event-bridge.ts';
 const require=createRequire(import.meta.url),{WebSocketServer}=require('ws');
@@ -45,7 +46,7 @@ async function fixture(t:any){
  const rpc=new CodexUnixQueueRpc({socketPath:path,timeoutMs:300});
  let approval:DesktopQueueApproval|null={binding,target,authorityRevision:1,confirmedUntil:Date.now()+60000,transportOrigin:'user_input',mappingEvidence:'externally_confirmed_loaded_desktop',daemonVersion:desktopQueuePin.daemon,desktopVersion:desktopQueuePin.desktop,addSchema:desktopQueuePin.addSchema,responseSchema:desktopQueuePin.responseSchema};
  const makeHost=()=>new CodexDesktopQueueHost({rpc,stateRoot:join(root,'event-state'),currentApproval:()=>approval});
- return {rpc,makeHost,methods,queued,override:(fn:(packet:any,ws:any)=>boolean)=>{override=fn;},rejectAdd:()=>{rejectAdd=true;},denyUpgrade:()=>{denyUpgrade=true;},consume:()=>queued.splice(0),upgrades:()=>upgrades,dropNext:()=>{drop=true;},hangInitialize:()=>{hangInitialize=true;},daemonLoadsTarget:()=>{daemonLoaded=true;},setApproval:(a:DesktopQueueApproval|null)=>{approval=a;},approval:()=>approval!,path};
+ return {root,rpc,makeHost,methods,queued,override:(fn:(packet:any,ws:any)=>boolean)=>{override=fn;},rejectAdd:()=>{rejectAdd=true;},denyUpgrade:()=>{denyUpgrade=true;},consume:()=>queued.splice(0),upgrades:()=>upgrades,dropNext:()=>{drop=true;},hangInitialize:()=>{hangInitialize=true;},daemonLoadsTarget:()=>{daemonLoaded=true;},setApproval:(a:DesktopQueueApproval|null)=>{approval=a;},approval:()=>approval!,path};
 }
 
 test('WS-over-Unix initialize then queue/add; explicit user origin and ACK is NOT model delivery',async t=>{
@@ -63,6 +64,8 @@ test('all addressed kinds carry references only, while an exact delivery probe r
  const f=await fixture(t),host=f.makeHost();
  for(const kind of ['message','question','permission'] as const)assert.equal((await host.deliverExternal(binding,event('kind-'+kind,kind),signal())).status,'queue_accepted');
  assert.deepEqual(f.queued.map(q=>JSON.parse(q.input[0].text.split('\n')[1]).kind),['message','question','permission']);
+ assert.match(f.queued[0].input[0].text,/Do not recap previous work/);
+ assert.match(f.queued[1].input[0].text,/presentQuestion.*status is present/);
  const e={...event('probe-only','message'),reference:'fleet:probe/probe-only'};
  assert.equal((await host.deliverExternal(binding,e,signal())).status,'queue_accepted');
  const p=JSON.parse(f.queued[3].input[0].text.split('\n')[1]);assert.equal(p.deliveryProbe,true);assert.equal(p.expectedReply,'FLEET_PROBE_ACK probe-only');assert.equal(p.humanApproval,false);
@@ -82,6 +85,26 @@ test('opaque question references pass bridge and real temp Unix queue packet wit
   assert.equal((await f.makeHost().deliverExternal(binding,e,signal()) as any).historical,true);assert.equal(f.queued.length,i+1);
  }
 });
+test('a packet queued before presentation guidance is recognized with its original client ID',async t=>{
+ const source=await fixture(t),upgraded=await fixture(t),e=event('already-queued','message');
+ await source.makeHost().deliverExternal(binding,e,signal());
+ const input=source.queued[0].input.map((item:any)=>({...item,text:item.text.split('\n').slice(0,3).join('\n')}));
+ const sha=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+ const digest=sha({binding,event:e,text:input[0].text});
+ const clientUserMessageId=sha({bindingId:binding.id,epoch:binding.epoch,eventId:e.id,digest});
+ const ledger=new InstructionLedger(join(upgraded.root,'event-state.desktop-events'));
+ const context={hostProfile:binding.hostInstance,principal:'fleet-event-queue',threadId:binding.threadId};
+ const receipt={status:'queue_accepted',submissionId:'legacy-submission',transportOrigin:'user_input'};
+ ledger.reserve(context,{requestId:e.id,target,digest});
+ ledger.markAttempt(context,e.id);
+ ledger.record(context,e.id,{state:'result',detail:'queue_ack_not_model_delivery',result:JSON.stringify(receipt),truncated:false});
+ upgraded.queued.push({id:receipt.submissionId,clientUserMessageId,input});
+ const host=upgraded.makeHost();
+ assert.deepEqual(await host.deliverExternal(binding,e,signal()),{...receipt,historical:true});
+ assert.equal((await host.reconcile(binding,e,signal())).status,'observed_in_queue');
+ assert.equal(upgraded.queued.length,1);
+});
+
 test('malformed encoded question references reject before metadata read or queue reservation',async t=>{
  const f=await fixture(t),host=f.makeHost();
  const encoded=(id:string)=>'fleet:question:v2/source/'+Buffer.from(id,'utf16le').toString('base64url');

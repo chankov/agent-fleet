@@ -77,8 +77,9 @@ export class ObservationBridge {
  constructor(options:{authorization:ReadAuthorization;reader:ObservationReader;now?:()=>number}) {
   this.#authorization=options.authorization;this.#read=options.reader;this.#now=options.now??Date.now;
  }
- async observe(context:unknown,selectors:unknown) {
+ async observe(context:unknown,selectors:unknown,expectedTarget?:TargetEpoch) {
   const before=await this.#authorization.checkAllowedReadTarget(context,selectors);
+  if(expectedTarget&&!same(before.target,expectedTarget))throw new ReadonlyFleetError('TARGET_CHANGED');
   let raw:unknown;try{raw=await this.#read({...before.target});}catch{raw={target:before.target,observedAt:new Date(this.#now()).toISOString(),transcript:missing(),questionState:missing()};}
   // Always revalidate after I/O. No source content survives revoke/epoch changes.
   const after=await this.#authorization.checkAllowedReadTarget(context,selectors);
