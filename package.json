@@ -251,6 +251,6 @@
     "extensions": [
       "./.pi/harnesses/ask-user-remote/index.ts"
     ],
-    "image": "https://raw.githubusercontent.com/chankov/agent-fleet/main/docs/assets/branding/agent-fleet-logo-white-v1.png"
+    "image": "https://raw.githubusercontent.com/chankov/agent-fleet/main/docs/assets/branding/agent-fleet-logo-dark-v2.png"
   }
 }

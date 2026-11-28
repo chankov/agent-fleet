@@ -1,24 +1,26 @@
 # Agent Fleet brand assets
 
-![Agent Fleet — Many agents. One direction.](agent-fleet-logo-white-v1.png)
+![Agent Fleet](agent-fleet-logo-dark-v2.png)
 
 The fleet emblem represents specialist agents moving in one shared direction.
 The project slogan is **Many agents. One direction.**
 
 | Asset | Use |
 | --- | --- |
-| [Logo on white](agent-fleet-logo-white-v1.png) | Default for documentation, GitHub, npm and the Pi package gallery; the opaque background keeps the dark lettering readable in light and dark page themes. |
-| [Transparent logo](agent-fleet-logo-v1.png) | Presentations and layouts with a controlled light background. |
+| [Dark logo, v2](agent-fleet-logo-dark-v2.png) | Default for documentation, GitHub, npm and the Pi package gallery: the fleet emblem over the `$ Agent Fleet` terminal wordmark. The opaque dark background keeps it readable in light and dark page themes. |
+| [Logo on white, v1](agent-fleet-logo-white-v1.png) | Previous default, with the slogan. Kept because the READMEs of earlier published versions link to it. |
+| [Transparent logo, v1](agent-fleet-logo-v1.png) | Previous logo for layouts with a controlled light background. |
 
-Both PNGs are 2172 × 724 pixels (3:1). Preserve their aspect ratio and clear
-space. Use the full wordmark and slogan at a readable size.
+The v2 PNG is 1254 × 1254 pixels (1:1); the v1 PNGs are 2172 × 724 (3:1).
+Preserve the aspect ratio and clear space, and show the wordmark at a readable
+size.
 
 ## Distribution
 
 The root README and installation guides use this absolute public image URL:
 
 ```text
-https://raw.githubusercontent.com/chankov/agent-fleet/main/docs/assets/branding/agent-fleet-logo-white-v1.png
+https://raw.githubusercontent.com/chankov/agent-fleet/main/docs/assets/branding/agent-fleet-logo-dark-v2.png
 ```
 
 An absolute URL avoids depending on the host page's relative URL resolution.

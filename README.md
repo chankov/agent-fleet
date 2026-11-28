@@ -4,7 +4,7 @@ For a separate Fleet workspace and session-scoped `--worktree` selection, see
 [the worktree targeting guide](docs/session-worktree-targeting.md).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/chankov/agent-fleet/main/docs/assets/branding/agent-fleet-logo-white-v1.png" alt="Agent Fleet — Many agents. One direction." width="800">
+  <img src="https://raw.githubusercontent.com/chankov/agent-fleet/main/docs/assets/branding/agent-fleet-logo-dark-v2.png" alt="Agent Fleet" width="360">
 </p>
 
 [![npm](https://img.shields.io/npm/v/%40chankov%2Fagent-fleet)](https://www.npmjs.com/package/@chankov/agent-fleet)
