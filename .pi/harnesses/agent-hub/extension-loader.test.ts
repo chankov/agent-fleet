@@ -386,6 +386,13 @@ test("capture JSON times out with bounded diagnostics for persistent malformed d
 // fleet budget, verification and compaction add their own pack on top of it, and
 // the recommended fleet surface keeps its System 1 allowance above that.
 const RECOMMENDED_SYSTEM1_ALLOWANCE = 6_000;
+//
+// 2026-11-29 (docs/prds PRD-af-goal, decision D2, approved by the maintainer): the
+// propose_goal tool is in every operator catalog, so a goal can be set in plain words
+// in any language without a keyword gate. Its schema measured 556 chars; this
+// allowance covers that tool and nothing else. pause_goal is listed only while a goal
+// is held, so it is not part of these fresh-session profiles.
+const GOAL_TOOL_ALLOWANCE = 600;
 const budgetProfiles = [
 		{ name: "greeting", message: "hello", maxChars: 20_000, expectedTool: "ask_user" },
 		{ name: "direct", message: "Fix the parser and run its tests.", maxChars: 20_000, expectedTool: "read" },
@@ -514,9 +521,9 @@ for (const mode of ["off", "recommended"] as const) {
 			// Fleet is always active, so recommended System 1 adds dispatch_triage on every profile.
 			assert.equal(measured.active.includes("dispatch_triage"), mode === "recommended");
 			const effective = measured.promptChars + measured.schemaChars;
-			const maxChars = mode === "recommended"
+			const maxChars = GOAL_TOOL_ALLOWANCE + (mode === "recommended"
 				? ("recommendedMaxChars" in profile ? profile.recommendedMaxChars : profile.maxChars + RECOMMENDED_SYSTEM1_ALLOWANCE)
-				: profile.maxChars;
+				: profile.maxChars);
 			t.diagnostic(`${mode}/${profile.name} effective chars=${effective} of ${maxChars} (prompt ${measured.promptChars}, schemas ${measured.schemaChars})`);
 			assert.ok(effective <= maxChars,
 				`${profile.name} effective chars=${effective} > ${maxChars} (prompt ${measured.promptChars}; largest schemas ${JSON.stringify(measured.largest)})`);

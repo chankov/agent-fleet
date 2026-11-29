@@ -9,10 +9,9 @@ export interface GoalToolPorts {
 }
 
 export const PROPOSE_GOAL_DESCRIPTION =
-	"Propose a Hub goal: the human's completion condition for the current task, checked by the Hub against the assertion ledger and the process obligations. " +
-	"Call it when the human (or a request you relay) asks to keep working until something holds, in any language. " +
-	"Declare the checklist first with set_assertions; the human then confirms condition and checklist once. Only that human answer activates a goal; " +
-	"you cannot activate, clear or mark it met.";
+	"Propose a Hub goal: the human's completion condition, checked against the assertion ledger and process obligations. " +
+	"Use it when asked, in any language, to keep working until something holds; declare the checklist with set_assertions first. " +
+	"The human confirms once. Only that human answer activates a goal; you cannot activate, clear or mark it met.";
 
 /** The model's one goal entry point. Activation stays a correlated human decision (goal-runtime.ts). */
 export function registerGoalTools(pi: ExtensionAPI, ports: GoalToolPorts): void {
@@ -21,7 +20,7 @@ export function registerGoalTools(pi: ExtensionAPI, ports: GoalToolPorts): void 
 		label: "Propose Goal",
 		description: PROPOSE_GOAL_DESCRIPTION,
 		parameters: Type.Object({
-			condition: Type.String({ description: `The completion condition in the human's words (≤${GOAL_CONDITION_MAX_CHARS} chars).` }),
+			condition: Type.String({ description: `The condition, in the human's words (≤${GOAL_CONDITION_MAX_CHARS} chars).` }),
 		}),
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const result = await ports.propose(String((params as { condition?: unknown }).condition ?? ""), ctx, signal);

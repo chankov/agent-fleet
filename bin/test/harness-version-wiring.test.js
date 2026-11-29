@@ -23,7 +23,9 @@ test("all three target entrypoints import and register their local version modul
 
 test("agent-hub custom footer renders the local version before model without the team", () => {
 	const source = readFileSync(join(root, ".pi", "harnesses", "agent-hub", "prompts", "session-start.ts"), "utf8");
-	assert.match(source, /deps\.renderLeft\(theme, deps\.version, model, think\)/);
+	// The widest layout carries the version; narrower ones drop it before the model (8d5adba).
+	assert.match(source, /\{ version: deps\.version, right: fleetHint/);
+	assert.match(source, /deps\.renderLeft\(theme, layout\.version, model, think\)/);
 	assert.doesNotMatch(source, /renderLeft\([^)]*activeTeamName/);
 });
 
