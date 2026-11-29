@@ -201,7 +201,7 @@ import { createAgentStateFactory } from "./context/agent-state.ts";
 import { createBudgetContext, createSessionTotals, freshTurnReport, type TurnReport } from "./context/budgets.ts";
 import { createAssertionsArtifactsContext, type Assertion, type InputArtifactPreview } from "./context/assertions-artifacts.ts";
 import { ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot, bootstrapLegacyAssertionLedger, restoreAssertionLedger } from "./context/assertion-journal.ts";
-import { createGoalController, createGoalLoop, createGoalStore, goalAfterLedgerChange, goalAfterTaskChange, isLiveGoal, type GoalLoopState } from "./goal-runtime.ts";
+import { createGoalController, createGoalLoop, createGoalStore, goalAfterLedgerChange, goalAfterTaskChange, isLiveGoal, operatorPause, type GoalLoopState } from "./goal-runtime.ts";
 import { registerGoalTools } from "./tools/goal.ts";
 import { goalRequestText, registerGoalCommand } from "./commands/goal.ts";
 import { evaluateGoal, goalFingerprint, type GoalEvaluation } from "./goal.ts";
@@ -625,7 +625,11 @@ export default function (pi: ExtensionAPI) {
 	// Mutable ownership remains here; the extracted runtime receives explicit ports.
 	let assertions: Assertion[] = [];
 	// The human-confirmed Hub goal over this ledger (docs/prds/PRD-af-goal.md); journaled like the ledger.
-	const goalStore = createGoalStore({ append: (type, data) => pi.appendEntry(type, data), now: () => Date.now(), onChange: () => refreshGoalView() });
+	const goalStore = createGoalStore({ append: (type, data) => pi.appendEntry(type, data), now: () => Date.now(), onChange: goal => { if (goal?.status === "achieved") achievedGoalShown = goal.goalId; refreshGoalView(); } });
+	// An achieved goal stays on screen until the human next types something.
+	let achievedGoalShown: string | null = null;
+	// Whether pause_goal is listed: only while a goal is held for the task.
+	let goalToolsHeld = false;
 	// The evaluated goal for painting; refreshed on goal, ledger and process changes and at turn end.
 	let goalViewCache: { view: Omit<GoalViewModel, "elapsedMs">; confirmedAt: number } | null = null;
 	// The task a goal proposal asked the ledger tools for (propose_goal on an empty ledger).
@@ -1105,6 +1109,7 @@ export default function (pi: ExtensionAPI) {
 		getHerdrReady: () => herdrFleetReady, getAskUserAvailable: () => askUserAvailable,
 		getIdentityLabel: () => identity ? `${identity.name}@${identity.project}` : null,
 		getTaskTier: () => taskTier, getPendingOperations: pendingCapabilityOperations,
+		getGoalHeld: () => { const goal = goalStore.current(); return isLiveGoal(goal) && goal.taskId === noProgress.taskId(); },
 		getGoalLease: () => { const goal = goalStore.current(); return goalLeaseTaskId === noProgress.taskId() || (isLiveGoal(goal) && goal.taskId === noProgress.taskId()); },
 		getContextState: capabilityContextState, getActiveTools: () => pi.getActiveTools(), setActiveTools: tools => pi.setActiveTools(tools),
 		recordToolCatalog: recordToolCatalogChange,
@@ -1377,17 +1382,22 @@ export default function (pi: ExtensionAPI) {
 		store: goalStore, taskId: () => noProgress.taskId(), assertions: () => assertions, evaluate: goalState, block: goalBlock,
 		send: message => pi.sendUserMessage(message),
 		notify: (ctx, message, level) => { try { ctx.ui.notify(message, level); } catch { /* print mode */ } },
+		humanInput: () => { if (achievedGoalShown) { achievedGoalShown = null; refreshGoalView(); } },
 		now: () => Date.now(),
 	});
 	/** Evaluate once and cache: painting the panel never computes a revision. */
 	function refreshGoalView(): void {
 		const goal = goalStore.current();
-		if (!isLiveGoal(goal) || goal.taskId !== noProgress.taskId()) goalViewCache = null;
+		const ownTask = !!goal && goal.taskId === noProgress.taskId();
+		const shown = ownTask && (isLiveGoal(goal) || (goal!.status === "achieved" && achievedGoalShown === goal!.goalId)) ? goal! : null;
+		if (!shown) goalViewCache = null;
 		else {
 			const evaluation = goalEvaluation();
-			goalViewCache = { confirmedAt: goal.confirmedAt, view: { status: goal.status === "paused" ? "paused" : "active", ...(goal.pause ? { pauseReason: goal.pause.reason } : {}),
-				rows: evaluation.rows.map(({ key, kind, label, status }) => ({ key, kind, label, status })), done: evaluation.done, total: evaluation.total, continuations: goal.continuations } };
+			goalViewCache = { confirmedAt: shown.confirmedAt, view: { status: shown.status === "paused" ? "paused" : shown.status === "achieved" ? "achieved" : "active", ...(shown.pause ? { pauseReason: shown.pause.reason } : {}),
+				rows: evaluation.rows.map(({ key, kind, label, status }) => ({ key, kind, label, status })), done: evaluation.done, total: evaluation.total, continuations: shown.continuations } };
 		}
+		const held = ownTask && isLiveGoal(goal);
+		if (held !== goalToolsHeld) { goalToolsHeld = held; try { workModePolicy.refreshCapabilities(); applyWorkModeTools(); } catch { /* the next turn applies it */ } }
 		try { gridUI.updateWidget(); } catch { /* the panel repaints on the next refresh */ }
 	}
 	registerGoalCommand(pi, {
@@ -1403,6 +1413,7 @@ export default function (pi: ExtensionAPI) {
 	registerGoalTools(pi, {
 		// Turn provenance beyond the human prompt arrives with external goal requests (PLAN-af-goal task 11).
 		propose: (condition, ctx, signal) => goalController.propose({ condition, source: { kind: "prompt", label: "human prompt" } }, ctx, signal),
+		pause: reason => operatorPause(goalStore, noProgress.taskId(), reason, Date.now()),
 	});
 	registerSetTaskTier(pi, toolCtx);
 	registerVerificationContract(pi, toolCtx);

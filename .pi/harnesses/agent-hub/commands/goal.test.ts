@@ -120,3 +120,16 @@ test("/af-goal is registered with completions for its controls", async () => {
 	assert.deepEqual(registered.getArgumentCompletions("").length, 4);
 	assert.equal(registered.getArgumentCompletions("tests pass"), null);
 });
+
+test("/af-goal resume evaluates the goal at once; a refused resume does not", async () => {
+	const kicked: string[] = [];
+	const h = harness({ goal: pausedGoal(goal(), "operator_report", "The operator paused: blocked", 0) });
+	const ports = { afterActivation: () => kicked.push("kick") };
+	const ctx = { ui: { notify() {} } } as never;
+	const live = h.store.current()!;
+	await handleGoalCommand("resume", ctx, { store: h.store, controller: {} as never, taskId: () => TASK, evaluate: () => ({}) as never, requestFromOperator() {}, resumeBlocked: () => null, now: () => 1, ...ports });
+	assert.deepEqual([h.store.current()?.status, kicked], ["active", ["kick"]]);
+	const held = harness({ goal: live });
+	await handleGoalCommand("resume", ctx, { store: held.store, controller: {} as never, taskId: () => TASK, evaluate: () => ({}) as never, requestFromOperator() {}, resumeBlocked: () => "a hold", now: () => 1, ...ports });
+	assert.deepEqual([held.store.current()?.status, kicked.length], ["paused", 1]);
+});

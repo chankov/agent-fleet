@@ -105,6 +105,7 @@ export async function handleGoalCommand(args: string | undefined, ctx: Extension
 			if (blocked) { ctx.ui.notify(`The Hub goal stays paused: ${blocked}`, "warning"); return; }
 			const { pause: _pause, ...rest } = live;
 			save({ ...rest, status: "active", unchangedTurns: 0, updatedAt: ports.now() }, "Hub goal resumed.");
+			if (ports.store.current()?.status === "active") ports.afterActivation?.(ctx);
 			return;
 		}
 		case "clear":

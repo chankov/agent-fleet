@@ -56,3 +56,16 @@ test("a goal lease activates the ledger tools as goal-active, without overriding
 	assert.equal(resolveCapabilityPacks({ ...input, goal: true, userText: "verify the parity" }).reasons.verification, "explicit-verification");
 	assert.equal(resolveCapabilityPacks({ ...input, goal: true, taskPacks: ["verification"] as never[] }).reasons.verification, "task-retained");
 });
+
+test("pause_goal is listed only while a goal is held and reports the pause", async () => {
+	const base = { baselineTools: ["read", "pause_goal"], comsReady: false, herdrReady: false, askUserAvailable: true, capabilityPacks: ["core"] as const };
+	assert.equal(resolveWorkModeTools({ ...base, capabilityPacks: [...base.capabilityPacks] }).includes("pause_goal"), false, "not in a fresh session, and not leaked through the baseline");
+	assert.ok(resolveWorkModeTools({ ...base, capabilityPacks: [...base.capabilityPacks], goalHeld: true }).includes("pause_goal"));
+	const tools = new Map<string, any>();
+	registerGoalTools({ registerTool: (tool: any) => tools.set(tool.name, tool) } as never, { propose: async () => ({}) as never, pause: reason => ({ status: "paused", message: `paused: ${reason}` }) });
+	const pause = tools.get("pause_goal");
+	assert.deepEqual(Object.keys(pause.parameters.properties), ["reason"]);
+	assert.match(pause.description, /only the human resumes or clears it/);
+	const result = await pause.execute("p", { reason: "review needs a decision" });
+	assert.deepEqual([result.details, result.content[0].text], [{ status: "paused" }, "paused: review needs a decision"]);
+});

@@ -396,3 +396,44 @@ test("settlement runs the goal last and passes whether the run was aborted", asy
 	await events.get("agent_settled")!(undefined, {});
 	assert.deepEqual(order, ["monitor", "peer", "pressure", "queued", "goal:true", "monitor", "peer", "pressure", "queued", "goal:false", "monitor", "peer", "pressure", "queued", "goal:false"]);
 });
+
+// ── Pause, resume and the human (PLAN-af-goal task 10) ───────────────────────
+
+import { readFileSync } from "node:fs";
+import { operatorPause } from "./goal-runtime.ts";
+
+test("pause_goal pauses a held goal with a cleaned reason; it cannot resume, and refuses when there is nothing to pause", () => {
+	const { s } = store();
+	assert.equal(operatorPause(s, TASK, "x", 1).status, "refused", "no goal");
+	s.commit(goal());
+	assert.equal(operatorPause(s, "task-2", "x", 1).status, "refused", "another task");
+	assert.equal(operatorPause(s, TASK, " \n\t ", 1).status, "refused", "no reason");
+	const paused = operatorPause(s, TASK, "the review\x1b[2J needs\na human\x07 decision", 5);
+	assert.equal(paused.status, "paused");
+	assert.match(paused.message, /only the human resumes it with \/af-goal resume/);
+	assert.deepEqual(s.current()?.pause, { reason: "operator_report", detail: "The operator paused: the review [2J needs a human decision" });
+	assert.equal(operatorPause(s, TASK, "again", 6).status, "refused", "already paused");
+});
+
+test("a human input resets the no-progress count and tells the host; extension input does not", () => {
+	let human = 0;
+	const { s } = store();
+	const loop = createGoalLoop({ store: s, taskId: () => TASK, assertions: () => ledger, evaluate: () => { throw new Error("not used"); }, block: () => null,
+		send() {}, notify() {}, humanInput: () => { human++; }, now: () => 77 });
+	s.commit(goal({ unchangedTurns: 1 }));
+	loop.onInput("still there?", "extension", "continue");
+	assert.deepEqual([s.current()?.unchangedTurns, human], [1, 0]);
+	loop.onInput("keep going", "interactive", "continue");
+	assert.deepEqual([s.current()?.unchangedTurns, s.current()?.updatedAt, human], [0, 77, 1]);
+	loop.onInput("held while compacting", "rpc", "handled");
+	assert.equal(human, 2, "the human spoke even when the Hub holds the text for later");
+});
+
+test("an automatic turn never lifts a no-progress fence: only human input reaches the release", () => {
+	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+	const accepted = source.slice(source.indexOf("onAcceptedInput: (text, source, replayed) => {"));
+	const early = accepted.indexOf('if ((source === "extension" && !replayed) || !text.trim()) return;');
+	const release = accepted.indexOf("noProgress.releaseUserInterrupts()");
+	assert.ok(early > 0 && release > early, "extension input returns before the interrupt release");
+	assert.match(source, /return \{ action: goalLoop\.onInput\(event\.text \?\? "", event\.source, outcome\.action\) \};/);
+});

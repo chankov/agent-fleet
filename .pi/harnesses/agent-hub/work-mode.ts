@@ -18,6 +18,8 @@ export const ORCHESTRATION_TOOLS = [...FLEET_TOOLS, ...VERIFICATION_TOOLS] as co
 
 /** Hub goal (docs/prds/PRD-af-goal.md): proposing is always available; only a human activates. */
 export const GOAL_TOOLS = ["propose_goal"] as const;
+/** Listed only while a goal is held for the task. */
+export const HELD_GOAL_TOOLS = ["pause_goal"] as const;
 
 export const COMS_TOOLS = ["coms_list", "coms_send", "coms_get", "coms_await"] as const;
 
@@ -33,6 +35,7 @@ const CONDITIONAL_TOOLS = new Set<string>([...COMS_TOOLS, ...HERDR_TOOLS, "ask_u
 const HUB_OWNED_TOOLS = new Set<string>([
 	...ORCHESTRATION_TOOLS,
 	...GOAL_TOOLS,
+	...HELD_GOAL_TOOLS,
 	...CONDITIONAL_TOOLS,
 	"filesystem",
 	"ask_system1",
@@ -105,6 +108,8 @@ export function resolveWorkModeTools(options: {
 	triageEnabled?: boolean;
  /** Recovery is exposed only while the guard has a continuable operation. */
  recoveryAvailable?: boolean;
+	/** A Hub goal is active or paused for the current task. */
+	goalHeld?: boolean;
 	/** Approved parent-only advisory consumer; default off. */
 	agenticAskEnabled?: boolean;
  fileDiscoveryEnabled?: boolean;
@@ -125,6 +130,7 @@ export function resolveWorkModeTools(options: {
 	if (packs.has("core") && options.askUserAvailable) tools.push("ask_user");
 	// A goal can be set in plain words, in any language: no keyword gate (D2).
 	if (packs.has("core")) tools.push(...GOAL_TOOLS);
+	if (packs.has("core") && options.goalHeld === true) tools.push(...HELD_GOAL_TOOLS);
 	if (packs.has("core") && options.agenticAskEnabled === true) tools.push("ask_system1");
  if (packs.has("core") && options.fileDiscoveryEnabled === true) tools.push("ask_system1_files");
 	if (packs.has("compaction")) tools.push("request_compaction");

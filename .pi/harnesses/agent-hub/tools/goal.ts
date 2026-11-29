@@ -6,7 +6,10 @@ import { GOAL_CONDITION_MAX_CHARS } from "../goal.ts";
 
 export interface GoalToolPorts {
 	propose(condition: string, ctx: ExtensionContext, signal?: AbortSignal): Promise<GoalProposal>;
+	pause(reason: string): { status: "paused" | "refused"; message: string };
 }
+
+export const PAUSE_GOAL_DESCRIPTION = "Pause the Hub goal when you cannot make progress, with the reason. The Hub stops starting turns for it; only the human resumes or clears it.";
 
 export const PROPOSE_GOAL_DESCRIPTION =
 	"Propose a Hub goal: the human's completion condition, checked against the assertion ledger and process obligations. " +
@@ -34,6 +37,20 @@ export function registerGoalTools(pi: ExtensionAPI, ports: GoalToolPorts): void 
 		renderCall(args, theme) {
 			const condition = String((args as { condition?: unknown }).condition ?? "");
 			return new Text(theme.fg("toolTitle", theme.bold("propose_goal ")) + theme.fg("dim", condition.length > 70 ? `${condition.slice(0, 69)}…` : condition), 0, 0);
+		},
+	});
+	pi.registerTool({
+		name: "pause_goal",
+		label: "Pause Goal",
+		description: PAUSE_GOAL_DESCRIPTION,
+		parameters: Type.Object({ reason: Type.String({ description: "Why the goal cannot progress, in one sentence." }) }),
+		async execute(_toolCallId, params) {
+			const result = ports.pause(String((params as { reason?: unknown }).reason ?? ""));
+			return { content: [{ type: "text", text: result.message }], details: { status: result.status } };
+		},
+		renderCall(args, theme) {
+			const reason = String((args as { reason?: unknown }).reason ?? "");
+			return new Text(theme.fg("toolTitle", theme.bold("pause_goal ")) + theme.fg("dim", reason.length > 70 ? `${reason.slice(0, 69)}…` : reason), 0, 0);
 		},
 	});
 }

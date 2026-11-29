@@ -209,7 +209,7 @@ export function goalContinuationText(goal: GoalRecord, evaluation: GoalEvaluatio
 		`Open: ${open.join(" · ") || "none"}`,
 		`Process next step: ${verdict.admissibleNextAction}`,
 		"Continue the same authorized task. Do not restart finished work or redispatch pending operations.",
-		"If you need a human decision, ask it with ask_user instead of ending the turn.",
+		"If you need a human decision, ask it with ask_user; if you cannot make progress, call pause_goal with the reason instead of ending the turn.",
 	].join("\n");
 }
 

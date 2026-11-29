@@ -116,11 +116,26 @@ export function goalAfterTaskChange(goal: GoalRecord | null, taskId: string, now
 	return { ...rest, status: "superseded", updatedAt: now };
 }
 
+// ── The operator's one control: pause with a reason ──────────────────────────
+
+const clean = (value: string, max: number) => value.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+
+/** The model may stop the loop; it can never resume, clear or complete it. */
+export function operatorPause(store: GoalStore, taskId: string, reason: string, now: number): { status: "paused" | "refused"; message: string } {
+	const goal = store.current();
+	if (!isLiveGoal(goal) || goal.taskId !== taskId) return { status: "refused", message: "No Hub goal is held for this task." };
+	if (goal.status === "paused") return { status: "refused", message: `The Hub goal is already paused (${goal.pause?.reason}). Only the human resumes it.` };
+	const why = clean(reason, 300);
+	if (!why) return { status: "refused", message: "Give the reason the goal cannot progress, in one sentence." };
+	const saved = store.commit(pausedGoal(goal, "operator_report", `The operator paused: ${why}`, now), { adoptOnFailure: true });
+	return { status: "paused", message: `The Hub goal is paused${saved.ok ? "" : " (held in memory only)"}. Tell the human what blocks it; only the human resumes it with /af-goal resume.` };
+}
+
 // ── Proposal and the one human decision ──────────────────────────────────────
 
 export type GoalSource = GoalRecord["source"];
 export const LIVE_GOAL_STATUSES: readonly GoalStatus[] = ["active", "paused"];
-export const isLiveGoal = (goal: GoalRecord | null | undefined): goal is GoalRecord => !!goal && LIVE_GOAL_STATUSES.includes(goal.status);
+export const isLiveGoal = (goal: GoalRecord | null | undefined): goal is GoalRecord & { status: "active" | "paused" } => !!goal && LIVE_GOAL_STATUSES.includes(goal.status);
 
 export interface GoalControllerPorts {
 	store: GoalStore;
@@ -238,6 +253,8 @@ export interface GoalLoopPorts {
 	/** Start the follow-up turn: a user-role message, so the operator prompt applies (goal-pi.integration.test.ts). */
 	send(message: string, ctx: ExtensionContext): void;
 	notify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error"): void;
+	/** Something the human typed reached input. */
+	humanInput?(): void;
 	now(): number;
 }
 
@@ -295,7 +312,14 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 				goalTurn = true;
 				return "continue";
 			}
-			if (source !== "extension" && action === "continue") goalTurn = false;
+			if (source !== "extension") {
+				// The human spoke: what follows is not the goal's own turn, and the
+				// no-progress count starts over.
+				if (action === "continue") goalTurn = false;
+				const goal = ports.store.current();
+				if (isLiveGoal(goal) && goal.unchangedTurns > 0) ports.store.commit({ ...goal, unchangedTurns: 0, updatedAt: ports.now() }, { adoptOnFailure: goal.status === "paused" });
+				ports.humanInput?.();
+			}
 			return action;
 		},
 		outstanding: () => outstanding,
