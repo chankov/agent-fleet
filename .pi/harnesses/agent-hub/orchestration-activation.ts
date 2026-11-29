@@ -30,6 +30,8 @@ export function activeOrchestrationHandoff(input: {
 	exitCode: number;
 	command?: string;
 	testsExecuted?: number;
+	/** Current-revision test invocations observed by the native runtime. */
+	reviewTests?: { command: string; exitCode: number }[];
 	model?: string;
 	elapsedMs?: number;
 	questions: string[];
@@ -53,8 +55,12 @@ export function activeOrchestrationHandoff(input: {
 		revision: input.review?.beforeRevision ?? (input.revision || "unknown"),
 		scope: input.scope,
 		changes: input.changes,
-		commands: input.command ? [{ command: input.command, exitCode: input.exitCode }] : [],
-		tests: { executed: input.testsExecuted ?? 0, passed: 0, failed: 0 },
+		commands: input.reviewTests ?? (input.command ? [{ command: input.command, exitCode: input.exitCode }] : []),
+		tests: input.reviewTests ? {
+			executed: input.reviewTests.length,
+			passed: input.reviewTests.filter(test => test.exitCode === 0).length,
+			failed: input.reviewTests.filter(test => test.exitCode !== 0).length,
+		} : { executed: input.testsExecuted ?? 0, passed: 0, failed: 0 },
 		evidenceRefs: reviewRefs,
 		openAssertions: input.questions,
 		observedRevision: input.revision || "unknown",

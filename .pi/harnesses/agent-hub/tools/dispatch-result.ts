@@ -69,7 +69,7 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 	const system1Questions = extractSystem1Questions(result.output);
 	const system1Notice = sameTask ? system1QuestionNotice(p.agent, system1Questions, d.isAskSystem1Active?.() === true) : null;
 	if (system1Notice) notices.push(system1Notice);
-	notices.push("Orchestration handoff is in details.orchestration. Start from its manifest; reread a file only when it is missing, stale, or conflicting. A wide review closes only with a full regression marker. Model routing was not changed.");
+	notices.push("Orchestration handoff is in details.orchestration. Start from its manifest; reread a file only when it is missing, stale, or conflicting. Wide review requires full regression evidence. Model routing was not changed.");
 	if (researchRounds.length) notices.push(`ℹ ${p.agent} auto-paused for research ${researchRounds.length} round(s); ${answered} question(s) answered by read-only helpers. Findings were saved under ${safePathWithin(s.getSessionDir(), "findings")} and read by the agent directly — they are NOT inlined here.`);
 	if (unresolved.length && researchRounds.length >= MAX_AUTO_RESEARCH_ROUNDS) notices.push(`⚠ ${p.agent} still requests research (${unresolved.length} question(s)) but the auto-research budget is exhausted. Run spawn_research yourself and re-dispatch with the findings, or simplify the task.`);
 	if (returnPath) notices.push(`Full specialist output: ${returnPath}`);
@@ -94,6 +94,10 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 	if (state && d.contextPressure(state.contextPct)) notices.push(`⚠ ${d.displayName(state.def.name)} context at ${Math.ceil(state.contextPct)}% — consider /af-agents-restart ${state.def.name} (state lives in the artifacts/ledger, a restart is cheap).`);
 	const scopeViolations = scopeResult(p, observation); const scopeNotice = scopeNoticeText(scopeViolations); if (scopeNotice) notices.push(scopeNotice.trim());
 	const reviewForHandoff = isSourceReview ? reviewEvidence ?? { status: "preliminary" as const, beforeRevision: p.beforeRevision } : undefined;
+	const reviewTests = p.access.reviewMode === "run-checks" ? runtimeResult.verification.checks.flatMap(check =>
+		check.kind === "test" && (check.status === "passed" || check.status === "failed") &&
+		(check.status === "failed" || receipts.independentEvidence.has(`test:${check.command[0]}`)) && check.exitCode !== null
+			? [{ command: check.command[0], exitCode: check.exitCode }] : []) : undefined;
 	const finding = isReviewPersona(p.agent) ? findingBudgetNotice(p.agent, blockingFindingCap(s.getTaskTier()), countReviewFindings(result.output)) || "" : ""; if (finding) notices.push(finding.trim());
 	const docs = docsLaneNotice(p.agent, p.scopeGlobs, processVerdict?.obligations?.review?.status === "open"); if (docs) notices.push(docs);
 	const contract = contractNoticeText(contractNotices); const extraction = returnExtracted ? "ℹ The specialist declared no structured return. The block below was EXTRACTED from its report by a cheap read-only pass — weaker than a declared return. Verify the named evidence before you gate on it." : "";
@@ -173,6 +177,7 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 				questions,
 				evidenceRefs: runtimeResult.verification.evidenceRefs,
 				review: reviewForHandoff,
+				reviewTests,
 				approvedPlan: !!s.getProcessState?.().plan?.evidenceRef,
 				risk: s.getProcessState?.().risk === "high" ? "high" : "low",
 				scopeBreadth: s.getProcessState?.().scope === "wide" ? "wide" : "narrow",

@@ -287,7 +287,7 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
 	s.getSessionTotals().dispatches++; d.budget.updateModeStatus();
 	const scopeGlobs = (scope || []).map(String).map(x => x.trim()).filter(Boolean);
 	try { s.recordDelegation?.({ agent, kind: "specialist", task, scope: scopeGlobs }); } catch { /* the brief is a record, never a gate */ }
-	const requirements = privateMode ? privateRequirements(s.getAssertions() as AcceptanceRequirement[]) : dispatchRequirements(d, access, operatorMode ? '' : task);
+	const requirements = privateMode ? privateRequirements(s.getAssertions() as AcceptanceRequirement[]) : dispatchRequirements(d, access, operatorMode || runChecks ? '' : task);
  const privateConfig: PrivateConfigBinding | undefined = privateMode ? {files: [...params.private_config_files!].sort(), sources: [...params.verifier_sources!].sort(), taskId: d.noProgress.taskId(), sessionDir: s.getSessionDir(), declarationHash: receiptDeclarationHash(requirements, scopeGlobs, s.getAcceptedUserInput?.(), inputArtifacts), captureId: '', generation: '', epoch: 0} : undefined;
 	const acceptedTask = appendRuntimeAcceptanceContract(withAssignment(task, assignment), requirements) + (privateConfig ? '\n\n## Private configuration current-state review\nReview the declared verifier/helper sources for semantic adequacy and completeness of declared dependencies. Private bodies are NOT input artifacts: never attach, copy, quote or export them. Run each exact declared offline command through approved bash. No activation, notification runtime, sockets, grants, policy changes or journal replay. Return an explicit APPROVE/REJECT and full scoped regression evidence. This private proof cannot satisfy Git source obligations.\nVerifier/helper sources: ' + JSON.stringify(privateConfig.sources) : '') + (operatorCandidate ? '\n\n## Explicit operator-current-state verification\nInspect the exact current candidate; do not modify source or claim historical authorship. Run every explicit automated verification command through approved bash, and report full scoped regression evidence. Manual assertions remain unsupported by automation. Return an explicit APPROVE/REJECT; runtime verifies unchanged scope/revision and actual checks. This does not make your read-only task a changed-task success.' : '');
 	const declaredTask = contract.files.length ? `${acceptedTask}\n\n## Expected deliverables (explicit contract)\nProduce these exact files and report their paths. The hub will read them back; a prose claim is not delivery.\n${contract.files.map(file => `- ${file.path}`).join("\n")}` : acceptedTask;
@@ -390,7 +390,7 @@ async function finishDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, para
 	}
 	const evidence = completeDispatchEvidence(d, p, result, tracking, initial, compiler, compilerDiagnostics, cwd, isSourceReview, sameTaskNow);
 	const receipts = collectDispatchReceipts(
-		d, p, result, tracking, evidence, sameTaskNow, () => dispatchRequirements(d, p.access, p.operatorCandidate ? "" : params.task),
+		d, p, result, tracking, evidence, sameTaskNow, () => dispatchRequirements(d, p.access, p.operatorCandidate || p.access.reviewMode === "run-checks" ? "" : params.task), cwd,
 	);
 	const decision = decideDispatch(d, p, result, tracking, evidence, receipts, cwd, sameTaskNow);
 	recordDispatchRecoveryEvidence(d, p, result, evidence, receipts, decision, cwd);
@@ -676,7 +676,7 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		try { preflightDeliverables(params, { cwd: ctx.cwd || process.cwd(), sessionDir: d.state.getSessionDir() }); }
 		catch (error) { return refusal(d, agent, params.task, "scope_preflight_failed", String(error)); }
 		if (signal?.aborted) return refusal(d, agent, params.task, "cancelled", "Operation cancelled before dispatch.");
-        if (independentReview && isReviewPersona(agent) && (!params.review_mode || params.review_mode === "changes") && !needsComsWriter(d, agent, params) && !params.review_reason && !params.deliverables?.length && !/(?:USER|ORCHESTRATOR)_ANSWER:/.test(params.task) && !d.state.getActiveWritableDispatches() && !d.state.getActiveWriters?.().length && d.state.getProcessState) {
+        if (independentReview && isReviewPersona(agent) && (!params.review_mode || params.review_mode === "changes") && !needsComsWriter(d, agent, params) && !params.review_reason && !params.deliverables?.length && !/(?:USER|ORCHESTRATOR)_ANSWER:/.test(params.task) && !d.state.getActiveWritableDispatches() && !d.state.getActiveWriters?.().length && d.state.getProcessState && !d.state.getProcessState().independentRuntimeRequired) {
             const state=d.state.getProcessState();
             let cached=null;
             try { cached=reusableReview(state,reviewInput(ctx.cwd,d.noProgress.taskId(),agent,params.scope??[],state,d.state.getAssertions(),d.artifacts.loadInputArtifacts(params.artifacts,ctx),d.state.getAcceptedUserInput?.(),guardedPractices),ctx.cwd); } catch { /* incomplete evidence must run the normal path */ }
@@ -696,6 +696,13 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
             }
         }
 		const prepared = prepareDispatch(d, params, ctx); if (!("agent" in prepared)) return prepared;
+        if (independentReview && prepared.access.reviewMode === "run-checks" && d.state.getProcessState) {
+            const state = d.state.getProcessState();
+            const next = { ...state, independentRuntimeRequired: true as const, review: { ...state.review, required: true, evidenceRef: null, revision: null } };
+            d.state.setProcessState?.(next);
+            d.state.persistProcessVerdict?.(next, evaluateProcessObligations(next, { writable: true, currentRevision: scopes => revisionOf(ctx.cwd || process.cwd(), [...scopes]), budgetTier: d.state.getTaskTier() ?? "small" }));
+            if (d.state.processBlock?.()) return refusal(d, agent, params.task, "process_state_corrupt", "Independent runtime review requirement could not be persisted.");
+        }
         if (!prepared.privateConfig && isReviewPersona(agent) && d.state.getProcessState) {
             const state=d.state.getProcessState();
             prepared.reviewBaseline=captureReviewBaseline(ctx.cwd,prepared.reviewInput??null,state);

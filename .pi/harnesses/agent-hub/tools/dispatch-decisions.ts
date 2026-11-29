@@ -41,7 +41,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
 	const { disposition, observation, submission, parsedReturn, state, key, backendUsed, runPath, returnPath,
 		failurePath, sameTask, compilerEvidencePath, readback, protocolDiagnostic, protocolEvidencePath, executionStatus,
 		afterRevision, changes, checks } = evidence;
-	const { captureExpected, captureCurrent, exclusive, observations, anchored, reviewOverlapped } = receipts;
+	const { captureExpected, captureCurrent, exclusive, observations, anchored, independentEvidence, reviewOverlapped } = receipts;
 	// Each recorded stage is checked over the basis it was recorded with.
 	const stageRevision = (scopes: readonly string[]) => scopes.join("\n") === p.revisionScopes.join("\n") ? afterRevision : revisionOf(cwd, [...scopes]);
 
@@ -83,7 +83,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
 			const paths = reviewableChangedPaths(observation.paths, cwd, p.sessionDir, p.scopeGlobs, p.contract.files.map(file => file.path));
 			processState = recordChangeAuthors({ ...processState, changedFiles: [...new Set([...processState.changedFiles, ...paths])].sort() }, paths, executor);
 		}
-		if (!p.privateConfig && !p.operatorCandidate && runtimeResult.acceptance.accepted && runtimeResult.verification.evidenceRefs[0]) {
+		if (p.access.reviewMode !== "run-checks" && !p.privateConfig && !p.operatorCandidate && runtimeResult.acceptance.accepted && runtimeResult.verification.evidenceRefs[0]) {
 			processState = noteProcessStage(processState, "acceptance", { evidenceRef: runtimeResult.verification.evidenceRefs[0], revision: afterRevision, revisionScopes: p.revisionScopes, changedFiles: processState.changedFiles });
 		}
 		const stage = p.privateConfig ? null : isEditorRole(p.agent) && !!p.assignment && assignmentPracticeIds(p.assignment).includes("planning") ? "plan" : isReviewPersona(p.agent) ? "review" : null;
@@ -135,6 +135,12 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
         }
 		const revisionAvailable = [p.beforeRevision, afterRevision].every(revision => /^[a-f0-9]{64}$/.test(revision));
 		const reviewRevisionStable = revisionAvailable && p.beforeRevision === afterRevision;
+        const independentRuntimeRequired = processState.independentRuntimeRequired === true;
+        const runtimeRequirements = p.requirements.filter(r => !!r.source && ["test", "code-grep"].includes(r.tag));
+        const independentRuntimePassed = p.access.reviewMode === "run-checks" && backendUsed === "native" &&
+            runtimeRequirements.some(r => r.tag === "test" && !!r.testCommand) &&
+            runtimeRequirements.every(r => (!r.testCommand || independentEvidence.has(`${r.tag}:${r.testCommand}`)) &&
+                (!r.compilerCommand || independentEvidence.has(`compilation:${r.compilerCommand}`)));
 		if (stage === "review" && disposition.delivered && runPath) {
 			const reviewScope = checkScope(processState.changedFiles, p.scopeGlobs);
 			const qualifies: Array<[string, boolean]> = [
@@ -143,6 +149,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
 				["revision_changed", !revisionAvailable || reviewRevisionStable],
 				...reviewQualifiers,
 				["review_input_missing", !!p.reviewInput],
+                ["independent_runtime_unverified", !independentRuntimeRequired || !reviewRevisionStable || selfAuthored.length > 0 || independentRuntimePassed],
 				["not_same_task", sameTask],
 				["operator_state_unproven", !p.operatorCandidate || operatorStateVerification?.status === "accepted"],
 				["not_approved", affirmativeReview],
@@ -157,7 +164,15 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
 				&& !!p.reviewInput && !reasons.includes("review_input_changed");
 			const scopeDiagnostic = reasons.includes("incomplete_scope")
 				? reviewScopeDiagnostic(comparableScope ? reviewScope.outOfScope.length : undefined) : undefined;
-			reviewEvidence = { status: reasons.length ? "preliminary" : "final", scope: p.scopeGlobs, beforeRevision: p.beforeRevision, afterRevision, revisionScopes: p.revisionScopes, evidenceRef: runPath, reasons, ...(scopeDiagnostic ? { scopeDiagnostic } : {}), ...(selfAuthored.length ? { selfAuthored: { reviewer: executor, paths: selfAuthored } } : {}) };
+            let evidenceRef = runPath;
+            if (!reasons.length && independentRuntimeRequired) {
+                evidenceRef = d.artifacts.writeRunArtifact(`${key}-independent-review`, state?.runCount ?? 0, JSON.stringify({
+                    schema: "agent-fleet.independent-runtime-review/v1", executor, taskId: p.taskId, dispatchId: result.dispatchId,
+                    revision: afterRevision, reviewReport: runPath, runtimeChecks: [...independentEvidence.values()],
+                }, null, 2), "evidence", randomUUID(), p.sessionDir);
+                if (!evidenceRef) reasons.push("independent_runtime_unverified");
+            }
+			reviewEvidence = { status: reasons.length ? "preliminary" : "final", scope: p.scopeGlobs, beforeRevision: p.beforeRevision, afterRevision, revisionScopes: p.revisionScopes, evidenceRef, reasons, ...(scopeDiagnostic ? { scopeDiagnostic } : {}), ...(selfAuthored.length ? { selfAuthored: { reviewer: executor, paths: selfAuthored } } : {}) };
 		}
 		// A declared plan must read back successfully; a refusal or unresolved
 		// decision is not plan evidence. No declaration still permits a retained
@@ -167,7 +182,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
 			&& !(parsedReturn?.requires_user_decision ?? []).some((entry: unknown) => String(entry).trim().toLowerCase() !== "none")
 			&& d.extractNeedsResearch(result.output).length === 0 && d.extractAskUserQuestions(result.output).length === 0);
 		if (stage && planProduced && (stage !== "review" || reviewEvidence?.status === "final") && disposition.delivered && result.exitCode === 0 && sameTask && runPath) {
-			processState = noteProcessStage(processState, stage, { evidenceRef: runPath, revision: afterRevision, revisionScopes: p.revisionScopes });
+			processState = noteProcessStage(processState, stage, { evidenceRef: stage === "review" ? reviewEvidence!.evidenceRef : runPath, revision: afterRevision, revisionScopes: p.revisionScopes });
             if(stage === "review" && !tracking.writable) processState=retainReview(processState,candidateReviewInput,runPath,cwd,executor);
 		}
         // An ineligible (self-authored) review is not review history either.
@@ -232,10 +247,11 @@ export function recordDispatchRecoveryEvidence(d: DispatchExecutorDeps, p: Prepa
 }
 
 export function summarizeDispatchOutcome(d: DispatchExecutorDeps, p: PreparedDispatch, result: DispatchResult, evidence: DispatchEvidence, decision: DispatchDecision) {
-	const { runtimeResult } = decision;
+	const { runtimeResult, reviewEvidence, processVerdict } = decision;
 	const { submission, parsedReturn, protocolDiagnostic, executionStatus, disposition } = evidence;
-	const accepted = !p.operatorCandidate && runtimeResult.acceptance.accepted;
-	const acceptanceStatus = runtimeResult.compatibility.hubAcceptanceStatus;
+	const checkpointAccepted = p.access.reviewMode === "run-checks" && reviewEvidence?.status === "final" && processVerdict?.accepted === true;
+	const accepted = p.access.reviewMode === "run-checks" ? checkpointAccepted : !p.operatorCandidate && runtimeResult.acceptance.accepted;
+	const acceptanceStatus = checkpointAccepted ? "accepted" : runtimeResult.compatibility.hubAcceptanceStatus;
 	const questions = [...new Set([...d.extractAskUserQuestions(result.output), ...(submission?.requires_user_decision ?? []).filter(question => question.trim().toLowerCase() !== "none")])];
 	const contractGap = acceptanceStatus === "deliverable_failed" ? "missing_deliverable" : !parsedReturn && questions.length ? "missing_structured_return" : null;
 	const blockedOnUser = questions.length > 0 && !protocolDiagnostic && executionStatus === "completed";

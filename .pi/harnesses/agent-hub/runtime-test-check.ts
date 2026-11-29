@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { PRIVATE_CONFIG_ENV, privateConfigRevision, type PrivateConfigBinding } from './private-config-current-state.ts';
+import { REVIEW_TEST_IMAGE_ENV, REVIEW_TEST_TEMP_ENV, runIsolatedReviewTest, validReviewTestSource, type IsolatedTestOutcome } from "./isolated-review-test.ts";
 import { worktreeRevision } from "./scope-gate.js";
 
 /** Set by the native dispatcher, never inferred from a command's shell cwd. */
@@ -25,13 +26,18 @@ export interface RuntimeTestRecord {
  producer: "agent-fleet.runtime-test/v1";
  command: string;
  exitCode: number | null;
- notRunReason?: "missing_cli";
+ notRunReason?: IsolatedTestOutcome["notRunReason"];
+ detail?: string;
+ source?: IsolatedTestOutcome["source"];
+ isolation?: IsolatedTestOutcome["isolation"];
  beforeRevision: string;
  afterRevision: string;
  exclusive?: boolean;
  startedAt?: number;
  finishedAt?: number;
 }
+
+export const RUNTIME_TEST_ISOLATED_ENV = "AGENT_FLEET_RUNTIME_TEST_ISOLATED";
 
 export const RUNTIME_TEST_COMMANDS_ENV = "AGENT_FLEET_RUNTIME_TEST_COMMANDS";
 
@@ -53,6 +59,14 @@ export function instrumentBash(createTool: any, operations: any, cwd: string, re
    const beforeRevision = revision();
    const prefix = options.commandPrefix ? `${options.commandPrefix}\n` : '';
    const exact = typeof params.command === 'string' && args[0] === prefix + params.command;
+   if (options.isolated) {
+    const invocation = exact && options.declaredChecks?.includes(params.command) ?
+     await runIsolatedReviewTest({ cwd, command: params.command, ...options.isolated, onData: args[2].onData, signal: args[2].signal, timeoutMs: args[2].timeout === undefined ? undefined : args[2].timeout * 1000 }) :
+     { exitCode: null, notRunReason: "unsupported_command" as const, detail: "Only exact declared checks can run in this review. Use read, grep, find and ls for inspection." };
+    record = { producer: "agent-fleet.runtime-test/v1", command: params.command, ...invocation, beforeRevision, afterRevision: revision() };
+    if (record.exitCode === null) throw Error(`Declared check not run: ${record.detail}`);
+    return { exitCode: record.exitCode };
+   }
    const check = exact && options.declaredChecks?.includes(params.command) && simpleCheck.exec(params.command);
    let reachedInvocation: boolean | undefined;
    let missingCli = false;
@@ -109,14 +123,21 @@ export default async function runtimeTestCheck(pi: any) {
  const api = await import("@mariozechner/pi-coding-agent");
  const cwd = process.cwd();
  const settings = api.SettingsManager.create(cwd);
- registerObservedBash(pi, api, cwd, { shellPath: settings.getShellPath(), declaredChecks: declaredChecks(), commandPrefix: settings.getShellCommandPrefix() });
+ const isolated = process.env[RUNTIME_TEST_ISOLATED_ENV] === "1" ? {
+  image: process.env[REVIEW_TEST_IMAGE_ENV] ?? "",
+  tempRoot: process.env[REVIEW_TEST_TEMP_ENV] ?? "",
+  scopes: JSON.parse(process.env[RUNTIME_TEST_SCOPE_ENV] ?? "[]"),
+ } : undefined;
+ registerObservedBash(pi, api, cwd, { shellPath: settings.getShellPath(), declaredChecks: declaredChecks(),
+  ...(isolated ? { isolated } : { commandPrefix: settings.getShellCommandPrefix() }) });
 }
 
 /** Accept observer events only on the explicitly enabled native transport and a matching tool start. */
 export function runtimeTestFromResult(enabled: boolean | undefined, startedCommand: string | undefined, toolName: string, result: any): RuntimeTestRecord | null {
  const record = result?.details?.runtimeTest;
  if (!enabled || toolName !== "bash" || record?.producer !== "agent-fleet.runtime-test/v1" || typeof record.command !== "string" || !record.command || startedCommand !== record.command || record.notRunReason !== undefined || !Number.isInteger(record.exitCode) || !record.beforeRevision || !record.afterRevision || typeof record.beforeRevision !== "string" || typeof record.afterRevision !== "string") return null;
- return { producer: "agent-fleet.runtime-test/v1", command: record.command, exitCode: record.exitCode, beforeRevision: record.beforeRevision, afterRevision: record.afterRevision };
+ return { producer: "agent-fleet.runtime-test/v1", command: record.command, exitCode: record.exitCode, beforeRevision: record.beforeRevision, afterRevision: record.afterRevision,
+  ...(record.isolation === "docker" && validReviewTestSource(record.source) ? { isolation: "docker", source: record.source } : {}) };
 }
 
 /** Only a bounded code-owned reason is transported; the CLI comes from the exact command. */
@@ -133,9 +154,12 @@ export function runtimeTestObservationFromResult(enabled: boolean | undefined, s
  if (valid) return valid;
  if (!enabled || toolName !== 'bash' || !startedCommand) return null;
  const record = result?.details?.runtimeTest;
- if (record?.command === startedCommand && missingRuntimeTestCli(record) &&
+ if (record?.command === startedCommand && record.producer === "agent-fleet.runtime-test/v1" && record.exitCode === null &&
+     (missingRuntimeTestCli(record) || typeof record.detail === "string" && ["isolation_unavailable", "unsupported_command", "missing_cli", "source_unavailable", "interrupted"].includes(record.notRunReason)) &&
      typeof record.beforeRevision === 'string' && record.beforeRevision && typeof record.afterRevision === 'string' && record.afterRevision) {
-  return { producer: 'agent-fleet.runtime-test/v1', command: startedCommand, exitCode: null, notRunReason: 'missing_cli', beforeRevision: record.beforeRevision, afterRevision: record.afterRevision };
+  return { producer: 'agent-fleet.runtime-test/v1', command: startedCommand, exitCode: null, notRunReason: record.notRunReason, beforeRevision: record.beforeRevision, afterRevision: record.afterRevision,
+   ...(typeof record.detail === "string" ? { detail: record.detail.slice(0, 1200) } : {}),
+   ...(validReviewTestSource(record.source) ? { source: record.source } : {}) };
  }
  return { producer: 'agent-fleet.runtime-test/v1', command: startedCommand, exitCode: null, beforeRevision: 'unavailable', afterRevision: 'unavailable' };
 }

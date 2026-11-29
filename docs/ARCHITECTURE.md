@@ -426,6 +426,11 @@ start, exact declared command, task, coverage metadata, exit status, and unchang
 revision agree. This proves exact command execution, not semantic adequacy: even a declared
 `true` command can pass, so test quality remains subject to independent or human review.
 For exact declared checks with a recognized CLI and literal arguments, the native observer checks shell lookup immediately before invocation, after the configured prefix, optional literal `cd dir &&`, and optional `PATH="$HOME/.cargo/bin:$PATH"` setup. An explicit lookup-failure marker in a clean, exclusive capture at the final revision lets `completed_unverified` report that the check was not run and name the missing CLI. Missing or unusable launch evidence instead reports insufficient execution evidence; neither result creates a check receipt, and both supersede an older success for that command. An invoked CLI returning 127 is still a failed test. Complex shell syntax remains unchanged.
+For `review_mode: "run-checks"` the same Bash tool sends declared argv to a local
+offline container. Test receipts include the staged Git source SHA-256 and HEADs.
+The Hub compares those to the reviewed source and binds successful receipts to the
+independent review artifact. The requirement survives restart and subsequent static
+review attempts. See the [runner configuration](../.pi/harnesses/agent-hub/README.md#independent-runtime-review).
 Coms peers cannot produce trusted checks, and `manual`/`runtime-ui` requirements currently have
 no trusted producer; all three paths fail closed as missing or unsupported.
 

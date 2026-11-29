@@ -885,3 +885,46 @@ test('current-state review explains wrapped check rejection and recovers only wi
  assert.deepEqual((second.details as any).verificationDiagnostics.missingExactCommands,[]);
  assert.equal(f.d.state.getAssertions()[1].status,'open','manual requirement is never promoted by recovery');
 });
+
+for (const scenario of ["passed", "skipped", "failed", "stale", "unisolated", "fingerprint-mismatch", "compile-only", "syntax-only", "version-only", "wide-partial", "wide-full", "isolation-unavailable"] as const) {
+ test(`checkpoint isolated runtime review: ${scenario}`, async t => {
+  const { cwd, d, process } = await highRiskChangedFixture(t);
+  Object.assign(d._agents.get("reviewer")!.def, { tools: "read,bash", readOnly: true });
+  if (scenario.startsWith("wide-")) d.state.setProcessState({ ...process(), scope: "wide" });
+  const accepted = scenario === "passed" || scenario === "wide-full";
+  const command = scenario === "syntax-only" ? "bash -n suite.sh" : scenario === "version-only" ? "node -v" :
+   scenario === "wide-partial" ? "cargo test one_unit" : scenario === "compile-only" ? "cargo check --locked --offline" : "cargo test --locked --offline";
+  d.state.getAssertions = () => [{ id: "A1", tag: "test", text: "Run the checkpoint suite", source: "user", testCommand: command, status: "open" }];
+  const revision = worktreeRevision(cwd, []);
+  const { reviewTestSource } = await import("../isolated-review-test.ts");
+  const source = reviewTestSource(cwd, []);
+  let dispatchNumber = 0;
+  d.dispatchAgent = async () => ({
+   output: "**Verdict:** APPROVE" + (scenario === "wide-partial" ? "\ntests_run: partial regression" : scenario === "wide-full" ? "\ntests_run: full regression" : ""), exitCode: 0, elapsed: 1, dispatchId: `independent-run-${++dispatchNumber}`,
+   lifecycle: nativeCleanLifecycle,
+   runtimeTests: scenario === "skipped" ? [] : [{
+    producer: "agent-fleet.runtime-test/v1" as const, command,
+    exitCode: scenario === "failed" ? 2 : scenario === "isolation-unavailable" ? null : 0,
+    beforeRevision: scenario === "stale" ? "a".repeat(64) : revision, afterRevision: revision,
+    ...(scenario === "unisolated" ? {} : { isolation: "docker" as const, source: scenario === "fingerprint-mismatch" ? { ...source, fingerprint: "0".repeat(64) } : source }),
+    ...(scenario === "isolation-unavailable" ? { notRunReason: "isolation_unavailable" as const, detail: "Docker refused memlock" } : {}),
+   }],
+  });
+  const run = createDispatchExecutor(d as any);
+  const review = { agent: "reviewer", backend: "native" as const, scope: ["src/api.ts"] };
+  const result: any = await run("isolated", { ...review, task: "Review checkpoint A1", review_mode: "run-checks" }, undefined, undefined, { cwd } as any);
+  assert.equal(result.details.reviewEvidence.status, accepted ? "final" : "preliminary");
+  assert.equal(!!process().review.evidenceRef, accepted);
+  assert.equal(result.details.processVerdict.accepted, accepted);
+  if (["syntax-only", "version-only", "compile-only"].includes(scenario)) {
+   assert.equal(result.details.verificationResult.checks.some((check: { kind: string; status: string }) =>
+    check.kind === "test" && check.status === "passed"), false);
+  }
+  if (scenario === "isolation-unavailable") assert.match(result.content[0].text, /Docker refused memlock/);
+  if (!accepted) {
+   const staticReview: any = await run("static", { ...review, task: "Static review of checkpoint A1", review_reason: "Check that the checkpoint requires runtime evidence" }, undefined, undefined, { cwd } as any);
+   assert.equal(staticReview.details.reviewEvidence?.status, "preliminary", JSON.stringify(staticReview));
+   assert.equal(process().review.evidenceRef, null);
+  }
+ });
+}

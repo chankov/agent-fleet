@@ -40,6 +40,7 @@ export interface ProcessObligationState {
  workOrigin?: "operator-current-state";
  privateVerification?: PrivateProcessProof;
  privateVerificationRequired?: true;
+ independentRuntimeRequired?: true;
  additions?: ProcessAddition[];
  runtimeReceipts?: RuntimeReceiptState;
  reviews?: ReviewEvidence[];
@@ -62,6 +63,10 @@ export function createProcessState(): ProcessObligationState { return { schema: 
 export function normalizeProcessState(value: unknown): ProcessObligationState {
  const row = value && typeof value === "object" ? value as any : {}, state = createProcessState();
  state.runtimeReceipts = normalizeRuntimeReceipts(row.runtimeReceipts);
+ if (row.independentRuntimeRequired !== undefined && row.independentRuntimeRequired !== true) throw Error("Invalid independent runtime review requirement");
+ if (row.independentRuntimeRequired) {
+  state.independentRuntimeRequired = true;
+ }
  if (row.privateVerificationRequired !== undefined && row.privateVerificationRequired !== true) throw Error('Invalid private verification requirement; dependent effects are blocked.');
  if (row.privateVerificationRequired === true) state.privateVerificationRequired = true;
  if (row.privateVerification !== undefined) {
@@ -71,7 +76,7 @@ export function normalizeProcessState(value: unknown): ProcessObligationState {
  }
  if(row.workOrigin!==undefined){if(row.workOrigin!=="operator-current-state")throw new Error("Invalid work origin; dependent effects are blocked.");state.workOrigin=row.workOrigin;}
  if (RISKS.has(row.risk)) state.risk = row.risk; if (SCOPES.has(row.scope)) state.scope = row.scope;
- for (const key of ["acceptance", "review", "plan"] as const) { const stage = row[key] && typeof row[key] === "object" ? row[key] : {}; state[key] = { required: key !== "plan" && (key === "acceptance" || stage.required === true || key === "review" && (state.risk === "high" || state.scope === "wide")), evidenceRef: typeof stage.evidenceRef === "string" && stage.evidenceRef ? stage.evidenceRef : null, revision: typeof stage.revision === "string" && stage.revision ? stage.revision : null, ...(Array.isArray(stage.revisionScopes) && stage.revisionScopes.length && stage.revisionScopes.every((scope: unknown) => typeof scope === "string" && scope) ? { revisionScopes: [...stage.revisionScopes].sort() } : {}) }; }
+ for (const key of ["acceptance", "review", "plan"] as const) { const stage = row[key] && typeof row[key] === "object" ? row[key] : {}; state[key] = { required: key !== "plan" && (key === "acceptance" || stage.required === true || key === "review" && (state.independentRuntimeRequired || state.risk === "high" || state.scope === "wide")), evidenceRef: typeof stage.evidenceRef === "string" && stage.evidenceRef ? stage.evidenceRef : null, revision: typeof stage.revision === "string" && stage.revision ? stage.revision : null, ...(Array.isArray(stage.revisionScopes) && stage.revisionScopes.length && stage.revisionScopes.every((scope: unknown) => typeof scope === "string" && scope) ? { revisionScopes: [...stage.revisionScopes].sort() } : {}) }; }
  // Review/acceptance remain independent of S1. Planning is optional under the current policy; retain old evidence and source additions.
  if (Array.isArray(row.additions) && (row.additions.length > 300 || Buffer.byteLength(JSON.stringify(row.additions)) > 64 * 1024)) throw new Error("Process additions exceed the persistence limit; dependent effects are blocked.");
  if(Array.isArray(row.reviews))state.reviews=normalizeReviewEvidence(row.reviews);
@@ -211,7 +216,8 @@ export function nestedRepositoriesInUse(state: Pick<ProcessObligationState, "acc
 }
 
 /** The admissible way to close an open review, so the operator never has to guess one. */
-export function reviewRoute(state: Pick<ProcessObligationState, "changedFiles">): string {
+export function reviewRoute(state: Pick<ProcessObligationState, "changedFiles" | "independentRuntimeRequired">): string {
+ if (state.independentRuntimeRequired) return "Run an independent native reviewer with review_mode: run-checks, the complete changed-file scope, and the exact declared runtime checks.";
  const raw = "A reply to a raw coms_send is a message, not a review record.";
  if (state.changedFiles.length) return `Close it with an independent dispatch_agent review that covers the task's changed files (${state.changedFiles.slice(0, 5).join(", ")}${state.changedFiles.length > 5 ? ", …" : ""}), run by a reviewer that authored none of them. ${raw}`;
  return `No task change is registered, so no review can close it yet. For edits you made yourself, dispatch_agent reviewer (practices: ["independent-review"]) with backend: native, review_mode: operator-current-state and scope: the exact edited files (it runs the automated assertion checks in the write-denying sandbox); or delegate the edit to an editor and then review that change. If such a review already ran, its result names the refused qualifier in operatorStateVerification.reason with the permitted next step; passing automated checks alone do not register the change. ${raw}`;

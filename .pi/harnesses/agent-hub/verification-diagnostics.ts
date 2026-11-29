@@ -22,6 +22,9 @@ export function verificationDiagnostics(requirements: AcceptanceRequirement[], o
   const record = observed.get(command);
   const cli = diagnosticRevision && record && 'beforeRevision' in record && record.exclusive !== false &&
    record.beforeRevision === diagnosticRevision && record.afterRevision === diagnosticRevision ? missingRuntimeTestCli(record) : undefined;
+  if (record && "detail" in record && record.detail && record.notRunReason) {
+   return { command, requirementIds, reason: record.notRunReason, detail: record.detail };
+  }
   return cli ? { command, requirementIds, reason: 'missing_cli' as const, cli } : { command, requirementIds, reason: 'insufficient_execution_evidence' as const };
  });
  return { observedCommandCount: observed.size, missingExactCommands: [...missing].map(([command, requirementIds]) => ({command, requirementIds})),
@@ -29,7 +32,9 @@ export function verificationDiagnostics(requirements: AcceptanceRequirement[], o
 }
 
 export function verificationDiagnosticNotice(diagnostic: ReturnType<typeof verificationDiagnostics>): string | null {
- const notices = (diagnostic.unverifiedCommands ?? []).map(item => item.reason === 'missing_cli'
+ const notices = (diagnostic.unverifiedCommands ?? []).map(item => "detail" in item
+  ? `Declared check ${JSON.stringify(item.command)} was not run: ${item.detail}`
+  : item.reason === 'missing_cli'
   ? `Declared check ${JSON.stringify(item.command)} was not run: required CLI '${item.cli}' was not found in the test shell.`
   : `Insufficient execution evidence for declared check ${JSON.stringify(item.command)}.`);
  if (diagnostic.missingExactCommands.length) notices.push(`Exact declared verification commands were not observed (${diagnostic.observedCommandCount} distinct bash commands captured). This is insufficient execution evidence. Wrapped or chained commands do not match and their final exit code can hide test failure. Missing commands: ${JSON.stringify(diagnostic.missingExactCommands)}. In a separately authorized verification attempt, run these commands unchanged, one bash call per command, sequentially with no overlapping tool calls. Do not append echo, pipe, redirect, or wrap them. Runtime records exit codes; report prose is not a receipt. No retry was started.`);

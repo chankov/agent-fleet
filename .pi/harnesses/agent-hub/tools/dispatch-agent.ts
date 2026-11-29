@@ -23,7 +23,7 @@ export function registerDispatchAgent(pi: ExtensionAPI, toolCtx: ToolContext, tr
 			review_reason: Type.Optional(Type.String({ description: "Focus/docs reason; no review reuse." })),
    private_config_files: Type.Optional(Type.Array(Type.String(), {description:"Private: 1–4 canonical notification JSONs; never artifacts."})),
    verifier_sources: Type.Optional(Type.Array(Type.String(), {description:"Private: 1–32 repo-relative sources, all ignored helpers."})),
-   review_mode: Type.Optional(Type.Union([Type.Literal("changes"),Type.Literal("run-checks"),Type.Literal("operator-current-state"),Type.Literal("private-config-current-state")],{description:"run-checks enables native bash."})),
+   review_mode: Type.Optional(Type.Union([Type.Literal("changes"),Type.Literal("run-checks"),Type.Literal("operator-current-state"),Type.Literal("private-config-current-state")],{description:"run-checks requires a native reviewer and runs exact declared checks in a separate offline container."})),
 
 			parallel: Type.Optional(Type.Boolean({ description: "Extra instance; writers need disjoint scopes." })),
 			after: Type.Optional(Type.Array(Type.String(), { description: "Wait for these instances." })),

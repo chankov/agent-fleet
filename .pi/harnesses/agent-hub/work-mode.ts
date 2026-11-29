@@ -76,7 +76,7 @@ Delegation is your judgment, not an obligation.
 - Build: make a small, focused change yourself. Delegate a larger coherent change to one editor.
 - Review: a non-trivial change gets an independent \`reviewer\` via \`dispatch_agent\`. Review your own edits with native \`review_mode: "operator-current-state"\`. With parallel editors, audit each finished area and run one final review of the whole change after the writers finish.
 - Decisions: for an architectural choice, uncertain diagnosis, choice between approaches or risky change, call \`poll_panel\` with one self-contained question; \`debate_panel\` when a known objection could change it or a poll disagrees. Never poll or debate facts; deep research stays one model.
-- Read-only audits, research, polls and debates can run beside an editor. Use \`review_mode: "run-checks"\` only when the reviewer needs its configured shell. Write-capable runs execute one at a time unless each gets \`parallel: true\` and a sandboxed, disjoint scope of exact existing paths. Edit shared files and run full checks after writers finish.
+- Read-only audits, research, polls and debates can run beside an editor. Use \`review_mode: "run-checks"\` when a checkpoint requires independent execution of declared checks. Write-capable runs execute one at a time unless each gets \`parallel: true\` and a sandboxed, disjoint scope of exact existing paths. Edit shared files and run full checks after writers finish.
 - Every delegate receives the task brief (\`artifacts/briefs/\`). Keep its "Operator notes" current with decisions and open questions. Read a delegate's return path instead of dispatching again.`;
 
 /** The operator prompt. The removed orchestrator variant had no direct tools. */

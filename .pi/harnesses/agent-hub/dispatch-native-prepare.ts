@@ -1,4 +1,5 @@
-import { RUNTIME_TEST_COMMANDS_ENV } from "./runtime-test-check.ts";
+import { REVIEW_TEST_TEMP_ENV } from "./isolated-review-test.ts";
+import { RUNTIME_TEST_COMMANDS_ENV, RUNTIME_TEST_ISOLATED_ENV } from "./runtime-test-check.ts";
 import { SPECIALIST_RESULT_INSTRUCTION } from "./specialist-result.ts";
 import {appendDiscoveryContext} from './file-discovery/native-context.ts';
 import { fileURLToPath } from "node:url";
@@ -56,6 +57,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
  const inspection = isInspectionAccess(base.access);
  // A read-only role running checks: shell yes, writes no (sandbox below, decision D4).
  const activeCheck = base.access?.activeCheck === true;
+ const isolatedReview = activeCheck && base.access?.reviewMode === "run-checks";
  const declaredToolList = base.access?.tools ?? state.def.tools;
  const permissions = inspection ? declaredToolList : requestedContract?.permissions ?? declaredToolList;
  const admittedCwd=ctx.cwd||process.cwd();
@@ -154,7 +156,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 	const delegateExtPath = deps.getDelegateExtensionPath();
 	const stageConfirmation = !!deps.getProcessState && effectiveProcessStage(deps.getProcessState(), "confirmation");
 	if (stageConfirmation) resumeAllowed = false; // never resume a prior, unguarded tool catalog
-	const delegationActive = !inspection && !stageConfirmation && turnBudget.delegation && !!subagentRoles && !!delegateExtPath;
+	const delegationActive = !inspection && !stageConfirmation && turnBudget.delegation && !isolatedReview && !!subagentRoles && !!delegateExtPath;
 	const projectPolicy = {
 		rulesPaths: deps.specialistProjectPolicyPaths(ctx.cwd || process.cwd()),
 		docsPaths: deps.getProjectDocsPaths(),
@@ -239,7 +241,8 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 	const replacementSystemPrompt = nativeSpecialistSystemPrompt({ manifest, userLanguage: deps.getUserLanguage(), agentKey, runNumber, artifactRoot: safePathWithin(base.sessionDir, "artifacts"), dispatchId: base.dispatchId })
 		+ (stageConfirmation ? "\n\nActive exact-action confirmation: this stage run has inspection tools only. Return the full plan/review in your final response; the Hub saves that response as the stage artifact. Do not use bash, write, edit, delegate or remote execution. No stage result authorizes a later effect."
 			: inspection ? "\n\nRead-only dispatch. Inspect the supplied scope and evidence with the available tools. Return your findings through submit_result. Report checks you could not run as unverified."
-			: activeCheck ? "\n\nRead-only active-check dispatch inside a write-denying sandbox. Run the requested checks with bash; writes outside the session temp and evidence directories fail by design. Do not modify files. A check that needs to write to the working tree belongs to an editor: report it as unverified and say so. Return your findings through submit_result." : "");
+			: isolatedReview ? "\n\nRead-only independent runtime review. Run every exact declared verification command sequentially using bash. Fleet starts each one in a separate offline container. Use read, grep, find and ls to inspect files. Report any check that did not run. Return your verdict and findings through submit_result."
+   : activeCheck ? "\n\nRead-only active-check dispatch inside a write-denying sandbox. Run the requested checks with bash; writes outside the session temp and evidence directories fail by design. Do not modify files. A check that needs to write to the working tree belongs to an editor: report it as unverified and say so. Return your findings through submit_result." : "");
 	const thinkingLevel = deps.resolveThinkingLevel(deps.resolvedThinking(state.def, practices));
 	const wantThinking = thinkingLevel !== "off";
 	extensions.push(fileURLToPath(new URL("./specialist-result.ts", import.meta.url)));
@@ -265,7 +268,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 		if (!writeIsolationPolicy.applied) return base.finishRun(`Write isolation refused: ${writeIsolationPolicy.reason ?? "native backend unavailable"}. No unsandboxed child was started.${activeCheck ? ` ${ACTIVE_CHECK_SANDBOX_REFUSAL}` : ""}`, 1);
 		writeIsolation.backend = writeIsolationPolicy.mechanism;
 		writeIsolation.backendPath = writeIsolationPolicy.command;
-		delegateEnv = { ...delegateEnv, TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot };
+		delegateEnv = { ...delegateEnv, TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot, ...(isolatedReview ? { [REVIEW_TEST_TEMP_ENV]: tempRoot } : {}) };
 	}
 	if (base.activeProfileSnapshot) delegateEnv = { ...delegateEnv, [PROFILE_ENV]: JSON.stringify(base.activeProfileSnapshot) };
 
@@ -323,6 +326,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 		extensions,
 		delegateEnv: {
 			...delegateEnv,
+   [RUNTIME_TEST_ISOLATED_ENV]: isolatedReview ? "1" : "0",
    [RUNTIME_TEST_COMMANDS_ENV]: JSON.stringify(requestedContract?.declaredChecks ?? []),
 			...(boundedOutput ? { [BOUNDED_OUTPUT_DIR_ENV]: safePathWithin(base.evidenceDir, "bounded-output") } : {}),
 			...(deterministicTools ? { [FILESYSTEM_SESSION_DIR_ENV]: base.sessionDir } : {}),

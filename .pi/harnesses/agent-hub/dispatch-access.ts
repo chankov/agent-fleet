@@ -44,4 +44,4 @@ export const isTrackedAccess = (access: DispatchAccess | undefined): boolean => 
 /** Pure inspection: read tools only, stage-guarded, no shell. */
 export const isInspectionAccess = (access: DispatchAccess | undefined): boolean => access?.writable === false && access.activeCheck !== true;
 
-export const ACTIVE_CHECK_SANDBOX_REFUSAL = "A read-only role runs checks only inside the write-denying sandbox, which is unavailable here. Assign checks that need it to an editor, then give the reviewer the editor's revision-bound results.";
+export const ACTIVE_CHECK_SANDBOX_REFUSAL = "A read-only role runs checks only inside the write-denying sandbox, which is unavailable here. Restore the native write-denying sandbox before retrying a check that requires independent reviewer evidence.";

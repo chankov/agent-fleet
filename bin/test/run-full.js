@@ -155,6 +155,7 @@ const fullTestPatterns = [
   ".pi/harnesses/agent-hub/task-continuation.test.ts",
   ".pi/harnesses/agent-hub/acceptance.test.ts",
   ".pi/harnesses/agent-hub/runtime-test-check.test.ts",
+  ".pi/harnesses/agent-hub/isolated-review-test.test.ts",
   ".pi/harnesses/agent-hub/context/assertions-artifacts.test.ts",
   ".pi/harnesses/agent-hub/context/assertion-journal.test.ts",
   ".pi/harnesses/agent-hub/tools/action-executors.test.ts",

@@ -240,6 +240,7 @@ test("the reviewer role launches with inspection tools, runs checks only in the 
 	assert.ok(launches[1].tools.split(",").includes("bash"));
 	assert.ok(!launches[1].tools.split(",").some(tool => ["write", "edit", "filesystem"].includes(tool)));
 	assert.ok(launches[1].extensions.some(path => path.endsWith("/runtime-test-check.ts")));
+ assert.ok(!launches[1].tools.split(",").includes("delegate"), "isolated runtime checks stay inside the reviewer");
 	assert.equal(launches[1].writeIsolation?.enabled, true, "a read-only active check is always sandboxed");
 	assert.deepEqual(launches[1].writeIsolation?.allowlist, [], "the declared scope never becomes a write grant for a reader");
 	assert.equal(comsCalls, 0);
@@ -606,7 +607,8 @@ test('local-full serializes every declared child locally without project overrid
     for(const entry of Object.values(config.roles) as any[]){roles++;assert.ok(profile['allowed-models'].includes(entry.model));assert.equal(entry.thinking,'off');assert.equal(entry.fallbackModel,undefined);}
     return {output:'local children configured',exitCode:0,stderr:''};
    }}));
-   const access = def.readOnly ? dispatchAccess(def, "run-checks") : undefined;
+   // Current-state reviews still exercise the profile's inspection delegates.
+   const access = def.readOnly ? dispatchAccess(def, "operator-current-state") : undefined;
    assert.equal((await run.dispatchAgent(def.name,'task',extensionContext,[],[],undefined,"auto",false,undefined,[],access)).exitCode,0);
   }
   assert.equal(roles,8,'editor (recon, verifier) and reviewer (six inspection children)');
@@ -733,4 +735,96 @@ test("native retries preserve complete per-dispatch evidence and previous raw se
  const request = JSON.parse(readFileSync(join(dirname(first.evidencePath!), "request.json"), "utf8"));
  assert.equal(request.task, "first task"); assert.deepEqual(request.scope, ["src/**"]);
  assert.notEqual(rawPaths[0], rawPaths[1]); assert.equal(readFileSync(rawPaths[0], "utf8"), "session 1");
+});
+
+test("native reviewer runs Cargo through real Pi and closes the checkpoint with a bound receipt", {
+ skip: !process.env.AGENT_FLEET_TEST_REVIEW_IMAGE && "set AGENT_FLEET_TEST_REVIEW_IMAGE to a local Rust image"
+}, async t => {
+ const { mkdirSync, readFileSync, symlinkSync, writeFileSync } = await import("node:fs");
+ const { join } = await import("node:path");
+ const { resolvePiTestRuntime } = await import("../../../bin/test/helpers/pi-runtime.js");
+ const { spawnPiAgent } = await import("./spawn.ts");
+ const { highRiskChangedFixture } = await import("./tools/dispatch-execution.test-support.ts");
+ const { createDispatchExecutor } = await import("./tools/dispatch-execution.ts");
+ const { REVIEW_TEST_IMAGE_ENV } = await import("./isolated-review-test.ts");
+ const { cwd, d, process: processState } = await highRiskChangedFixture(t);
+ const command = "cargo test --locked --offline";
+ Object.assign(d, { dispatchAgent: async () => {
+  writeFileSync(join(cwd, "Cargo.toml"), '[package]\nname = "fleet_checkpoint_fixture"\nversion = "0.1.0"\nedition = "2021"\n');
+  writeFileSync(join(cwd, "Cargo.lock"), 'version = 3\n\n[[package]]\nname = "fleet_checkpoint_fixture"\nversion = "0.1.0"\n');
+  writeFileSync(join(cwd, "src/lib.rs"), '#[test]\nfn isolated() { assert_eq!(std::env::var("CARGO_TARGET_DIR").unwrap(), "/target"); }\n');
+  writeFileSync(join(cwd, "src/api.ts"), "export const value = 10;\n");
+  return { output: "done", exitCode: 0, elapsed: 1, dispatchId: "fixture-editor-final" };
+ } });
+ await createDispatchExecutor(d as any)("build-final", { agent: "editor", task: "Final checkpoint implementation" }, undefined, undefined, { cwd } as any);
+ writeFileSync(join(cwd, ".git/info/exclude"), "/.pi/agent-sessions/\n");
+ const sessionDir = d.state.getSessionDir();
+ const agentHome = join(sessionDir, "fixture-pi");
+ const bin = join(agentHome, "bin");
+ mkdirSync(bin, { recursive: true });
+ const runtime = resolvePiTestRuntime({ root: process.cwd() });
+ symlinkSync(runtime.cli, join(bin, "pi"));
+ const provider = join(agentHome, "provider.ts");
+ writeFileSync(provider, `
+import { createAssistantMessageEventStream } from ${JSON.stringify(join(process.cwd(), "node_modules/@earendil-works/pi-ai/dist/index.js"))};
+let calls = 0;
+export default function(pi) {
+ pi.registerProvider("review-fixture", {
+  name: "Fixture", baseUrl: "http://127.0.0.1", apiKey: "fixture", api: "fixture-api",
+  models: [{ id: "m", name: "m", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64000, maxTokens: 1000 }],
+  streamSimple(model) {
+   const stream = createAssistantMessageEventStream();
+   queueMicrotask(() => {
+    const tool = { type: "toolCall", id: "cargo", name: "bash", arguments: { command: ${JSON.stringify(command)} } };
+    const verdict = "**Verdict:** APPROVE";
+    const first = ++calls === 1;
+    const message = { role: "assistant", content: first ? [tool] : [{ type: "text", text: verdict }], api: model.api, provider: model.provider, model: model.id,
+     usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 110, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+     stopReason: first ? "toolUse" : "stop", timestamp: Date.now() };
+    stream.push({ type: "start", partial: message });
+    if (first) {
+     stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
+     stream.push({ type: "toolcall_end", contentIndex: 0, toolCall: tool, partial: message });
+    } else stream.push({ type: "text_delta", contentIndex: 0, delta: verdict, partial: message });
+    stream.push({ type: "done", reason: message.stopReason, message });
+    stream.end();
+   });
+   return stream;
+  }
+ });
+}
+`);
+ const reviewer = nativeState();
+ reviewer.def = { ...reviewer.def, name: "reviewer", tools: "read,bash,grep,find,ls", readOnly: true };
+ d._agents.set("reviewer", reviewer as any);
+ d.state.getAssertions = () => [{ id: "A1", tag: "test", text: "Run checkpoint tests", source: "user", testCommand: command, status: "open" }];
+ const native = createDispatchNative(nativeDeps(reviewer, {
+  getSessionDir: () => sessionDir,
+  getSafetyHarnessPath: () => join(process.cwd(), ".pi/harnesses/damage-control-continue/index.ts"),
+  resolvedModel: () => "review-fixture/m",
+  spawnPiAgentWithModelFallback: (settings: any, _fallback: unknown, callbacks: any) => {
+   assert.equal(settings.env.AGENT_FLEET_RUNTIME_TEST_ISOLATED, "1");
+   const writableHome = settings.env.AGENT_FLEET_REVIEW_TEST_TEMP;
+   return spawnPiAgent({ ...settings, extensions: [...settings.extensions, provider], turnDeadlineMs: 30_000,
+    env: { ...settings.env, [REVIEW_TEST_IMAGE_ENV]: process.env.AGENT_FLEET_TEST_REVIEW_IMAGE,
+     PATH: bin + ":" + process.env.PATH, HOME: writableHome, PI_CODING_AGENT_DIR: writableHome, PI_OFFLINE: "1" } }, callbacks);
+  },
+ }));
+ Object.assign(d, { dispatchAgent: native.dispatchAgent });
+ const result: any = await createDispatchExecutor(d as any)("review", {
+  agent: "reviewer", backend: "native", review_mode: "run-checks", task: "Review checkpoint A1", scope: ["src", "Cargo.toml", "Cargo.lock"],
+ }, undefined, undefined, { ...extensionContext, cwd });
+ assert.equal(result.details.reviewEvidence?.status, "final", JSON.stringify({ diagnostics: result.details.diagnostics, fullOutput: result.details.fullOutput, review: result.details.reviewEvidence, verification: result.details.verificationDiagnostics }));
+ assert.equal(result.details.taskAccepted, true);
+ assert.equal(result.details.orchestration.closure.status, "closed");
+ assert.deepEqual(result.details.orchestration.manifest.commands, [{ command, exitCode: 0 }]);
+ assert.equal(result.details.orchestration.manifest.tests.executed, 1);
+ const review = JSON.parse(readFileSync(processState().review.evidenceRef!, "utf8"));
+ const testReceipt = JSON.parse(readFileSync(review.runtimeChecks[0], "utf8"));
+ assert.equal(testReceipt.declaration.executor, review.executor);
+ assert.equal(testReceipt.observation.command, command);
+ assert.equal(testReceipt.observation.exitCode, 0);
+ assert.equal(testReceipt.observation.isolation, "docker");
+ assert.equal(testReceipt.observation.beforeRevision, review.revision);
+ assert.match(testReceipt.observation.source.fingerprint, /^[a-f0-9]{64}$/);
 });

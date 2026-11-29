@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
+import { reviewTestInvocation, reviewTestSource, validReviewTestSource, type ReviewTestSource } from "../isolated-review-test.ts";
+import { canonicalExecutor } from "../no-progress.ts";
+import { nativeAuthor } from "../review-closure.ts";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { diagnoseChangedTypeScript, type DiagnosticsResult } from "../../lib/changed-file-diagnostics.ts";
 import { readBackDeliverables, type AcceptanceRequirement, type RuntimeResultInput, type VerificationCheckInput } from "../acceptance.ts";
@@ -177,9 +180,10 @@ export function completeDispatchEvidence(d: DispatchExecutorDeps, p: PreparedDis
 
 export type DispatchEvidence = ReturnType<typeof completeDispatchEvidence>;
 
-export function collectDispatchReceipts(d: DispatchExecutorDeps, p: PreparedDispatch, result: DispatchResult, tracking: Tracking, evidence: DispatchEvidence, sameTaskNow: () => boolean, currentRequirements: () => AcceptanceRequirement[]) {
+export function collectDispatchReceipts(d: DispatchExecutorDeps, p: PreparedDispatch, result: DispatchResult, tracking: Tracking, evidence: DispatchEvidence, sameTaskNow: () => boolean, currentRequirements: () => AcceptanceRequirement[], cwd: string) {
 	const s = d.state;
 	const { state, key, backendUsed, afterRevision, checks, isSourceReview } = evidence;
+    const isolatedReview = p.access.reviewMode === "run-checks";
     const receiptCapture = tracking.receiptCapture;
     const receiptState = s.getProcessState?.().runtimeReceipts;
     // Stream integrity is independent of observations: an empty check list is not proof of a clean capture.
@@ -203,31 +207,47 @@ export function collectDispatchReceipts(d: DispatchExecutorDeps, p: PreparedDisp
     // A newer failure/unknown result for a command supersedes its success, even
     // when the unknown observer result could not construct a success receipt.
     const latest = new Map(observations.map(record => [record.command, record]));
-    if (receiptCapture && receiptState) {
+    if (!isolatedReview && receiptCapture && receiptState) {
       const retained = !p.privateConfig && captureCurrent && exclusive && p.beforeRevision === afterRevision && backendUsed === "native" ? reusableRuntimeChecks(receiptState, receiptCapture, afterRevision) : [];
       checks.push(...retained.filter(check => !latest.has(check.command[0])));
     }
+    let currentSource: ReviewTestSource | undefined;
+    if (isolatedReview && exclusive && captureCurrent && observations.some(r => r.isolation === "docker")) {
+      try { currentSource = reviewTestSource(cwd, p.revisionScopes); } catch { /* Evidence is ineligible. */ }
+    }
+    const executor = nativeAuthor(canonicalExecutor(cwd, p.agent));
+    const independentEvidence = new Map<string, string>();
     const anchored: RuntimeReceipt[] = [];
     for (const record of latest.values()) for (const kind of ["test", "code-grep", "compilation"] as const) {
         // Non-execution observations invalidate retained successes but never create check receipts.
-        if (record.exitCode === null) continue;
+        if (record.exitCode === null && !isolatedReview) continue;
         const covered = p.requirements.filter(requirement => ["test", "code-grep"].includes(requirement.tag) && requirement.source && (kind === "compilation" ? requirement.compilerCommand === record.command : requirement.tag === kind && requirement.testCommand === record.command));
         if (!covered.length) continue;
         const coverage = covered.map(requirement => ({ id: requirement.id, source: requirement.source, text: requirement.text, reference: requirement.reference, criticalConditions: requirement.criticalConditions ?? [] }));
         const serialized = JSON.stringify({
             schema: "agent-fleet.runtime-test-evidence/v1", observation: record,
-            declaration: { taskId: p.taskId, dispatchId: result.dispatchId, kind, coverage },
+            declaration: { taskId: p.taskId, dispatchId: result.dispatchId, executor, kind, coverage },
             ...(receiptCapture ? { capture: receiptCapture } : {}),
             evaluationSource: "agent-fleet.runtime-result/v1 verification.checks and verification.requirements",
         }, null, 2);
         const evidenceRef = d.artifacts.writeRunArtifact(`${key}-test-check`, state?.runCount ?? 0, serialized, "evidence", randomUUID(), p.sessionDir);
+        if (record.exitCode === null || (isolatedReview && kind === "test" && !reviewTestInvocation(record.command))) continue;
+        const verifiedSource = !!currentSource && record.producer === "agent-fleet.runtime-test/v1" && record.isolation === "docker" &&
+          validReviewTestSource(record.source) && JSON.stringify(record.source) === JSON.stringify(currentSource) &&
+          p.beforeRevision === afterRevision && record.beforeRevision === afterRevision && record.afterRevision === afterRevision && !!result.dispatchId;
         // Fresh observations follow the same rule as the parser-owned exclusive flag: anything other than an explicit
         // "complete" capture stream (tainted, or a missing value) makes the record ineligible for acceptance.
         const check: VerificationCheckInput = { producer: "runtime", kind, command: [record.command], exitCode: record.exitCode,
-            inspectedRevision: record.exclusive === false || captureIntegrity !== "complete" ? "unavailable" : record.beforeRevision === record.afterRevision ? record.afterRevision : "changed-during-check",
+            inspectedRevision: record.exclusive === false || captureIntegrity !== "complete" || isolatedReview && !verifiedSource ? "unavailable" : record.beforeRevision === record.afterRevision ? record.afterRevision : "changed-during-check",
             evidenceRef, requirementIds: [...new Set(["AF-MIN-CHANGE", ...covered.map(requirement => requirement.id)])], taskId: p.taskId, coverage };
         checks.push(check);
-        if (captureCurrent && exclusive && record.producer === "agent-fleet.runtime-test/v1" && record.exclusive !== false && result.dispatchId && record.exitCode === 0 && record.beforeRevision === afterRevision && record.afterRevision === afterRevision && /^[a-f0-9]{64}$/.test(afterRevision)) {
+        if (isolatedReview && verifiedSource && record.exitCode === 0) {
+          try {
+            anchorRuntimeReceipt(receiptCapture!, check, result.dispatchId!, serialized);
+            independentEvidence.set(`${kind}:${record.command}`, evidenceRef);
+          } catch { /* Require durable readback before a test can close the review. */ }
+        }
+        if (!isolatedReview && captureCurrent && exclusive && record.producer === "agent-fleet.runtime-test/v1" && record.exclusive !== false && result.dispatchId && record.exitCode === 0 && record.beforeRevision === afterRevision && record.afterRevision === afterRevision && /^[a-f0-9]{64}$/.test(afterRevision)) {
           try { anchored.push(anchorRuntimeReceipt(receiptCapture!, check, result.dispatchId, serialized)); } catch { /* No anchor => no continuation. */ }
         }
     }
@@ -242,7 +262,7 @@ export function collectDispatchReceipts(d: DispatchExecutorDeps, p: PreparedDisp
       s.setProcessState?.(next);
       // The ordinary finish path below journals this state through processAuditRecord.
     }
-	return { captureExpected, captureCurrent, exclusive, observations, anchored, otherWriters, reviewOverlapped };
+	return { captureExpected, captureCurrent, exclusive, observations, anchored, independentEvidence, otherWriters, reviewOverlapped };
 }
 
 export type DispatchReceipts = ReturnType<typeof collectDispatchReceipts>;

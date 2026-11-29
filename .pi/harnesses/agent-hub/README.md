@@ -210,6 +210,39 @@ debate a known objection with `debate_panel`.
 Capped model providers (by default `omlx/` and `custom/`, overridable with
 `AGENT_HUB_PROVIDER_LIMITS`) appear with their limits; slots in use appear in the task state.
 
+### Independent runtime review
+
+For a checkpoint that requires independent execution, dispatch the reviewer with
+`backend: "native"`, `review_mode: "run-checks"`, and the `independent-review`
+practice after the editor finishes. Declare the exact test and compiler commands
+in the assertion ledger and scope the review to every registered changed file.
+
+On Linux, set `AGENT_FLEET_REVIEW_TEST_IMAGE` in the Hub's launch environment to a
+trusted, locally installed Docker image with the compiler, test runner and offline
+dependencies for the project. Fleet uses the local Docker socket at
+`/run/docker.sock`. The image needs `/bin/sh` and GNU `timeout` and must declare no
+volumes. For Cargo, prepopulate the image's `CARGO_HOME` registry and Git caches or
+vendor dependencies in the repository. Fleet copies those preinstalled caches
+into private writable storage and makes no image or dependency downloads.
+
+Use one exact invocation per Bash call, optionally with a leading
+`cd <directory> &&`. For example, `cd privatale-cli && cargo test --locked --offline -p privatale-cli`.
+Every invocation gets a read-only Git working-tree copy, a writable Cargo target,
+private `/tmp` and `/dev/shm` tmpfs mounts, and a 64 MiB memlock limit. The test has
+loopback and can start its own D-Bus. The host network and D-Bus are outside its
+namespaces. The Pi reviewer keeps its model connection. The source copy includes
+tracked and unignored files, including current edits, and omits Git metadata and
+Fleet session output. Unsupported source entries or unavailable isolation leave
+the check unverified and report the cause.
+
+A completed review needs an approving independent reviewer and fresh passing
+receipts for all declared checks, including at least one declared test. Fleet currently credits a test requirement only for a direct `cargo test` invocation
+whose Rust test harness reports at least one executed test. Other declared commands
+can serve separate compiler or code checks. Wide reviews also require the reviewer
+to confirm full regression coverage. Fleet retains the reviewer identity, exact
+command, exit status, Git HEADs, and source SHA-256. A static review or an editor
+receipt cannot replace this proof once independent execution has been requested.
+
 ### Parallel writers
 
 Read-only audits and `spawn_research` can run alongside an active editor within the provider's
@@ -219,10 +252,8 @@ busy. The Hub runs read-only roles natively with inspection tools and `submit_re
 read-only ceiling is code-owned, not a frontmatter choice. In native inspection the reviewer reads the scoped files directly and submits its own report.
 The child receives neither the delegation extension nor the optional `filesystem` tool, including
 its UTF-8 and Base64 paging operations. A reviewer routed to a coms peer takes no writer slot: it reaches only a peer launched with enforced read-only tools.
-A reviewer also supports `review_mode: "run-checks"` to run its configured shell checks. That mode
-and the current-state verification modes follow the writer rules and run only inside the
-write-denying sandbox with an empty write allowlist; without the sandbox the dispatch is refused and
-directed to an editor.
+Active-check reviews follow the writer admission rules and keep the reviewer's
+write-denying sandbox with an empty source write allowlist.
 
 While a write-capable dispatch runs, another writer can start only when **both** were dispatched
 with `parallel: true`:
@@ -1569,9 +1600,11 @@ set_assertions.test_command declares an exact bash verification command for a te
 or code-grep requirement. It does not execute the command. For code-grep, the command
 must exit nonzero when the declared presence/absence condition fails. Native children
 run it through the existing approved bash path after edits. The child-loaded
-runtime-test-check observer preserves Pi's configured shell/prefix, execution context,
-renderers and tool_result error flag; the parent retains command, actual exit and
-before/after revisions, binding source/text/reference/critical conditions to task ID.
+runtime-test-check observer preserves Pi's execution context, renderers and
+tool_result error flag. Native independent runtime review uses the offline runner
+for exact invocations. Other native checks preserve Pi's configured shell and prefix.
+The parent retains the command, actual exit status and before/after revisions, and
+binds the requirement declaration to the task ID.
 Optional `set_assertions.compiler_command` declares an additional exact bash compiler
 command for test/code-grep requirements. When both commands are declared, both need
 their own successful runtime receipt; compiler-only explicit declarations are supported.

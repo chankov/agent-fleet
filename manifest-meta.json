@@ -884,6 +884,7 @@
             ".pi/harnesses/agent-hub/runtime-receipts.ts",
             ".pi/harnesses/agent-hub/review-reuse.ts",
             ".pi/harnesses/agent-hub/runtime-test-check.ts",
+            ".pi/harnesses/agent-hub/isolated-review-test.ts",
             ".pi/harnesses/agent-hub/tool-protocol.ts",
             ".pi/harnesses/agent-hub/policy/profile-runtime.ts",
             ".pi/harnesses/agent-hub/config/model-profiles.ts",

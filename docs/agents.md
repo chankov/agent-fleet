@@ -22,10 +22,10 @@ practices.
 
 - The role ceiling comes from code. A role file can change the prompt and the
   model, never the tools, the read-only status or the kind.
-- A reviewer gets a shell only in an active-check mode (`review_mode: "run-checks"`
-  or a current-state mode). That shell runs inside the write-denying sandbox with an
-  empty write allowlist. Without the sandbox the dispatch is refused, and the check
-  belongs to an editor that returns revision-bound results.
+- A reviewer gets `bash` in active-check modes. With `review_mode: "run-checks"`,
+  Fleet runs exact declared checks in a separate offline container and requires
+  successful independent runtime evidence to close the task's review.
+  [Configure the reviewer runner](../.pi/harnesses/agent-hub/README.md#independent-runtime-review).
 - `dispatch_agent { agent: "researcher" }` is refused with a pointer to
   `spawn_research`.
 - An unknown role, unknown practice, or practice the role cannot use is refused
