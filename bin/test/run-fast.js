@@ -9,6 +9,7 @@ export const fastTestFiles = [
   ".pi/agent-fleet/scripts/coms-claude-bridge.test.ts",
   ".pi/harnesses/agent-hub/process-obligations.test.ts",
   ".pi/harnesses/agent-hub/goal.test.ts",
+  ".pi/harnesses/agent-hub/goal-runtime.test.ts",
   ".pi/harnesses/agent-hub/operator-current-state.test.ts",
   ".pi/harnesses/agent-hub/operator-review-reconciliation.test.ts",
   ".pi/harnesses/agent-hub/context/assertion-journal.test.ts",

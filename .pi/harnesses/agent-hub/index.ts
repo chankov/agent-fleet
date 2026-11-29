@@ -201,6 +201,7 @@ import { createAgentStateFactory } from "./context/agent-state.ts";
 import { createBudgetContext, createSessionTotals, freshTurnReport, type TurnReport } from "./context/budgets.ts";
 import { createAssertionsArtifactsContext, type Assertion, type InputArtifactPreview } from "./context/assertions-artifacts.ts";
 import { ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot, bootstrapLegacyAssertionLedger, restoreAssertionLedger } from "./context/assertion-journal.ts";
+import { createGoalStore } from "./goal-runtime.ts";
 import { createModelPolicy } from "./policy/models.ts";
 import { createRosterPolicy } from "./policy/roster.ts";
 import { createWorkModePolicy } from "./policy/work-mode.ts";
@@ -619,6 +620,8 @@ export default function (pi: ExtensionAPI) {
 	// ── Verification Contract: assertion ledger (advisory) ──
 	// Mutable ownership remains here; the extracted runtime receives explicit ports.
 	let assertions: Assertion[] = [];
+	// The human-confirmed Hub goal over this ledger (docs/prds/PRD-af-goal.md); journaled like the ledger.
+	const goalStore = createGoalStore({ append: (type, data) => pi.appendEntry(type, data), now: () => Date.now() });
 	// Why session start could not restore the ledger; shown while the ledger is empty.
 	let ledgerRestoreDiagnostic: string | null = null;
 	// Set while session start could not establish an authoritative task identity:
@@ -2150,7 +2153,7 @@ export default function (pi: ExtensionAPI) {
 			resetAccessApproval: () => {codexControls.resetSession();accessApprovalRouter.reset();permissionRelay.reset();accessEpochs.clear();},
 			terminateResearch: () => { for (const st of researchStates.values()) if (st.proc && st.status === "running") { st.killedByOperator = true; st.proc.kill("SIGTERM"); } },
 			resetResearch: researchRuntime.reset, resetHistory: executionHistory.reset,
-			resetBudgets: () => { hubCapture.reset(); hubTaskText = undefined; restoredTaskInput = undefined; proactiveRuntime = null; proactiveConfig = null; system1Snapshot = normalizeSystem1Config(null);
+			resetBudgets: () => { hubCapture.reset(); goalStore.reset(); hubTaskText = undefined; restoredTaskInput = undefined; proactiveRuntime = null; proactiveConfig = null; system1Snapshot = normalizeSystem1Config(null);
 			resetAgenticHub(pi); resetDiscoveryHub(pi); proactiveHubDeliveries = 0; taskClock = createTaskClock(); noProgress.prepareSessionRestore(); resetUnknownToolCounterForCurrentTask(); toolCatalogRuntime.restore(catalogSnapshot(getWorkMode(), [])); latestToolCatalogDelta = null; },
 			clearWidgets: _ctx => { fleetUiGeneration++; fleetActions?.reset(); gridUI.dispose(); },
 			closeDelegationWatchers: () => { for (const st of agentStates.values()) { st.delegationsWatcher?.close(); st.delegationsWatcher = undefined; } },
@@ -2316,6 +2319,9 @@ export default function (pi: ExtensionAPI) {
             // The acceptance ledger follows the task identity it was saved under, never a newer evidence directory.
             const ledgerNotice = restoreAssertionLedgerForSession(_ctx, { recovery: recoveryRestored, identity: !identityConflict });
             persistAssertions(); updateAssertionStatus();
+            // The goal follows the same task identity as the ledger; an untrusted identity restores none.
+            const goalNotice = recoveryRestored && !identityConflict ? goalStore.restore(_ctx.sessionManager.getBranch?.() ?? [], noProgress.taskId()) : (goalStore.reset(), null);
+            if (goalNotice) { try { _ctx.ui?.notify?.(goalNotice, 'warning'); } catch { /* the goal is simply absent */ } }
             if (ledgerNotice) { try { _ctx.ui?.notify?.(ledgerNotice, 'warning'); } catch { /* get_assertions repeats it */ } }
               await configureDamageGuardHub(pi, { snapshot: system1Snapshot, service: watchdogSystem1?.sharedService, ctx: _ctx, taskId: () => noProgress.taskId(), childAuthority: { taskToken: () => noProgress.taskToken(), admit: () => !processBlock() } });
             if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {

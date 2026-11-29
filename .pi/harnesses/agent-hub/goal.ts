@@ -141,3 +141,28 @@ export function goalFingerprint(rows: readonly GoalRow[], verdict: GoalVerdictIn
 		verdict.accepted, verdict.currentStage, revision,
 	]);
 }
+
+export interface NewGoalInput {
+	goalId: string;
+	taskId: string;
+	condition: string;
+	source: GoalRecord["source"];
+	assertions: readonly Assertion[];
+	now: number;
+}
+/** An active goal over the current ledger, as the human confirmed it. */
+export function createGoalRecord(input: NewGoalInput): GoalRecord {
+	return {
+		schema: GOAL_SCHEMA, goalId: input.goalId, taskId: input.taskId,
+		condition: input.condition.trim().slice(0, GOAL_CONDITION_MAX_CHARS),
+		source: { kind: input.source.kind, label: input.source.label },
+		confirmedIds: input.assertions.map(a => a.id), checklistDigest: checklistDigest(input.assertions),
+		status: "active", continuations: 0, unchangedTurns: 0, lastFingerprint: null,
+		confirmedAt: input.now, updatedAt: input.now,
+	};
+}
+
+/** Pausing never widens authority, so it is the safe direction for any doubt. */
+export function pausedGoal(goal: GoalRecord, reason: GoalPauseReason, detail: string, now: number): GoalRecord {
+	return { ...goal, status: "paused", pause: { reason, detail }, updatedAt: now };
+}
