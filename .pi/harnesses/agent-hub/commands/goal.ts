@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@mariozechner/pi-coding-agent";
 import { pausedGoal, type GoalEvaluation, type GoalRecord, type GoalRow } from "../goal.ts";
 import { isLiveGoal, type GoalController, type GoalStore } from "../goal-runtime.ts";
+import { GOAL_PAUSE_WORDS } from "../../lib/goal-view.ts";
 
 // `/af-goal`: the human's controls over the Hub goal (docs/prds/PRD-af-goal.md, 4.1 and 4.3).
 // The model has no counterpart for clear, resume or activation.
@@ -33,10 +34,7 @@ export function parseGoalCommand(args: string | undefined): GoalCommand {
 
 const GLYPH: Record<GoalRow["status"], string> = { proven: "✓", stale: "↻", failed: "✗", open: "○", needs_human: "?" };
 const DETAIL: Record<string, string> = { revision_changed: "revision changed", revision_unavailable: "revision unavailable", other_task: "other task" };
-const PAUSE: Record<string, string> = {
-	interrupted: "interrupted", needs_human: "needs you", no_recorded_progress: "no recorded progress", blocked: "blocked",
-	checklist_changed: "checklist changed", operator_report: "operator reported", session_resumed: "session resumed", human: "paused by you",
-};
+const PAUSE = GOAL_PAUSE_WORDS;
 function age(ms: number): string {
 	const minutes = Math.max(0, Math.round(ms / 60000));
 	return minutes < 1 ? "just now" : minutes < 60 ? `${minutes}m ago` : `${Math.floor(minutes / 60)}h ${minutes % 60}m ago`;
