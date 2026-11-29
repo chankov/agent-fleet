@@ -92,7 +92,7 @@ test("real Pi TTY loads production Hub and opens synthetic Fleet and communicati
  const { prepareTriageUiCase } = await import(launcher.href);
  const prepared = prepareTriageUiCase("applied"); t.after(() => rmSync(prepared.workspace, { recursive: true, force: true }));
  const script = `
-import os, pty, select, time, pathlib, fcntl, termios, struct, signal
+import os, pty, select, time, pathlib, fcntl, termios, struct, signal, re
 ready=pathlib.Path(${JSON.stringify(join(prepared.workspace, "ready.json"))})
 pid,fd=pty.fork()
 if pid==0:
@@ -114,10 +114,15 @@ try:
  drain(1)
  for text,delay in [("/triage-ui-fill applied",.8),("",2),("/af-agents-list",1)]:
   os.write(fd,(text+"\\r").encode());drain(delay)
- if b"Task triage" not in buf: raise RuntimeError("no task triage in Fleet")
+ if not re.search(rb"triage (?:classify-risk|plan|execute|acceptance|review|confirm-action|complete|unknown)",bytes(buf)): raise RuntimeError("no task triage badge in Fleet header")
+ mark=len(buf);os.write(fd,b"c");drain(.8);os.write(fd,b"0");drain(.6)
+ if b"Task triage" not in buf[mark:]: raise RuntimeError("no task triage on the config Runtime tab")
+ os.write(fd,b"q");drain(.6)
  os.write(fd,b"1");drain(.8)
  if b"capture OFF" not in buf: raise RuntimeError("viewer capture not off")
- os.write(fd,b"e");drain(.4);os.write(fd,b"\\x1b");drain(.4);os.write(fd,b"q");drain(.4)
+ os.write(fd,b"e");drain(.4);mark=len(buf);os.write(fd,b"q");drain(.4)
+ if b"no agents dispatched yet" not in buf[mark:]: raise RuntimeError("q did not return from the communication viewer to Fleet")
+ os.write(fd,b"q");drain(.4)
  os.write(fd,b"/triage-ui-fill viewer-withheld\\r");drain(.8);os.write(fd,b"\\r");drain(2)
  os.write(fd,b"/af-agents-list\\r");drain(1);os.write(fd,b"1");drain(.8)
  os.write(fd,b"\\r");drain(.5)
@@ -149,7 +154,7 @@ test("real Pi TTY exact-action questions show bash/write/edit data and refuse la
  const { prepareTriageUiCase } = await import(launcher.href);
  const prepared = prepareTriageUiCase("action"); t.after(() => rmSync(prepared.workspace, { recursive: true, force: true }));
  const script = `
-import os, pty, select, time, pathlib, fcntl, termios, struct, signal
+import os, pty, select, time, pathlib, fcntl, termios, struct, signal, re
 root=pathlib.Path(${JSON.stringify(prepared.workspace)})
 pid,fd=pty.fork()
 if pid==0:
