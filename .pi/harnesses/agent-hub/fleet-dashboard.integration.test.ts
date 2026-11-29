@@ -335,7 +335,7 @@ test("shortcuts, command, footer, and pool use the separate fleet flow", () => {
 	assert.match(source, /handleZoom: async \(args, ctx\) => \{[\s\S]*?const rowKey = \(rid != null \? `r\$\{rid\}` : arg\)\.toLowerCase\(\)[\s\S]*?r\.key\.toLowerCase\(\) === rowKey/);
 	assert.match(source, /function findDelegationChild[\s\S]*?candidate\.id\.toLowerCase\(\) === lower/);
 	assert.match(source, /getHint: \(\) => composeFleetFooterHint\(\)/);
-	assert.match(sessionStartPromptSource, /const hint = theme\.fg\("dim", deps\.getHint\(\)\);/);
+	assert.match(sessionStartPromptSource, /const fleetHint = theme\.fg\("dim", deps\.getHint\(\)\);/);
 	assert.doesNotMatch(source + sessionStartPromptSource, /theme\.fg\("muted", "Alt\+A "\) \+ theme\.fg\("dim", composeFleetFooterHint/);
 	assert.match(poolSource, /const peerInputs[\s\S]*?pending: true/);
 	assert.match(poolSource, /const render[\s\S]*?buildFleetRows\([\s\S]*?peers: peerInputs\(\)/);

@@ -159,3 +159,57 @@ test("A15 fast System 1 refresh, idle retention and headless strip do not send c
 	assert.match(headless.widget.render(100).join("\n"), /S1 1 evaluating/);
 	assert.equal(headless.editorWrites(), 0);
 });
+
+// ── Hub goal block (PLAN-af-goal task 8) ─────────────────────────────────────
+
+type GoalViewModel = import("../../lib/goal-view.ts").GoalViewModel;
+const goalView = (over: Partial<GoalViewModel> = {}): GoalViewModel => ({ status: "active", done: 1, total: 3, continuations: 0, elapsedMs: 0,
+	rows: [{ key: "AF-1", kind: "assertion", label: "npm test passes", status: "proven" }, { key: "AF-2", kind: "assertion", label: "lint is clean", status: "open" }, { key: "review", kind: "process", label: "review", status: "open" }], ...over });
+function goalHarness(rowsAt: () => any[], goalAt: () => GoalViewModel | null, terminalRows = 18) {
+	let widgetFactory: any, goalReads = 0; const delays: number[] = [];
+	const ui = { setWidget(name: string, value: any) { if (name === "agent-running") widgetFactory = value; }, getEditorComponent: () => undefined, setEditorComponent() {} };
+	const ctx: any = { mode: "tui", ui };
+	const grid = createGridUI({ getWidgetContext: () => ctx, getRows: () => rowsAt(), getGoal: () => { goalReads++; return goalAt(); }, now: () => 5000,
+		setTimeout: ((_fn: () => void, ms: number) => { delays.push(ms); return delays.length as any; }) as any, clearTimeout: (() => {}) as any });
+	grid.updateWidget();
+	const widget = widgetFactory?.({ terminal: { rows: terminalRows }, requestRender() {} }, theme);
+	return { grid, widget, delays, goalReads: () => goalReads };
+}
+
+test("a goal alone shows only the goal block, without agent summary", () => {
+	const h = goalHarness(() => [], () => goalView());
+	assert.deepEqual(h.widget.render(80), ["◎ goal 1/3 · review open +1", "  ✓ AF-1  npm test passes", "  ○ AF-2  lint is clean", "  ○ review"]);
+	assert.deepEqual(h.delays, [30_000], "a goal alone ticks slowly, for its minute counter");
+});
+
+test("with agents the goal sits above the strip and the strip keeps its summary and an agent", () => {
+	const agents = () => [row(), { ...row(), key: "second", runToken: "second:1", name: "Second" }, { ...row(), key: "third", runToken: "third:1", name: "Third" }];
+	const h = goalHarness(agents, () => goalView());
+	const lines = h.widget.render(80);
+	assert.equal(lines.length, 6, "one third of 18 rows");
+	assert.match(lines[0], /^◎ goal 1\/3/);
+	const summary = lines.findIndex(line => /running/.test(line));
+	assert.ok(summary > 0 && lines.slice(0, summary).every(line => !/running/.test(line)), "goal first");
+	assert.ok(lines.length - summary >= 2, "summary and at least one agent");
+	assert.match(lines.slice(summary).join("\n"), /Builder/);
+	assert.ok(h.delays.includes(500), "agents keep the fast tick");
+	const tiny = goalHarness(agents, () => goalView(), 6).widget.render(80);
+	assert.deepEqual([tiny.length, /goal 1\/3/.test(tiny[0]), /running/.test(tiny[1] ?? "")], [2, true, true], "two rows: the goal header and the strip summary");
+});
+
+test("without a goal the panel is exactly the strip it was", () => {
+	const withGoalHook = goalHarness(() => [row()], () => null).widget.render(80);
+	const plain = harness("tui", () => [row()]).widget.render(80);
+	assert.deepEqual(withGoalHook, plain);
+	assert.deepEqual(goalHarness(() => [], () => null).widget.render(80), []);
+	assert.deepEqual(goalHarness(() => [], () => null).delays, [], "no goal and no agents arm no timer");
+});
+
+test("painting reads the cached goal only on refresh, never per render", () => {
+	const h = goalHarness(() => [], () => goalView());
+	const before = h.goalReads();
+	for (let i = 0; i < 5; i++) h.widget.render(80);
+	assert.equal(h.goalReads(), before, "render uses the snapshot taken at refresh");
+	h.grid.updateWidget();
+	assert.ok(h.goalReads() > before);
+});

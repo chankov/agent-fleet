@@ -205,6 +205,7 @@ import { createGoalController, createGoalStore, goalAfterLedgerChange, goalAfter
 import { registerGoalTools } from "./tools/goal.ts";
 import { goalRequestText, registerGoalCommand } from "./commands/goal.ts";
 import { evaluateGoal, type GoalEvaluation } from "./goal.ts";
+import { goalHeaderBadge, goalOpenSummary, type GoalViewModel } from "../lib/goal-view.ts";
 import { createModelPolicy } from "./policy/models.ts";
 import { createRosterPolicy } from "./policy/roster.ts";
 import { createWorkModePolicy } from "./policy/work-mode.ts";
@@ -624,7 +625,9 @@ export default function (pi: ExtensionAPI) {
 	// Mutable ownership remains here; the extracted runtime receives explicit ports.
 	let assertions: Assertion[] = [];
 	// The human-confirmed Hub goal over this ledger (docs/prds/PRD-af-goal.md); journaled like the ledger.
-	const goalStore = createGoalStore({ append: (type, data) => pi.appendEntry(type, data), now: () => Date.now() });
+	const goalStore = createGoalStore({ append: (type, data) => pi.appendEntry(type, data), now: () => Date.now(), onChange: () => refreshGoalView() });
+	// The evaluated goal for painting; refreshed on goal, ledger and process changes and at turn end.
+	let goalViewCache: { view: Omit<GoalViewModel, "elapsedMs">; confirmedAt: number } | null = null;
 	// The task a goal proposal asked the ledger tools for (propose_goal on an empty ledger).
 	let goalLeaseTaskId: string | null = null;
 	// Why session start could not restore the ledger; shown while the ledger is empty.
@@ -848,6 +851,7 @@ export default function (pi: ExtensionAPI) {
 		getWidgetContext: () => widgetCtx,
 		getRows: now => fleetSource.rows(now, { showFinished: true }),
 		getSnapshot: now => { const source = fleetSource.snapshot(now); return { rows: buildFleetRows(source, { showFinished: true }), proactive: source.proactive }; },
+		getGoal: now => goalViewCache ? { ...goalViewCache.view, elapsedMs: now - goalViewCache.confirmedAt } : null,
 	});
 	const { updateWidget } = gridUI;
 	refreshFleetUi = updateWidget;
@@ -1351,6 +1355,17 @@ export default function (pi: ExtensionAPI) {
 		return evaluateGoal({ assertions, verdict, taskId: noProgress.taskId(), revision,
 			runtimeBlocks: [...(processPersistenceBlocked ? ["process_persistence_blocked"] : []), ...(pendingTaskTransition ? ["task_transition_pending"] : [])] });
 	}
+	/** Evaluate once and cache: painting the panel never computes a revision. */
+	function refreshGoalView(): void {
+		const goal = goalStore.current();
+		if (!isLiveGoal(goal) || goal.taskId !== noProgress.taskId()) goalViewCache = null;
+		else {
+			const evaluation = goalEvaluation();
+			goalViewCache = { confirmedAt: goal.confirmedAt, view: { status: goal.status === "paused" ? "paused" : "active", ...(goal.pause ? { pauseReason: goal.pause.reason } : {}),
+				rows: evaluation.rows.map(({ key, kind, label, status }) => ({ key, kind, label, status })), done: evaluation.done, total: evaluation.total, continuations: goal.continuations } };
+		}
+		try { gridUI.updateWidget(); } catch { /* the panel repaints on the next refresh */ }
+	}
 	registerGoalCommand(pi, {
 		store: goalStore, controller: goalController, taskId: () => noProgress.taskId(), evaluate: goalEvaluation, now: () => Date.now(),
 		requestFromOperator: (condition, ctx) => {
@@ -1823,6 +1838,7 @@ export default function (pi: ExtensionAPI) {
   openSystem1: ctx => openSystem1Communication(ctx, communicationStore),
 		getFleetRows: (now, unfiltered) => fleetSource.rows(now, unfiltered ? { showFinished: true } : { showFinished: fleetShowFinished, query: fleetFilter }),
 		getTaskTriage: () => fleetSource.snapshot(Date.now()).taskTriage,
+		getGoalBadge: () => goalViewCache ? goalHeaderBadge(goalViewCache.view) : undefined,
 		getProactive: () => fleetSource.snapshot(Date.now()).proactive,
 		readProactiveEvidence: (finding) => proactiveRuntime?.findings.readback(finding.snapshotHandle, finding.snapshotHash, finding.snapshotId, finding.unitId, finding.excerptHash) ?? null,
 		actions: fleetActions,
@@ -2023,6 +2039,7 @@ export default function (pi: ExtensionAPI) {
 			taskTierAssumed,
 			processRisk: processState.risk,
 			processScope: processState.scope,
+			...(goalViewCache ? { goal: `${goalViewCache.view.status}${goalViewCache.view.pauseReason ? ` (${goalViewCache.view.pauseReason})` : ""} ${goalViewCache.view.done}/${goalViewCache.view.total}; open: ${goalOpenSummary(goalViewCache.view.rows) ?? "none"}` } : {}),
 			processOpen: Object.entries(evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() }).obligations).filter(([, value]) => value.status === "open" || value.status === "unverified").map(([name]) => name),
 			turnDispatchCount,
 			turnResearchCount,
@@ -2485,7 +2502,11 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	// Ledger and process tools change the goal rows; file edits show at turn end.
+	const GOAL_REFRESH_TOOLS = new Set(["set_assertions", "update_assertion", "set_task_tier", "dispatch_agent", "recover_task"]);
+	pi.on("tool_execution_end", event => { if (goalViewCache && GOAL_REFRESH_TOOLS.has(String((event as { toolName?: unknown }).toolName))) refreshGoalView(); });
 	pi.on("agent_end", async (_event, ctx) => {
+		if (goalViewCache) refreshGoalView();
 		toolCatalogRuntime.endTurn();
 		await turnHandlers.agentEnd(ctx);
 	});

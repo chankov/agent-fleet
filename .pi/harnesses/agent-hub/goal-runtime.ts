@@ -61,11 +61,14 @@ export function restoreGoal(branch: readonly unknown[], taskId: string, now: num
 export interface GoalStorePorts {
 	append(type: string, data: unknown): void;
 	now(): number;
+	/** After the live goal changed (commit, restore, reset). */
+	onChange?(goal: GoalRecord | null): void;
 }
 export type GoalCommit = { ok: true; goal: GoalRecord } | { ok: false; reason: "goal_persistence_failed"; message: string };
 
 export function createGoalStore(ports: GoalStorePorts) {
 	let goal: GoalRecord | null = null;
+	const adopt = (next: GoalRecord | null) => { goal = next; ports.onChange?.(goal); };
 	/**
 	 * Persist first; a failed append leaves the live goal untouched. A step that only
 	 * removes authority (pause, supersede, clear) may ask to be adopted anyway, so a
@@ -76,22 +79,21 @@ export function createGoalStore(ports: GoalStorePorts) {
 		if (!copy) return { ok: false, reason: "goal_persistence_failed", message: "The goal record is invalid; nothing was recorded." };
 		try { ports.append(GOAL_ENTRY, copy); }
 		catch (error) {
-			if (options.adoptOnFailure && copy.status !== "active") goal = copy;
+			if (options.adoptOnFailure && copy.status !== "active") adopt(copy);
 			return { ok: false, reason: "goal_persistence_failed", message: `The Hub goal could not be saved to the session journal (${error instanceof Error ? error.message : String(error)}). ${options.adoptOnFailure && copy.status !== "active" ? "It is held in memory for this session only." : "Nothing was recorded."}` };
 		}
-		goal = copy;
+		adopt(copy);
 		return { ok: true, goal: copy };
 	}
 	/** Session start, after the task identity is established. Returns a diagnostic for the human, if any. */
 	function restore(branch: readonly unknown[], taskId: string): string | null {
-		goal = null;
 		const restored = restoreGoal(branch, taskId, ports.now());
-		if (!restored.goal) return restored.diagnostic ?? null;
+		if (!restored.goal) { adopt(null); return restored.diagnostic ?? null; }
 		// Pausing is the safe direction: adopt it even if the journal refuses the record.
-		if (!restored.pausedOnResume) goal = restored.goal; else commit(restored.goal, { adoptOnFailure: true });
+		if (!restored.pausedOnResume) adopt(restored.goal); else commit(restored.goal, { adoptOnFailure: true });
 		return null;
 	}
-	return { current: (): GoalRecord | null => goal, commit, restore, reset(): void { goal = null; } };
+	return { current: (): GoalRecord | null => goal, commit, restore, reset(): void { adopt(null); } };
 }
 export type GoalStore = ReturnType<typeof createGoalStore>;
 

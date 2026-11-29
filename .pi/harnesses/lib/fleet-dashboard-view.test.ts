@@ -186,3 +186,10 @@ test("dashboardTransition requires a second press within 2s for kill and restart
 	assert.equal(dashboardTransition("x", state, rows, 2, t0 + 6200), null);
 	assert.deepEqual(state.confirm, { action: "kill", key: "b", runToken: "b:1", until: t0 + 8200 });
 });
+
+test("the Fleet header carries one goal field while a Hub goal is held", () => {
+ const screen = renderFleetDashboard({ ...vm([]), goalBadge: "◎ goal 1/3 paused" }, 160, 10, theme, metrics);
+ assert.match(screen[0], /tok · ◎ goal 1\/3 paused/);
+ assert.doesNotMatch(renderFleetDashboard(vm([]), 160, 10, theme, metrics)[0], /goal/);
+ assert.doesNotMatch(renderFleetDashboard({ ...vm([]), goalBadge: "◎ goal\x1b[2J 1/3" }, 160, 10, theme, metrics)[0], /\x1b/);
+});

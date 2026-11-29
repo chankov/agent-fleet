@@ -74,6 +74,11 @@ export function goalHeader(view: GoalViewModel, width: number, metrics: TextMetr
 	return fit(base, width, metrics);
 }
 
+/** One header field for the Fleet dashboard. */
+export function goalHeaderBadge(view: Pick<GoalViewModel, "status" | "done" | "total">): string {
+	return `${view.status === "achieved" ? "◉" : "◎"} goal ${view.done}/${view.total}${view.status === "active" ? "" : ` ${view.status}`}`;
+}
+
 function rowLine(row: GoalViewRow, theme: ThemeLike): string {
 	const [glyph, color] = GLYPH[row.status];
 	const text = row.kind === "assertion" ? `${safeTerminalText(row.key)}  ${safeTerminalText(row.label)}` : safeTerminalText(row.label);

@@ -17,6 +17,8 @@ export interface FleetViewModel {
 	comsLines?: readonly string[];
 	proactive?: ProactiveSessionView;
 	taskTriage?: TaskTriageSessionView;
+	/** "◎ goal N/M" while a Hub goal is held (lib/goal-view.ts goalHeaderBadge). */
+	goalBadge?: string;
 }
 
 /** Session history, including Hub turns with no dispatched worker rows. No strip expiry filter. */
@@ -68,7 +70,8 @@ export function renderFleetDashboard(vm: FleetViewModel, width: number, bodyHeig
 	const review = vm.proactive;
 	const reviewBadge = review ? ` · Review ${review.evaluating ? "evaluating" : review.partial ? "partial" : "history"} ${review.currentViolations} deterministic/${review.currentSuspicions} suspicions` : "";
 	const triageBadge = vm.taskTriage ? ` · ${taskTriageHeaderBadge(vm.taskTriage)}` : "";
-	const summary = `${vm.summary.running} running · ${vm.summary.done} done${vm.summary.failed ? ` · ${vm.summary.failed} failed` : ""} · ${duration(vm.summary.wallMs)} · ${tokens(vm.summary.totalTokens)} tok${reviewBadge}${triageBadge}`;
+	const goalBadge = vm.goalBadge ? ` · ${safeTerminalText(vm.goalBadge)}` : "";
+	const summary = `${vm.summary.running} running · ${vm.summary.done} done${vm.summary.failed ? ` · ${vm.summary.failed} failed` : ""} · ${duration(vm.summary.wallMs)} · ${tokens(vm.summary.totalTokens)} tok${reviewBadge}${triageBadge}${goalBadge}`;
 	const title = ` Fleet ${vm.filterQuery ? `· filter: ${safeTerminalText(vm.filterQuery)}` : ""}`;
 	const header = fit(title, Math.max(1, w - metrics.visibleWidth(summary) - 1), metrics);
 	const lines: string[] = [fit(theme.bold(header) + " " + theme.fg("dim", summary), w, metrics), theme.fg("dim", "╭" + "─".repeat(Math.max(0, w - 2)) + "╮")];

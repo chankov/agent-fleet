@@ -34,6 +34,8 @@ export interface HubPromptState {
 	processRisk?: string;
 	processScope?: string;
 	processOpen?: readonly string[];
+	/** One line while a Hub goal is held: status, progress and what is open. */
+	goal?: string;
 	turnDispatchCount: number;
 	turnResearchCount: number;
 	taskDispatchCount: number;

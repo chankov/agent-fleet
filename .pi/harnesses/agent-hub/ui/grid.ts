@@ -1,6 +1,7 @@
 import { truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
 import { selectWidgetRows, summariseWidget, system1Visible, type FleetRow, type ProactiveSessionView } from "../../lib/fleet-read-model.ts";
 import { renderFleetStrip } from "../../lib/fleet-strip-view.ts";
+import { renderGoalChecklist, type GoalViewModel } from "../../lib/goal-view.ts";
 export interface GridWidgetContext {
 	mode?: string;
 	ui: { setWidget(name: string, widget: unknown, options?: unknown): void };
@@ -10,22 +11,25 @@ export interface GridUIContext {
 	getRows(now: number): FleetRow[];
 	/** Optional atomic common projection; existing getRows-only consumers remain supported. */
 	getSnapshot?(now: number): { rows: FleetRow[]; proactive?: ProactiveSessionView };
+	/** The Hub goal view, evaluated by the host; painting never computes it. */
+	getGoal?(now: number): GoalViewModel | null;
 	now?(): number;
 	setTimeout?(callback: () => void, ms: number): ReturnType<typeof setTimeout>;
 	clearTimeout?(timer: ReturnType<typeof setTimeout>): void;
 }
 
 /**
- * Read-only below-editor Fleet strip. It lists the working agents whenever any are
- * active and never takes keyboard input: no editor wrapper, no selection, no toggle.
- * The Fleet dashboard (Alt+A) is the interactive surface.
+ * Read-only below-editor panel: the Hub goal checklist while a goal is held, then
+ * the Fleet strip of working agents. It never takes keyboard input: no editor
+ * wrapper, no selection, no toggle. The Fleet dashboard (Alt+A) is the interactive
+ * surface. Goal first, so it does not move as agents come and go.
  */
 export function createGridUI(deps: GridUIContext) {
 	const clock = deps.now ?? Date.now;
 	const schedule = deps.setTimeout ?? ((fn:()=>void,ms:number)=>setTimeout(fn,ms));
 	const cancel = deps.clearTimeout ?? clearTimeout;
 	let owner: GridWidgetContext | null = null, widgetInstalled = false;
-	let tui: any, timer: ReturnType<typeof setTimeout> | undefined, disposed = false, lastDisplayKey = "", lastRows: FleetRow[] = [], lastProactive: ProactiveSessionView | undefined, epoch = 0;
+	let tui: any, timer: ReturnType<typeof setTimeout> | undefined, disposed = false, lastDisplayKey = "", lastRows: FleetRow[] = [], lastProactive: ProactiveSessionView | undefined, lastGoal: GoalViewModel | null = null, epoch = 0;
 
 	const maxRows = () => Number.isFinite(tui?.terminal?.rows) ? Math.max(0, Math.floor(tui.terminal.rows / 3)) : 0;
 	function snapshot(now: number) {
@@ -33,20 +37,24 @@ export function createGridUI(deps: GridUIContext) {
 		const review = source.proactive;
 		lastProactive = review && (review.evaluating > 0 || now < review.retainUntil) ? review : undefined;
 		lastRows = selectWidgetRows(source.rows, now);
+		lastGoal = deps.getGoal?.(now) ?? null;
 		return lastRows;
 	}
 	function needsTimer(rows: readonly FleetRow[], now: number): boolean {
 		return !!lastProactive || rows.some(row => row.status === "running" || ((row.status === "done" || row.status === "error") && row.endedAt != null && now < row.endedAt + 10_000) || system1Visible(row, now));
 	}
+	/** Agents tick every 500 ms; a goal alone only ages its minute counter. */
+	const GOAL_TICK_MS = 30_000;
 	function arm() {
 		if (timer || disposed) return;
 		const now = clock(), rows = snapshot(now);
-		if (!needsTimer(rows, now)) return;
+		const fast = needsTimer(rows, now);
+		if (!fast && !lastGoal) return;
 		const armedEpoch = epoch;
-		timer = schedule(() => { timer = undefined; if (disposed || armedEpoch !== epoch) return; const before = lastDisplayKey; refresh(false); if (before !== lastDisplayKey) tui?.requestRender?.(); arm(); }, 500);
+		timer = schedule(() => { timer = undefined; if (disposed || armedEpoch !== epoch) return; const before = lastDisplayKey; refresh(false); if (before !== lastDisplayKey) tui?.requestRender?.(); arm(); }, fast ? 500 : GOAL_TICK_MS);
 	}
 	function displayKey(rows: readonly FleetRow[], now: number): string {
-		return JSON.stringify([Math.floor(now / 1000), rows.map(row => [row.key, row.runToken, row.status, Math.floor(row.elapsed / 1000), row.lastWork, row.system1 && row.system1.runToken === row.runToken ? [row.system1.checkId, row.system1.phase, row.system1.label, row.system1.elapsedMs, row.system1.retainUntil, row.system1.llmRelation] : null, lastProactive && row.proactive && row.proactive.runToken === row.runToken ? [row.proactive.turns, row.proactive.reviewed, row.proactive.partial, row.proactive.currentViolations, row.proactive.currentSuspicions, row.proactive.stale, row.proactive.resolved] : null]), lastProactive && [lastProactive.turns, lastProactive.reviewed, lastProactive.partial, lastProactive.evaluating, lastProactive.currentViolations, lastProactive.currentSuspicions, lastProactive.stale, lastProactive.resolved, lastProactive.retainUntil], maxRows(), tui?.terminal?.columns ?? null]);
+		return JSON.stringify([lastGoal ? [lastGoal.status, lastGoal.pauseReason ?? null, lastGoal.done, lastGoal.total, lastGoal.continuations, Math.floor(lastGoal.elapsedMs / 60_000), lastGoal.rows.map(row => [row.key, row.status, row.label])] : null, Math.floor(now / 1000), rows.map(row => [row.key, row.runToken, row.status, Math.floor(row.elapsed / 1000), row.lastWork, row.system1 && row.system1.runToken === row.runToken ? [row.system1.checkId, row.system1.phase, row.system1.label, row.system1.elapsedMs, row.system1.retainUntil, row.system1.llmRelation] : null, lastProactive && row.proactive && row.proactive.runToken === row.runToken ? [row.proactive.turns, row.proactive.reviewed, row.proactive.partial, row.proactive.currentViolations, row.proactive.currentSuspicions, row.proactive.stale, row.proactive.resolved] : null]), lastProactive && [lastProactive.turns, lastProactive.reviewed, lastProactive.partial, lastProactive.evaluating, lastProactive.currentViolations, lastProactive.currentSuspicions, lastProactive.stale, lastProactive.resolved, lastProactive.retainUntil], maxRows(), tui?.terminal?.columns ?? null]);
 	}
 	function refresh(request = true) {
 		if (disposed) return;
@@ -66,7 +74,14 @@ export function createGridUI(deps: GridUIContext) {
 			tui = widgetTui;
 			refresh(false);
 			return { invalidate() { lastDisplayKey = ""; refresh(); }, render(width: number): string[] {
-				return renderFleetStrip({ rows: lastRows, summary: summariseWidget(lastRows), proactive: lastProactive, maxRows: maxRows() }, width, theme, { visibleWidth, truncateToWidth });
+				const metrics = { visibleWidth, truncateToWidth }, total = maxRows();
+				const strip = (rows: number) => renderFleetStrip({ rows: lastRows, summary: summariseWidget(lastRows), proactive: lastProactive, maxRows: rows }, width, theme, metrics);
+				if (!lastGoal) return strip(total);
+				// The strip keeps its summary and one agent (plus its overflow line when more
+				// agents are hidden); the goal gets the rest of the budget.
+				const wanted = strip(total).length, reserve = Math.min(wanted, lastRows.length > 1 ? 3 : 2);
+				const goal = renderGoalChecklist(lastGoal, width, Math.max(Math.min(1, total), total - reserve), theme, metrics);
+				return wanted ? [...goal, ...strip(Math.max(0, total - goal.length))] : goal;
 			} };
 		}, { placement: "belowEditor" });
 	}
@@ -76,7 +91,7 @@ export function createGridUI(deps: GridUIContext) {
 		if (timer) { cancel(timer); timer = undefined; }
 		try { owner.ui.setWidget("agent-running", undefined); } catch {}
 		widgetInstalled = false; tui = undefined;
-		lastRows = []; lastProactive = undefined; lastDisplayKey = "";
+		lastRows = []; lastProactive = undefined; lastGoal = null; lastDisplayKey = "";
 	}
 	function reset() { disposeOwned(); owner = null; disposed = false; install(); }
 	function dispose() { disposed = true; disposeOwned(); owner = null; }

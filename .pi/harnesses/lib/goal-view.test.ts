@@ -86,3 +86,10 @@ test("terminal controls in ledger text cannot reach the screen", () => {
 	assert.ok(lines.every(line => !/[\x00-\x1f]/.test(line)), JSON.stringify(lines));
 	assert.equal(lines[1], "  ○ AF-1  evil text next");
 });
+
+test("the Fleet badge is one short field", async () => {
+	const { goalHeaderBadge } = await import("./goal-view.ts");
+	assert.equal(goalHeaderBadge({ status: "active", done: 3, total: 5 }), "◎ goal 3/5");
+	assert.equal(goalHeaderBadge({ status: "paused", done: 3, total: 5 }), "◎ goal 3/5 paused");
+	assert.equal(goalHeaderBadge({ status: "achieved", done: 5, total: 5 }), "◉ goal 5/5 achieved");
+});

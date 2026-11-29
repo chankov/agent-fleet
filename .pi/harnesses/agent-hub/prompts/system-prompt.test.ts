@@ -381,3 +381,13 @@ test("the state capsule names the nested repositories a task uses, and only in s
  assert.ok(many.length <= 360, `the line stays bounded (${many.length} chars)`);
  assert.match(many, /\(\+6 more\)/);
 });
+
+test("the state capsule carries one goal line only while a Hub goal is held", async () => {
+	const { stateCapsuleFragment } = await import("./fragments.ts");
+	const state: HubPromptState = { taskTier: "small", taskTierAssumed: false, turnDispatchCount: 0, turnResearchCount: 0, taskDispatchCount: 0, taskResearchCount: 0, taskReviewRounds: 0, provisionalConfirmations: [] };
+	const without = stateCapsuleFragment(state, resolution(["core"]), true);
+	assert.doesNotMatch(without, /goal/);
+	const withGoal = stateCapsuleFragment({ ...state, goal: "active 1/3; open: review open +1" }, resolution(["core"]), true);
+	assert.match(withGoal, /\n- goal \(human-confirmed; recorded state decides when it is met\): active 1\/3; open: review open \+1\n/);
+	assert.equal(withGoal.split("\n").length, without.split("\n").length + 1);
+});
