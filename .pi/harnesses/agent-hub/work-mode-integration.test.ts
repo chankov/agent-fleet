@@ -316,7 +316,11 @@ test("the orchestrator-only roster gate is gone; modules keep their own model-wo
 
 test("same-turn lifecycle has one pre-model surface assembly point for normal and resumed remote turns", () => {
 	assert.match(indexSource, /pi\.on\("input"[\s\S]*?pressureLifecycle\.input/, "incoming normal and remote messages share Pi's input hook");
-	assert.match(indexSource, /pi\.on\("before_agent_start"[\s\S]*?turnHandlers\.beforeAgentStart/, "all model turns share the before_agent_start hook");
+	assert.match(indexSource, /pi\.on\("before_agent_start"[\s\S]*?turnHandlers\.beforeAgentStart/, "prompt() turns share the before_agent_start hook");
+	// Pi 1.1.0 starts sendMessage(triggerTurn) runs without before_agent_start (hub-system-prompt-pi.integration.test.ts).
+	assert.match(indexSource, /createRunPromptDelivery\(\{ startUnannouncedRun: \(\) => turnHandlers\.beforeUnannouncedRun\(\) \}\)/, "custom-message runs build the same Hub prompt at agent_start");
+	assert.match(indexSource, /pi\.on\("context_with_system", event => \{\s*const messages = runPromptDelivery\.project\(event\.messages\)/, "and every request of such a run carries it");
+	assert.match(indexSource, /pi\.on\("before_agent_start", async \(\) => \{\s*runPromptDelivery\.announce\(\);/, "a prompt() run stays on Pi's own forced prompt");
 	assert.match(pressureLifecycleSource, /const text = incomingText\(event\);[\s\S]*?ports\.onAcceptedInput\?\.\(text, event\.source, replaying\);[\s\S]*?ports\.resolveCapabilities\(text\); ports\.applyWorkMode\(\)/);
 	assert.match(turnLifecycleSource, /const resetTurn[\s\S]*?ports\.applyWorkMode\(\)/);
 	assert.match(indexSource, /function buildHubSystemPrompt\(\): \{ systemPrompt: string \} \{[\s\S]*?assembleHubPrompt\(hubPromptCtx\)/);

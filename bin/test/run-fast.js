@@ -12,6 +12,8 @@ export const fastTestFiles = [
   ".pi/harnesses/agent-hub/operator-review-reconciliation.test.ts",
   ".pi/harnesses/agent-hub/context/assertion-journal.test.ts",
   ".pi/harnesses/agent-hub/assertion-ledger-reload.integration.test.ts",
+  ".pi/harnesses/agent-hub/hub-system-prompt-pi.integration.test.ts",
+  ".pi/harnesses/agent-hub/lifecycle/run-prompt.test.ts",
   "bin/test/pi-runtime.test.js",
   "bin/test/overrides.test.js",
   "bin/test/catalogue-accepted.test.js",
@@ -165,6 +167,8 @@ const deadlineSensitiveFiles = new Set([
   ".pi/agent-fleet/scripts/lib/worktree-flow.test.ts",
   // Spawns real Pi processes over RPC for reload/resume.
   ".pi/harnesses/agent-hub/assertion-ledger-reload.integration.test.ts",
+  // Spawns the real Pi CLI with the production Hub (custom-message prompt delivery).
+  ".pi/harnesses/agent-hub/hub-system-prompt-pi.integration.test.ts",
 ]);
 const phases = [
   {name:"bounded integrations",concurrency:1,files:fastTestFiles.filter(file=>deadlineSensitiveFiles.has(file))},
