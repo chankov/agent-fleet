@@ -64,6 +64,8 @@ export interface GoalCommandPorts {
 	requestFromOperator(condition: string, ctx: ExtensionCommandContext): void;
 	/** Why the goal must stay paused (a process hold, an operation awaiting /af-recover), or null. */
 	resumeBlocked(): string | null;
+	/** A goal just became active from a command: evaluate it now if the Hub is idle. */
+	afterActivation?(ctx: ExtensionCommandContext): void;
 	now(): number;
 }
 
@@ -85,7 +87,7 @@ export async function handleGoalCommand(args: string | undefined, ctx: Extension
 			return;
 		case "ledger": {
 			const result = await ports.controller.propose({ condition: command.condition, source: { kind: "command", label: "/af-goal --ledger" } }, ctx);
-			if (result.status === "activated") ctx.ui.notify(goalStatusText(result.goal, ports.evaluate(), ports.now()), "info");
+			if (result.status === "activated") { ctx.ui.notify(goalStatusText(result.goal, ports.evaluate(), ports.now()), "info"); ports.afterActivation?.(ctx); }
 			else if (result.status === "refused" && result.reason === "no_checklist") ctx.ui.notify("The assertion ledger is empty. Use /af-goal <condition> and the operator builds the checklist.", "warning");
 			else ctx.ui.notify(result.message, result.status === "refused" ? "warning" : "info");
 			return;

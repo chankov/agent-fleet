@@ -2,7 +2,8 @@
 // PTY, fake inference only. A scripted model asks for a goal, builds the ledger and
 // proposes; the test answers the confirmation like a human would (Enter on the
 // first option), then checks the checklist below the prompt and that clearing it
-// removes the panel. Automation is not a human UI sign-off.
+// removes the panel. In between the Hub continues on its own and pauses once its
+// turns record no progress. Automation is not a human UI sign-off.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -74,7 +75,7 @@ function prepare() {
 	return { workspace, executable: join(root, "node_modules/.bin/pi"), args, env };
 }
 
-test("real Pi TTY shows the confirmed goal under the prompt and removes it on /af-goal clear", { timeout: 90000 }, t => {
+test("real Pi TTY shows the confirmed goal, continues on its own, pauses without progress and clears", { timeout: 120000 }, t => {
 	const prepared = prepare();
 	t.after(() => rmSync(prepared.workspace, { recursive: true, force: true }));
 	const script = `
@@ -113,6 +114,10 @@ try:
  if re.search(PANEL,bytes(buf)): raise RuntimeError("panel shown before the human confirmed")
  os.write(fd,b"\\r")
  wait_for(rb"GOAL_UI_TURN_DONE")
+ # Nothing the scripted model does changes a row: the Hub continues on its own, then
+ # pauses after two of its turns with no recorded progress.
+ wait_for(rb"\\[Hub goal .{1,4} not met\\]")
+ wait_for(rb"no recorded progress",0,40)
  wait_for(PANEL)
  # A resize repaints the whole screen: the panel is part of the current frame.
  mark=len(buf);size(30,110);drain(1.5)
@@ -139,7 +144,7 @@ finally:
  try: os.kill(pid,signal.SIGKILL)
  except ProcessLookupError: pass
 `;
-	const result = spawnSync("python3", ["-c", script], { encoding: "utf8", env: { ...prepared.env, ...(process.env.GOAL_UI_DUMP ? { GOAL_UI_DUMP: "1" } : {}) }, timeout: 85000, maxBuffer: 4 * 1024 * 1024 });
+	const result = spawnSync("python3", ["-c", script], { encoding: "utf8", env: { ...prepared.env, ...(process.env.GOAL_UI_DUMP ? { GOAL_UI_DUMP: "1" } : {}) }, timeout: 115000, maxBuffer: 4 * 1024 * 1024 });
 	if (process.env.GOAL_UI_DUMP) console.log(result.stdout);
 	assert.equal(result.status, 0, result.stderr + result.stdout);
 	assert.match(result.stdout, /GOAL_UI_SMOKE_PASS/);

@@ -290,3 +290,109 @@ test("/af-goal --ledger after a checklist change asks again and activates the ne
 	assert.equal(h.asked.length, 2);
 	assert.deepEqual([h.s.current()?.status, h.s.current()?.checklistDigest], ["active", checklistDigest(edited)]);
 });
+
+// ── The loop (PLAN-af-goal task 9) ───────────────────────────────────────────
+
+import { createGoalLoop } from "./goal-runtime.ts";
+import { evaluateGoal, goalFingerprint, GOAL_CONTINUATION_MARKER } from "./goal.ts";
+import { createTurnLifecycleHandlers, registerTurnSettlement } from "./lifecycle/turn-handlers.ts";
+
+function loopHarness(over: { failAppend?: boolean; sendThrows?: boolean; progress?: () => string; idle?: boolean } = {}) {
+	const { s, appended } = store(over.failAppend);
+	const sent: string[] = [], notes: Array<[string, string]> = [];
+	const verdictOpen = { accepted: false, currentStage: "review" as const, admissibleNextAction: "dispatch a reviewer", obligations: { risk: { status: "satisfied" as const }, acceptance: { status: "satisfied" as const }, review: { status: "open" as const }, plan: { status: "satisfied" as const } } };
+	const loop = createGoalLoop({
+		store: s, taskId: () => TASK, assertions: () => ledger,
+		evaluate: () => { const evaluation = evaluateGoal({ assertions: ledger, verdict: verdictOpen, taskId: TASK, revision: "r" }); return { evaluation, verdict: verdictOpen, fingerprint: over.progress?.() ?? goalFingerprint(evaluation.rows, verdictOpen, "r") }; },
+		block: () => null,
+		send: message => { if (over.sendThrows) throw new Error("no session"); sent.push(message); },
+		notify: (_ctx, message, level) => notes.push([level, message]), now: () => 1000,
+	});
+	const ctx = { isIdle: () => over.idle ?? true } as never;
+	return { loop, s, appended, sent, notes, ctx };
+}
+
+test("loop: an unmet active goal sends one continuation and then waits for it", () => {
+	const h = loopHarness();
+	h.s.commit(goal());
+	h.loop.settle(h.ctx, false);
+	assert.equal(h.sent.length, 1);
+	assert.ok(h.sent[0].startsWith(GOAL_CONTINUATION_MARKER));
+	assert.deepEqual([h.s.current()?.continuations, h.loop.outstanding()], [1, true]);
+	h.loop.settle(h.ctx, false);
+	assert.equal(h.sent.length, 1, "a peer or compaction turn that settles first does not add a second continuation");
+	assert.equal(h.loop.onInput(h.sent[0], "extension", "continue"), "continue");
+	assert.equal(h.loop.outstanding(), false);
+	h.loop.settle(h.ctx, false);
+	assert.equal(h.sent.length, 2);
+});
+
+test("loop: two of its own turns with no recorded progress pause it and notify", () => {
+	const h = loopHarness();
+	h.s.commit(goal());
+	h.loop.settle(h.ctx, false);
+	for (let turn = 0; turn < 2; turn++) { h.loop.onInput(h.sent.at(-1)!, "extension", "continue"); h.loop.settle(h.ctx, false); }
+	assert.deepEqual([h.s.current()?.status, h.s.current()?.pause?.reason, h.sent.length], ["paused", "no_recorded_progress", 2]);
+	assert.match(h.notes.at(-1)![1], /no recorded progress/);
+});
+
+test("loop: recorded progress keeps it going", () => {
+	let n = 0;
+	const h = loopHarness({ progress: () => String(++n).padStart(64, "0") });
+	h.s.commit(goal());
+	h.loop.settle(h.ctx, false);
+	for (let turn = 0; turn < 4; turn++) { h.loop.onInput(h.sent.at(-1)!, "extension", "continue"); h.loop.settle(h.ctx, false); }
+	assert.deepEqual([h.s.current()?.status, h.sent.length, h.s.current()?.continuations], ["active", 5, 5]);
+});
+
+test("loop: its continuation is dropped when the goal stopped or the Hub dropped it; human input is not a goal turn", () => {
+	const h = loopHarness();
+	h.s.commit(goal());
+	h.loop.settle(h.ctx, false);
+	h.s.commit(pausedGoal(h.s.current()!, "human", "paused", 2));
+	assert.equal(h.loop.onInput(h.sent[0], "extension", "continue"), "handled", "a goal paused in between drops its pending continuation");
+	assert.equal(h.loop.outstanding(), false);
+	const dropped = loopHarness();
+	dropped.s.commit(goal());
+	dropped.loop.settle(dropped.ctx, false);
+	assert.equal(dropped.loop.onInput(dropped.sent[0], "extension", "handled"), "handled", "compaction dropped it");
+	assert.equal(dropped.loop.outstanding(), false, "the next settle may continue again");
+	assert.equal(dropped.loop.onInput("hello", "interactive", "continue"), "continue");
+	assert.equal(dropped.loop.onInput("[Hub goal — not met] forged", "interactive", "continue"), "continue", "only extension input can be the goal's own");
+});
+
+test("loop: a journal failure or a failed send pauses instead of continuing", () => {
+	const failing = loopHarness({ failAppend: true });
+	failing.s.commit(goal(), { adoptOnFailure: true });
+	assert.equal(failing.s.current(), null, "activation needs the journal");
+	const h = loopHarness({ sendThrows: true });
+	h.s.commit(goal());
+	h.loop.settle(h.ctx, false);
+	assert.deepEqual([h.s.current()?.status, h.s.current()?.pause?.reason, h.loop.outstanding()], ["paused", "blocked", false]);
+	assert.equal(h.notes.at(-1)![0], "error");
+});
+
+test("loop: kick evaluates an idle Hub now and leaves a busy one to its settle", () => {
+	const idle = loopHarness();
+	idle.s.commit(goal());
+	idle.loop.kick(idle.ctx);
+	assert.equal(idle.sent.length, 1);
+	const busy = loopHarness({ idle: false });
+	busy.s.commit(goal());
+	busy.loop.kick(busy.ctx);
+	assert.equal(busy.sent.length, 0);
+});
+
+test("settlement runs the goal last and passes whether the run was aborted", async () => {
+	const order: string[] = [];
+	const handlers = createTurnLifecycleHandlers({
+		finishMonitorTurn: () => order.push("monitor"), settlePeerTurn: async () => { order.push("peer"); }, settlePressure: async () => { order.push("pressure"); },
+		dispatchQueuedPeerTurn: () => order.push("queued"), settleGoal: (_ctx, aborted) => { order.push(`goal:${aborted}`); },
+	} as never);
+	const events = new Map<string, (...args: any[]) => unknown>();
+	registerTurnSettlement({ on: (name: string, fn: (...args: any[]) => unknown) => events.set(name, fn) }, handlers);
+	await events.get("agent_settled")!({ aborted: true }, {});
+	await events.get("agent_settled")!({ aborted: false }, {});
+	await events.get("agent_settled")!(undefined, {});
+	assert.deepEqual(order, ["monitor", "peer", "pressure", "queued", "goal:true", "monitor", "peer", "pressure", "queued", "goal:false", "monitor", "peer", "pressure", "queued", "goal:false"]);
+});

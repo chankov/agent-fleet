@@ -111,3 +111,85 @@ test("goalFingerprint changes with any row, the verdict or the revision, and not
 	assert.notEqual(print({ verdict: verdict() }), base, "the review closed");
 	assert.notEqual(print({ revision: "c".repeat(64) }), base, "the revision moved");
 });
+
+// ── After a turn settles (PLAN-af-goal task 9) ───────────────────────────────
+
+import { createGoalRecord, decideGoalSettle, GOAL_CONTINUATION_MARKER, pausedGoal, type GoalRecord, type GoalSettleInput } from "./goal.ts";
+
+const settleLedger = [proven(), assertion({ id: "AF-2", text: "lint is clean" })];
+const liveGoal = (over: Partial<GoalRecord> = {}): GoalRecord => ({ ...createGoalRecord({ goalId: "g-1", taskId: TASK, condition: "ship it", source: { kind: "prompt", label: "human prompt" }, assertions: settleLedger, now: 0 }), ...over });
+function settleInput(over: Partial<GoalSettleInput> = {}): GoalSettleInput {
+	const v = verdict({ review: "open" });
+	const assertions = over.assertions ?? settleLedger;
+	const evaluation = evaluateGoal({ assertions, verdict: over.verdict ?? v, taskId: TASK, revision: REV });
+	return { goal: liveGoal(), taskId: TASK, assertions, evaluation, verdict: v, fingerprint: "f".repeat(64), aborted: false, goalTurn: false, outstanding: false, block: null, now: 900, ...over };
+}
+const metInput = () => { const assertions = [proven(), proven({ id: "AF-2", text: "lint is clean" })]; return settleInput({ assertions, verdict: verdict(), evaluation: evaluateGoal({ assertions, verdict: verdict(), taskId: TASK, revision: REV }) }); };
+
+test("settle: no live goal does nothing", () => {
+	for (const goal of [null, liveGoal({ status: "achieved" }), liveGoal({ status: "cleared" }), liveGoal({ status: "superseded" })])
+		assert.deepEqual(decideGoalSettle(settleInput({ goal })), { kind: "none" }, String(goal?.status));
+});
+
+test("settle: a new task supersedes, an edited checklist pauses, a met goal is achieved, even while paused", () => {
+	const superseded = decideGoalSettle(settleInput({ taskId: "task-2" }));
+	assert.deepEqual([superseded.kind, superseded.kind === "commit" && superseded.goal.status], ["commit", "superseded"]);
+	const edited = decideGoalSettle(settleInput({ assertions: [settleLedger[0]] }));
+	assert.deepEqual([edited.kind === "commit" && edited.goal.pause?.reason], ["checklist_changed"]);
+	const met = decideGoalSettle(metInput());
+	assert.deepEqual([met.kind === "commit" && met.goal.status, met.kind === "commit" && met.goal.pause], ["achieved", undefined]);
+	assert.match(met.kind === "commit" ? met.notice : "", /achieved: 4\/4 proven/);
+	const pausedMet = decideGoalSettle({ ...metInput(), goal: pausedGoal(liveGoal(), "needs_human", "x", 1) });
+	assert.equal(pausedMet.kind === "commit" && pausedMet.goal.status, "achieved", "evidence given while paused completes the goal");
+	const pausedOpen = decideGoalSettle(settleInput({ goal: pausedGoal(liveGoal(), "interrupted", "Esc", 1), aborted: true }));
+	assert.deepEqual(pausedOpen, { kind: "none" }, "a paused goal is not continued");
+	const alreadyChanged = decideGoalSettle(settleInput({ goal: pausedGoal(liveGoal(), "checklist_changed", "x", 1), assertions: [settleLedger[0]] }));
+	assert.deepEqual(alreadyChanged, { kind: "none" });
+});
+
+test("settle: an aborted turn pauses before anything waits or continues", () => {
+	const interrupted = decideGoalSettle(settleInput({ aborted: true, outstanding: true, block: { reason: "x", detail: "y" } }));
+	assert.deepEqual([interrupted.kind === "commit" && interrupted.goal.pause?.reason], ["interrupted"]);
+	assert.match(interrupted.kind === "commit" ? interrupted.notice : "", /\/af-goal resume/);
+	assert.equal(decideGoalSettle({ ...metInput(), aborted: true }).kind === "commit" && (decideGoalSettle({ ...metInput(), aborted: true }) as any).goal.status, "achieved", "met wins over aborted");
+});
+
+test("settle: an outstanding continuation waits; a hold pauses and names what lifts it", () => {
+	assert.deepEqual(decideGoalSettle(settleInput({ outstanding: true, block: { reason: "x", detail: "y" } })), { kind: "wait" });
+	const blocked = decideGoalSettle(settleInput({ block: { reason: "recovery_pending", detail: "Inspect it with /af-recover, then /af-goal resume." } }));
+	assert.deepEqual([blocked.kind === "commit" && blocked.goal.pause], [{ reason: "blocked", detail: "Inspect it with /af-recover, then /af-goal resume." }]);
+});
+
+test("settle: only rows that need a human pause the goal for them", () => {
+	const assertions = [proven(), assertion({ id: "AF-2", tag: "manual", text: "looks right" })];
+	const input = settleInput({ assertions, verdict: verdict(), evaluation: evaluateGoal({ assertions, verdict: verdict(), taskId: TASK, revision: REV }), goal: liveGoal({ confirmedIds: ["AF-1", "AF-2"], checklistDigest: checklistDigest(assertions) }) });
+	const waiting = decideGoalSettle(input);
+	assert.deepEqual([waiting.kind === "commit" && waiting.goal.pause?.reason], ["needs_human"]);
+	assert.match(waiting.kind === "commit" ? waiting.goal.pause!.detail : "", /Waiting for you: AF-2\./);
+});
+
+test("settle: two Hub-started turns without recorded progress pause; other turns do not count", () => {
+	const fp = "f".repeat(64);
+	const first = decideGoalSettle(settleInput({ goal: liveGoal({ lastFingerprint: fp }), fingerprint: fp, goalTurn: true }));
+	assert.equal(first.kind, "continue");
+	assert.equal(first.kind === "continue" && first.goal.unchangedTurns, 1);
+	const second = decideGoalSettle(settleInput({ goal: liveGoal({ lastFingerprint: fp, unchangedTurns: 1 }), fingerprint: fp, goalTurn: true }));
+	assert.deepEqual([second.kind === "commit" && second.goal.pause?.reason, second.kind === "commit" && second.goal.unchangedTurns], ["no_recorded_progress", 2]);
+	const human = decideGoalSettle(settleInput({ goal: liveGoal({ lastFingerprint: fp, unchangedTurns: 1 }), fingerprint: fp, goalTurn: false }));
+	assert.equal(human.kind === "continue" && human.goal.unchangedTurns, 1, "a human or peer turn is not a goal turn");
+	const progressed = decideGoalSettle(settleInput({ goal: liveGoal({ lastFingerprint: fp, unchangedTurns: 1 }), fingerprint: "e".repeat(64), goalTurn: true }));
+	assert.equal(progressed.kind === "continue" && progressed.goal.unchangedTurns, 0);
+});
+
+test("settle: otherwise one continuation, accounted and described", () => {
+	const decision = decideGoalSettle(settleInput({ goal: liveGoal({ continuations: 3 }) }));
+	assert.equal(decision.kind, "continue");
+	if (decision.kind !== "continue") return;
+	assert.deepEqual([decision.goal.continuations, decision.goal.lastFingerprint, decision.goal.updatedAt, decision.goal.status], [4, "f".repeat(64), 900, "active"]);
+	const lines = decision.message.split("\n");
+	assert.equal(lines[0], `${GOAL_CONTINUATION_MARKER} Human-confirmed condition: "ship it"`);
+	assert.equal(lines[1], "Open: AF-2 (test, open) · review (open)");
+	assert.equal(lines[2], "Process next step: dispatch an independent reviewer over the current changed scope");
+	assert.match(decision.message, /Continue the same authorized task\. Do not restart finished work or redispatch pending operations\./);
+	assert.match(decision.message, /ask_user/);
+});

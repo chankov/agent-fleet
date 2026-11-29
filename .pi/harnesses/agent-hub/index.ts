@@ -201,10 +201,10 @@ import { createAgentStateFactory } from "./context/agent-state.ts";
 import { createBudgetContext, createSessionTotals, freshTurnReport, type TurnReport } from "./context/budgets.ts";
 import { createAssertionsArtifactsContext, type Assertion, type InputArtifactPreview } from "./context/assertions-artifacts.ts";
 import { ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot, bootstrapLegacyAssertionLedger, restoreAssertionLedger } from "./context/assertion-journal.ts";
-import { createGoalController, createGoalStore, goalAfterLedgerChange, goalAfterTaskChange, isLiveGoal } from "./goal-runtime.ts";
+import { createGoalController, createGoalLoop, createGoalStore, goalAfterLedgerChange, goalAfterTaskChange, isLiveGoal, type GoalLoopState } from "./goal-runtime.ts";
 import { registerGoalTools } from "./tools/goal.ts";
 import { goalRequestText, registerGoalCommand } from "./commands/goal.ts";
-import { evaluateGoal, type GoalEvaluation } from "./goal.ts";
+import { evaluateGoal, goalFingerprint, type GoalEvaluation } from "./goal.ts";
 import { goalHeaderBadge, goalOpenSummary, type GoalViewModel } from "../lib/goal-view.ts";
 import { createModelPolicy } from "./policy/models.ts";
 import { createRosterPolicy } from "./policy/roster.ts";
@@ -1347,14 +1347,38 @@ export default function (pi: ExtensionAPI) {
 		newId: () => crypto.randomUUID(), now: () => Date.now(),
 	});
 	/** The same recorded state the Hub decides with: ledger, process verdict, task and revision. */
-	function goalEvaluation(): GoalEvaluation {
+	// agent_end, agent_settled and the goal commit evaluate within milliseconds of each
+	// other: reuse one revision scan until a tool runs or the inputs change.
+	let goalStateMemo: { at: number; key: readonly unknown[]; state: GoalLoopState } | null = null;
+	function goalState(): GoalLoopState {
+		const key = [assertions, processState, noProgress.taskId(), pendingTaskTransition, processPersistenceBlocked, currentCtx?.cwd], now = Date.now();
+		if (goalStateMemo && now - goalStateMemo.at < 1000 && goalStateMemo.key.every((value, i) => value === key[i])) return goalStateMemo.state;
 		const cwd = currentCtx?.cwd || process.cwd();
 		let revision: string;
 		try { revision = revisionOf(cwd, revisionScopes(cwd, processState.changedFiles)); } catch { revision = "unavailable"; }
 		const verdict = evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() });
-		return evaluateGoal({ assertions, verdict, taskId: noProgress.taskId(), revision,
+		const evaluation = evaluateGoal({ assertions, verdict, taskId: noProgress.taskId(), revision,
 			runtimeBlocks: [...(processPersistenceBlocked ? ["process_persistence_blocked"] : []), ...(pendingTaskTransition ? ["task_transition_pending"] : [])] });
+		const state = { evaluation, verdict, fingerprint: goalFingerprint(evaluation.rows, verdict, revision) };
+		goalStateMemo = { at: now, key, state };
+		return state;
 	}
+	function goalEvaluation(): GoalEvaluation { return goalState().evaluation; }
+	/** Holds the goal must not continue past; each names what lifts it. */
+	function goalBlock(): { reason: string; detail: string } | null {
+		if (ledgerPersistenceFence) return { reason: "task_identity_unestablished", detail: `The task identity is not established (${ledgerPersistenceFence}); repair the session recovery entries, then /af-goal resume.` };
+		if (processPersistenceBlocked) return { reason: "process_state_corrupt", detail: "Process persistence is blocked; run /af-task-triage-recover, then /af-goal resume." };
+		if (pendingTaskTransition) return { reason: "task_transition_pending", detail: "A task transition is pending: the operator must bind it with set_task_tier first. Then /af-goal resume." };
+		if (externalBlockers.length && !externalBlockerAcknowledged) return { reason: "external_blocker", detail: `A specialist reported ${externalBlockers.length} external blocker${externalBlockers.length === 1 ? "" : "s"} that need your confirmation; then /af-goal resume.` };
+		if (noProgress.hasRecoverableOperations()) return { reason: "recovery_pending", detail: "An interrupted operation awaits a recovery decision; inspect it with /af-recover, then /af-goal resume." };
+		return null;
+	}
+	const goalLoop = createGoalLoop({
+		store: goalStore, taskId: () => noProgress.taskId(), assertions: () => assertions, evaluate: goalState, block: goalBlock,
+		send: message => pi.sendUserMessage(message),
+		notify: (ctx, message, level) => { try { ctx.ui.notify(message, level); } catch { /* print mode */ } },
+		now: () => Date.now(),
+	});
 	/** Evaluate once and cache: painting the panel never computes a revision. */
 	function refreshGoalView(): void {
 		const goal = goalStore.current();
@@ -1373,11 +1397,8 @@ export default function (pi: ExtensionAPI) {
 			// A user-role turn keeps the operator prompt; a custom message would not (goal-pi.integration.test.ts).
 			if (ctx.isIdle()) pi.sendUserMessage(goalRequestText(condition)); else pi.sendUserMessage(goalRequestText(condition), { deliverAs: "followUp" });
 		},
-		resumeBlocked: () => {
-			const hold = ledgerPersistenceFence ? `the task identity is not established (${ledgerPersistenceFence}).` : processBlock()?.message;
-			if (hold) return hold;
-			return noProgress.hasRecoverableOperations() ? "an interrupted operation awaits a recovery decision; inspect it with /af-recover." : null;
-		},
+		resumeBlocked: () => goalBlock()?.detail ?? null,
+		afterActivation: ctx => goalLoop.kick(ctx),
 	});
 	registerGoalTools(pi, {
 		// Turn provenance beyond the human prompt arrives with external goal requests (PLAN-af-goal task 11).
@@ -2094,6 +2115,7 @@ export default function (pi: ExtensionAPI) {
 		settlePeerTurn: ctx => coms.settleTurn(ctx, { dispatchQueued: false }),
 		settlePressure: ctx => pressureLifecycle.agentSettled(ctx),
 		dispatchQueuedPeerTurn: () => coms.dispatchQueued(),
+		settleGoal: (ctx, aborted) => goalLoop.settle(ctx, aborted),
 	});
 	pi.on("before_agent_start", async () => {
 		if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
@@ -2196,7 +2218,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("input", async (event, ctx) => {
 		if (externalBlockerMarker && !isAskUserAvailable() && confirmsExternalBlockerInChat(event, externalBlockerMarker)) acknowledgeExternalBlocker();
 		const outcome = pressureLifecycle.input(event, ctx);
-		return { action: outcome.action };
+		// The goal recognises its own follow-up and drops it if the goal stopped meanwhile.
+		return { action: goalLoop.onInput(event.text ?? "", event.source, outcome.action) };
 	});
 
 	// ── Session Start ────────────────────────────
@@ -2504,14 +2527,14 @@ export default function (pi: ExtensionAPI) {
 
 	// Ledger and process tools change the goal rows; file edits show at turn end.
 	const GOAL_REFRESH_TOOLS = new Set(["set_assertions", "update_assertion", "set_task_tier", "dispatch_agent", "recover_task"]);
-	pi.on("tool_execution_end", event => { if (goalViewCache && GOAL_REFRESH_TOOLS.has(String((event as { toolName?: unknown }).toolName))) refreshGoalView(); });
+	pi.on("tool_execution_end", event => { goalStateMemo = null; if (goalViewCache && GOAL_REFRESH_TOOLS.has(String((event as { toolName?: unknown }).toolName))) refreshGoalView(); });
 	pi.on("agent_end", async (_event, ctx) => {
 		if (goalViewCache) refreshGoalView();
 		toolCatalogRuntime.endTurn();
 		await turnHandlers.agentEnd(ctx);
 	});
 	registerTurnSettlement(pi, {
-		agentSettled: ctx => turnHandlers.agentSettled(ctx),
+		agentSettled: (ctx, aborted) => turnHandlers.agentSettled(ctx, aborted),
 	});
 
 }

@@ -5,7 +5,7 @@
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import type { RuntimeQuestion } from "../ask-user-remote/runtime-ask.ts";
 import type { Assertion } from "./context/assertions-artifacts.ts";
-import { checklistChange, checklistDigest, createGoalRecord, GOAL_CONDITION_MAX_CHARS, GOAL_SCHEMA, pausedGoal, type GoalPauseReason, type GoalRecord, type GoalSourceKind, type GoalStatus } from "./goal.ts";
+import { checklistChange, checklistDigest, createGoalRecord, decideGoalSettle, GOAL_CONDITION_MAX_CHARS, GOAL_CONTINUATION_MARKER, GOAL_SCHEMA, pausedGoal, type GoalEvaluation, type GoalPauseReason, type GoalRecord, type GoalSettleDecision, type GoalSourceKind, type GoalStatus, type GoalVerdictInput } from "./goal.ts";
 
 export const GOAL_ENTRY = "agent-hub-goal";
 
@@ -223,3 +223,82 @@ export function createGoalController(ports: GoalControllerPorts) {
 	return { propose, pending: () => pending };
 }
 export type GoalController = ReturnType<typeof createGoalController>;
+
+// ── The loop: settle, continue, recognise its own turn ───────────────────────
+
+export interface GoalLoopState { evaluation: GoalEvaluation; verdict: GoalVerdictInput; fingerprint: string }
+export interface GoalLoopPorts {
+	store: GoalStore;
+	taskId(): string;
+	assertions(): readonly Assertion[];
+	/** The recorded state the decision uses; computes the revision once. */
+	evaluate(): GoalLoopState;
+	/** A hold that must be lifted elsewhere first, or null. */
+	block(): { reason: string; detail: string } | null;
+	/** Start the follow-up turn: a user-role message, so the operator prompt applies (goal-pi.integration.test.ts). */
+	send(message: string, ctx: ExtensionContext): void;
+	notify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error"): void;
+	now(): number;
+}
+
+/**
+ * Runs last in agent_settled. At most one continuation is outstanding: Pi defers a
+ * turn requested from agent_settled and its queue API cannot see it, so the loop
+ * keeps its own flag and clears it only when its message reaches input.
+ */
+export function createGoalLoop(ports: GoalLoopPorts) {
+	let outstanding = false, goalTurn = false;
+	function apply(decision: GoalSettleDecision, ctx: ExtensionContext): void {
+		if (decision.kind === "commit") {
+			const saved = ports.store.commit(decision.goal, { adoptOnFailure: true });
+			ports.notify(ctx, saved.ok ? decision.notice : `${decision.notice} ${saved.message}`, decision.goal.status === "achieved" ? "info" : "warning");
+			return;
+		}
+		if (decision.kind !== "continue") return;
+		const saved = ports.store.commit(decision.goal);
+		if (!saved.ok) {
+			// No journaled accounting, no continuation.
+			ports.store.commit(pausedGoal(decision.goal, "blocked", "The goal's progress could not be journaled.", ports.now()), { adoptOnFailure: true });
+			ports.notify(ctx, `Hub goal paused: ${saved.message}`, "error");
+			return;
+		}
+		outstanding = true;
+		try { ports.send(decision.message, ctx); }
+		catch (error) {
+			outstanding = false;
+			ports.store.commit(pausedGoal(saved.goal, "blocked", `The follow-up turn could not start (${error instanceof Error ? error.message : String(error)}).`, ports.now()), { adoptOnFailure: true });
+			ports.notify(ctx, "Hub goal paused: the follow-up turn could not start.", "error");
+		}
+	}
+	function settle(ctx: ExtensionContext, aborted: boolean): void {
+		const goal = ports.store.current();
+		const wasGoalTurn = goalTurn;
+		goalTurn = false;
+		if (!isLiveGoal(goal)) return;
+		const state = ports.evaluate();
+		apply(decideGoalSettle({ goal, taskId: ports.taskId(), assertions: ports.assertions(), evaluation: state.evaluation, verdict: state.verdict,
+			fingerprint: state.fingerprint, aborted, goalTurn: wasGoalTurn, outstanding, block: ports.block(), now: ports.now() }), ctx);
+	}
+	return {
+		settle,
+		/** A goal that became active while the Hub is idle is evaluated now. */
+		kick(ctx: ExtensionContext): void { if (ctx.isIdle()) settle(ctx, false); },
+		/**
+		 * Called from the Hub input handler with the action it chose. Returns the action
+		 * to use: a continuation whose goal is no longer active is dropped here.
+		 */
+		onInput(text: string, source: string, action: "continue" | "handled"): "continue" | "handled" {
+			if (source === "extension" && text.startsWith(GOAL_CONTINUATION_MARKER)) {
+				outstanding = false;
+				if (action === "handled") return action;
+				if (ports.store.current()?.status !== "active") return "handled";
+				goalTurn = true;
+				return "continue";
+			}
+			if (source !== "extension" && action === "continue") goalTurn = false;
+			return action;
+		},
+		outstanding: () => outstanding,
+	};
+}
+export type GoalLoop = ReturnType<typeof createGoalLoop>;

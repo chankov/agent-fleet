@@ -23,6 +23,8 @@ export interface TurnLifecyclePorts {
 	settlePeerTurn(ctx: ExtensionContext): Promise<void>;
 	settlePressure(ctx: ExtensionContext): Promise<void>;
 	dispatchQueuedPeerTurn(): void;
+	/** Last settlement step: the Hub goal may start one follow-up turn. */
+	settleGoal?(ctx: ExtensionContext, aborted: boolean): void | Promise<void>;
 }
 
 export interface TurnLifecycleHandlers {
@@ -31,7 +33,7 @@ export interface TurnLifecycleHandlers {
 	toolEnd(event: any): void;
 	beforeAgentStart(): { systemPrompt: string };
 	agentEnd(ctx: ExtensionContext): Promise<void>;
-	agentSettled(ctx: ExtensionContext): Promise<void>;
+	agentSettled(ctx: ExtensionContext, aborted?: boolean): Promise<void>;
 }
 
 export function createTurnLifecycleHandlers(ports: TurnLifecyclePorts): TurnLifecycleHandlers {
@@ -69,7 +71,7 @@ export function createTurnLifecycleHandlers(ports: TurnLifecyclePorts): TurnLife
 			const warning = ports.unaddressedPeerWarning();
 			if (warning) ctx.ui.notify(warning, "warning");
 		},
-		async agentSettled(ctx) {
+		async agentSettled(ctx, aborted = false) {
 			ports.finishMonitorTurn();
 			await ports.settlePeerTurn(ctx);
 			try {
@@ -77,6 +79,8 @@ export function createTurnLifecycleHandlers(ports: TurnLifecyclePorts): TurnLife
 			} finally {
 				ports.dispatchQueuedPeerTurn();
 			}
+			// After every other step, so a goal turn never jumps ahead of recovery or peer work.
+			await ports.settleGoal?.(ctx, aborted);
 		},
 	};
 }
@@ -94,5 +98,5 @@ export function registerTurnSettlement(
  events: {on(event: any, handler: (...args: any[]) => unknown): unknown},
  handlers: Pick<TurnLifecycleHandlers, "agentSettled">,
 ): void {
- events.on("agent_settled", (_event, ctx: ExtensionContext) => handlers.agentSettled(ctx));
+ events.on("agent_settled", (event: { aborted?: boolean } | undefined, ctx: ExtensionContext) => handlers.agentSettled(ctx, event?.aborted === true));
 }

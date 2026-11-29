@@ -166,3 +166,77 @@ export function createGoalRecord(input: NewGoalInput): GoalRecord {
 export function pausedGoal(goal: GoalRecord, reason: GoalPauseReason, detail: string, now: number): GoalRecord {
 	return { ...goal, status: "paused", pause: { reason, detail }, updatedAt: now };
 }
+
+// ── After a turn settles (docs/prds/PRD-af-goal.md, 4.2) ─────────────────────
+
+/** Marks the Hub's own follow-up turn; the input handler recognises it by this prefix. */
+export const GOAL_CONTINUATION_MARKER = "[Hub goal — not met]";
+/** Two Hub-started turns in a row without recorded progress pause the goal (decision D4). */
+export const GOAL_UNCHANGED_TURN_LIMIT = 2;
+
+export interface GoalSettleInput {
+	goal: GoalRecord | null;
+	taskId: string;
+	assertions: readonly Assertion[];
+	/** Evaluated only for a live goal of this task. */
+	evaluation: GoalEvaluation;
+	verdict: GoalVerdictInput;
+	fingerprint: string;
+	/** The run ended by Esc, ctx.abort() or the watchdog. */
+	aborted: boolean;
+	/** The run that just settled was started by this goal's continuation. */
+	goalTurn: boolean;
+	/** A continuation was sent and has not started yet. */
+	outstanding: boolean;
+	/** A hold that must be lifted elsewhere first, with the command that lifts it. */
+	block: { reason: string; detail: string } | null;
+	now: number;
+}
+export type GoalSettleDecision =
+	| { kind: "none" }
+	| { kind: "wait" }
+	| { kind: "commit"; goal: GoalRecord; notice: string }
+	| { kind: "continue"; goal: GoalRecord; message: string };
+
+const openRowText = (row: GoalRow) => row.kind === "assertion" ? `${row.key} (${row.tag ?? "?"}, ${row.status === "needs_human" ? "needs human" : row.status})` : `${row.label} (${row.detail ?? row.status})`;
+
+/** The follow-up the operator receives. Text only; it authorizes nothing new. */
+export function goalContinuationText(goal: GoalRecord, evaluation: GoalEvaluation, verdict: GoalVerdictInput): string {
+	const open = evaluation.open.slice(0, 12).map(openRowText);
+	if (evaluation.open.length > open.length) open.push(`+${evaluation.open.length - open.length} more`);
+	return [
+		`${GOAL_CONTINUATION_MARKER} Human-confirmed condition: "${goal.condition}"`,
+		`Open: ${open.join(" · ") || "none"}`,
+		`Process next step: ${verdict.admissibleNextAction}`,
+		"Continue the same authorized task. Do not restart finished work or redispatch pending operations.",
+		"If you need a human decision, ask it with ask_user instead of ending the turn.",
+	].join("\n");
+}
+
+const withoutPause = (goal: GoalRecord): GoalRecord => { const { pause: _pause, ...rest } = goal; return rest; };
+
+/**
+ * The rules in order; the first match wins. Recorded state decides; nothing here
+ * reads a transcript or asks a model.
+ */
+export function decideGoalSettle(input: GoalSettleInput): GoalSettleDecision {
+	const goal = input.goal;
+	if (!goal || (goal.status !== "active" && goal.status !== "paused")) return { kind: "none" };
+	if (goal.taskId !== input.taskId) return { kind: "commit", goal: { ...withoutPause(goal), status: "superseded", updatedAt: input.now }, notice: "The Hub goal ended: the task changed." };
+	if (goal.pause?.reason !== "checklist_changed" && checklistChange(goal, input.assertions) === "changed")
+		return { kind: "commit", goal: pausedGoal(goal, "checklist_changed", "A confirmed checklist row was removed or edited. Confirm the new checklist with /af-goal --ledger.", input.now), notice: "Hub goal paused: the confirmed checklist changed." };
+	if (input.evaluation.met) return { kind: "commit", goal: { ...withoutPause(goal), status: "achieved", lastFingerprint: input.fingerprint, updatedAt: input.now }, notice: `Hub goal achieved: ${input.evaluation.done}/${input.evaluation.total} proven for the current revision and the process is accepted.` };
+	if (goal.status === "paused") return { kind: "none" };
+	if (input.aborted) return { kind: "commit", goal: pausedGoal(goal, "interrupted", "The turn was interrupted (Esc, an abort or the watchdog). Run /af-goal resume to continue.", input.now), notice: "Hub goal paused: the turn was interrupted. Resume: /af-goal resume" };
+	if (input.outstanding) return { kind: "wait" };
+	if (input.block) return { kind: "commit", goal: pausedGoal(goal, "blocked", input.block.detail, input.now), notice: `Hub goal paused: ${input.block.detail}` };
+	if (input.evaluation.humanOnly) {
+		const waiting = input.evaluation.open.map(row => row.key).join(", ");
+		return { kind: "commit", goal: pausedGoal(goal, "needs_human", `Waiting for you: ${waiting}. Give the evidence; the goal completes on its own once recorded.`, input.now), notice: `Hub goal waits for you: ${waiting}.` };
+	}
+	const unchangedTurns = input.goalTurn ? (input.fingerprint === goal.lastFingerprint ? goal.unchangedTurns + 1 : 0) : goal.unchangedTurns;
+	if (unchangedTurns >= GOAL_UNCHANGED_TURN_LIMIT)
+		return { kind: "commit", goal: pausedGoal({ ...goal, unchangedTurns }, "no_recorded_progress", `${unchangedTurns} Hub-started turns in a row changed no checklist row, process obligation or revision. Look at what blocks it, then /af-goal resume.`, input.now), notice: "Hub goal paused: no recorded progress in the last Hub-started turns." };
+	const next: GoalRecord = { ...goal, continuations: goal.continuations + 1, unchangedTurns, lastFingerprint: input.fingerprint, updatedAt: input.now };
+	return { kind: "continue", goal: next, message: goalContinuationText(next, input.evaluation, input.verdict) };
+}
