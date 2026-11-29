@@ -23,7 +23,7 @@ const noticeData = {
 
 test("session-start notice remains an exact data-oriented template", () => {
 	const notice = buildSessionStartNotice(noticeData);
-	assert.equal(createHash("sha256").update(notice).digest("hex"), "2dad5d454357b93fe9823b1daf677f65623d9168f56ac8d1a4a554c31952bfd8");
+	assert.equal(createHash("sha256").update(notice).digest("hex"), "af3c9b9e952bffade715f7b9c903feae006ca9979e2e2182838d2fef9fe0574a");
 	assert.match(notice, /^Work Mode: operator \(direct tools and delegation\)/);
 	assert.match(notice, /^Roles: researcher via spawn_research; reviewer, editor via dispatch_agent · 11 practices$/m);
 	assert.doesNotMatch(notice, /roster|team|af-agents-(team|add|drop|save)/i, "teams are gone (D7)");

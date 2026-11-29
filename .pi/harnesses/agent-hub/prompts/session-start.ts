@@ -14,6 +14,7 @@ export const SESSION_START_COMMANDS = [
 	"/af-zoom <name|rN|child> Scrollable view of an agent / research / delegate-child stream",
 	"/af-coms [--all|--project N] Refresh the coms peer pool",
 	"/af-handoff <peer>       Hand the session off to a coms peer",
+	"/af-goal [condition]     Hub goal: a confirmed condition the Hub keeps working toward (--ledger, pause, resume, clear)",
 	"/af-compound [focus]     Capture session lessons into the project rules/docs",
 	"/af-poll [--panel NAME]  Ask every voice in a model panel the same question",
 	"/af-debate [--panel NAME] Cross-examine every voice in a model panel",

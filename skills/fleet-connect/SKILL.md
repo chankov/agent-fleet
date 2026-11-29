@@ -17,6 +17,10 @@ description: Свързване/reconnect на текущия native Codex ча�
 8. При действително нов адресиран `FLEET_BOOTSTRAP_PROBE_V1` в този чат отговори като terminal/final assistant само `FLEET_PROBE_ACK <probeId>`. Без обяснение, инструменти, grants, permission решение или промяна на задача. Probe не е човешко одобрение. Активацията изисква exact fresh ACK плюс `notLoaded` преди/след; queue ACK сам не е model delivery.
 9. Decline/cancel/stale/unknown не задействат автоматичен retry, друг ID или нов enqueue. Cached duplicate commit е стар receipt, не текущо readiness доказателство. Частично записани права не означават включени известия. Disable спира известията, но не отменя правата им вместо Codex.
 
+## Hub goal
+
+Ако човекът иска Fleet сесията да работи, докато нещо е изпълнено, изпрати инструкция (иска право `send`): „Задай Hub goal: <условието с думите на човека>“. Operator-ът прави checklist-а и пита човека веднъж. Докато човекът не потвърди, goal няма. Отговорът на инструкцията казва дали е потвърден. Не повтаряй заявката, докато чака. Codex не може да активира, възобнови или изчисти goal; правилата са в [docs/hub-goal.md](../../docs/hub-goal.md).
+
 ## Съвместимост и restart
 
 - `verified`: доверен вече квалифициран fingerprint; `contract_checked`: проверен used contract, но не квалифициран host; `contract_unverified`: schema не е проверена, с изрично предупреждение и задължителен probe. `blocked` не се заобикаля. Няма нови квалифицирани fingerprints само от версия, документация или тестови fixtures.

@@ -1269,6 +1269,12 @@ under `~/.pi/coms/projects/<project>/agents/<name>.json` and is created at runti
   the approved lessons as minimal diffs on the project's `rules:`/`docs:` targets per
   `skills/compound-learning/SKILL.md`. Requires the installed `editor` role; run it before
   `/af-handoff` or session end.
+- `/af-goal [condition | --ledger | pause | resume | clear]` — the human's controls over the
+  [Hub goal](../../../docs/hub-goal.md): show it, hand a condition to the operator, confirm the
+  current ledger as the checklist, pause, resume or clear it.
+- `propose_goal` (model tool) — propose a goal over the ledger; only the human's one confirmation
+  activates it. `pause_goal` (model tool, listed only while a goal is held) stops the loop with a
+  reason; the operator cannot resume, clear or complete a goal.
 - `coms_list` — discover the peers in your pool: names, models, live context usage, purpose,
   `pane_id`, waiting-only `queue_depth`, and `status` (`idle` | `queued` | `working` | `booting`).
   Check status before sending: `working` means the peer has an active turn, `queued` means accepted
