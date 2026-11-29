@@ -1,5 +1,11 @@
 # Agent Fleet changelog
 
+## 2.3.1
+
+### Patch Changes
+
+- 5c5f85b: Run native reviewers' declared checks in an isolated container and bind the results to the reviewed source revision. Checkpoints that require an independent runtime test now require evidence that Cargo executed a test, and wide reviews still require full regression coverage.
+
 ## 2.3.0
 
 ### Minor Changes
