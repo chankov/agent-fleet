@@ -1,0 +1,117 @@
+// This process, not the Pi UI, owns the Durable scheduler and credentials.
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
+import { unlinkSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { getAgentDir, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { AssistantEntry, CompactionEntry, Harness, createRegistry } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { admissionPath, commandPath, digest, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
+
+import { createDurableReadExtension } from "./durable-entry-tools.ts";
+import { requestSubmissionRead } from "./durable-read-channel.ts";
+
+async function run(dir: string, key: string): Promise<void> {
+	process.umask(0o077);
+	privateDirectory(dir);
+	if (!/^[a-f0-9]{64}$/.test(key)) throw Error("Invalid command key");
+	const command = readRecord<HubDurableCommand>(commandPath(dir, key));
+	if (!command || digest(command.requestId) !== key || digest(JSON.stringify(command.content)) !== command.inputDigest) {
+		throw Error("Missing or inconsistent admitted command");
+	}
+	const receipt = (value: HubDurableReceipt) => publishRecord(receiptPath(dir, key), value);
+	// A separate database provides a process-lifetime lock, released by the OS on
+	// death. Holding a transaction on the transcript DB would block Durable itself.
+	const lock = new DatabaseSync(join(dir, "owner.sqlite"));
+	try {
+		for (;;) {
+			try { lock.exec("BEGIN IMMEDIATE"); break; }
+			catch (e) {
+				if ((e as { errcode?: number }).errcode !== 5) throw e;
+				await delay(100);
+			}
+		}
+		if (readRecord(receiptPath(dir, key))) return;
+		const active = join(dir, "active.json");
+		const prior = readRecord<string>(active);
+		if (prior && !readRecord(receiptPath(dir, prior))) {
+			// No scheduler recovery on observation, and no accidental replay of
+			// an uncertain request when another input arrives after a host crash.
+			if (prior !== key) receipt({ failure: "previous_host_interrupted" });
+			return;
+		}
+		if (prior) unlinkSync(active);
+		publishRecord(active, key);
+		const models = await ModelRuntime.create({ allowModelNetwork: false });
+		if (!models.getModel(command.model.provider, command.model.modelId)) {
+			receipt({ failure: "model_not_available_in_host" });
+			return;
+		}
+		const registry = createRegistry();
+		const read = process.connected && process.send && !command.compact ? createDurableReadExtension(path => requestSubmissionRead(key, path)) : undefined;
+		if (read) registry.install(read);
+		const harness = await Harness.open(await openNodeSqliteStorage(join(dir, "conversation.sqlite")), {
+			models, registry, settings: { retry: { maxRetries: 0 } },
+		}, context);
+		let result: HubDurableReceipt;
+		try {
+			const root = await harness.root(context);
+			await root.configure({
+				cwd: process.cwd(), model: command.model, thinkingLevel: command.thinkingLevel,
+				instructions: command.instructions, extensions: read ? [read] : [], maxTurns: 2,
+				compaction: { ...SettingsManager.create(process.cwd(), getAgentDir()).getCompactionSettings({ provider: command.model.provider, id: command.model.modelId }), ...command.compact, backgroundTokens: 0 },
+			}, context);
+			if (command.compact) {
+				const task = await root.compact(typeof command.content === "string" ? command.content : undefined, context);
+				publishRecord(admissionPath(dir, key), { compactionTaskId: task });
+				const { outcome } = (await harness.waitForTask(task, context)).state;
+				const id = outcome.status === "completed" ? outcome.result.submissionId : undefined;
+				const placed = id && await (await harness.submission(id, context))?.wait(context);
+				const head = placed && placed.status === "done" && placed.type === "write" && await root.commit(tx => tx.entry(CompactionEntry, placed.entry), context);
+				const message = head && head.model?.[0];
+				const summary = message && message.role === "user" && Array.isArray(message.content) && message.content.find(block => block.type === "text")?.text;
+				result = id && summary ? { submissionId: id, summary, conversationUsage: await harness.usage(context) }
+					: { failure: outcome.status === "completed" ? "nothing_compacted" : outcome.status };
+			} else {
+				const submission = await root.submit({ type: "input", content: command.content, requestId: command.requestId }, context);
+				publishRecord(admissionPath(dir, key), { submissionId: submission.id });
+				const settled = await submission.wait(context);
+				if (settled.status === "done" && settled.type === "input") {
+					const entry = await root.commit(tx => tx.entry(AssistantEntry, settled.answer), context);
+					const answer = entry?.model?.find(message => message.role === "assistant");
+					if (!answer) throw Error("Missing Durable answer entry");
+					result = {
+						submissionId: submission.id, inputEntry: settled.entry, answerEntry: settled.answer,
+						text: answer.content.flatMap(block => block.type === "text" ? [block.text] : []).join(""),
+						usage: answer.usage,
+						conversationUsage: await harness.usage(context),
+					};
+				} else {
+					result = { submissionId: submission.id, inputEntry: settled.status === "unanswered" ? settled.entry : undefined, failure: settled.status === "unanswered" ? settled.reason : settled.status };
+				}
+			}
+			// Durable orders the head before its retained suffix, including for
+			// blocking compactions that never had a Hub compaction command.
+			const view = await root.context(context);
+			if (view.head?.kind === CompactionEntry.kind) {
+				const message = view.contributions[0]?.[0];
+				if (message?.role !== "user") throw Error("Invalid Durable compaction head");
+				result.projection = { head: view.head.id,
+					summary: typeof message.content === "string" ? message.content : message.content.flatMap(b => b.type === "text" ? [b.text] : []).join(""),
+					retained: view.entries.flatMap((e, i) => i && view.contributions[i]?.length ? [e.id] : []),
+				};
+			}
+		} finally {
+			await harness.close(context);
+			await models.settleCredentialWrites();
+		}
+		receipt(result);
+		unlinkSync(active);
+	} finally { lock.close(); }
+}
+
+// Unexpected errors leave the active marker untouched so a later input cannot
+// implicitly resume an unclassified effect. Provider errors above are settled.
+const [dir, key] = process.argv.slice(2);
+await run(dir, key).catch(() => { process.exitCode = 1; });

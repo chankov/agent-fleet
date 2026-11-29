@@ -20,7 +20,7 @@ const denied = (code: string, fn: () => Promise<unknown>) => assert.rejects(fn, 
 const fixtureRoots: string[] = [];
 process.once('exit', () => { for (const root of fixtureRoots) try { rmSync(root, { recursive: true, force: true }); } catch {} });
 async function fixture(t: { after: (f: () => Promise<void>) => void }, options: Partial<LocalMcpOptions> = {}) {
- const root = await mkdtemp(join(tmpdir(), 'fake-local-codex-s4-')); fixtureRoots.push(root); t.after(() => rm(root, { recursive: true, force: true }));
+ const root = await mkdtemp(join(tmpdir(), 'fake-local-codex-s4-')); fixtureRoots.push(root); t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
  let ms = Date.parse(at), mono = 0, reads = 0;
  let snapshot: RegistrySnapshot = { status: 'complete', partial: false, reasons: [], observedAt: at, entriesSeen: 1,
  candidates: [{ target: { ...target }, heartbeatAt: at, presence: 'fresh' }] };

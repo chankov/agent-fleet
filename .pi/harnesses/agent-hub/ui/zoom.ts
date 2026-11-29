@@ -102,7 +102,7 @@ export class ZoomUI {
 		const block = new Container();
 		block.addChild(cardBox);
 		block.addChild(new Spacer(1));
-		return block.render(width);
+		return [...block.render(width)];
 	}
 
 	// Height-aware scroll: scroll the viewport so the selected entry's FULL height

@@ -262,7 +262,15 @@ function resolveTaskTriageTestTransport(): JevTransport | undefined {
 	};
 }
 
-export default function (pi: ExtensionAPI) {
+import { createDurableEntry, type SubmissionReadFactory } from "./durable-entry.ts";
+
+export default function (extensionApi: ExtensionAPI) { return registerHub(extensionApi); }
+export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFactory, hostScript?: string) {
+	const durable = process.env.AGENT_FLEET_HUB_DURABLE === "1"
+		? createDurableEntry(extensionApi, async () => { await assessHubInput(); return buildHubSystemPrompt().systemPrompt; }, grant, hostScript)
+		: undefined;
+	const pi = durable?.api ?? extensionApi;
+	pi.registerFlag("hub-durable-session", { description: "Reattach a Durable Hub session by id", type: "string" });
 	// ── Embedded coms: identity CLI flags ──
 	// Registered here (factory load time) so pi's CLI parser accepts them. Because
 	// coms is EMBEDDED (one extension, not a second `-e`), these register exactly once.
@@ -2040,8 +2048,7 @@ export default function (pi: ExtensionAPI) {
 		return messages ? { messages } : undefined;
 	});
 	pi.on("agent_settled", () => runPromptDelivery.settle());
-	pi.on("before_agent_start", async () => {
-		runPromptDelivery.announce();
+	async function assessHubInput() {
 		if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
 			try { fs.appendFileSync(process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD, JSON.stringify({ pid: process.pid, phase: "before_agent_start", consumerPresent: !!taskTriage, consumerStatus: taskTriage?.status.status ?? null, consumerDetail: taskTriage?.status.detail ?? null, calls: taskTriage?.calls ?? null, processPersistenceBlocked, rosterBlocked: false, pendingTaskTransition }) + "\n"); } catch { /* diagnostic only */ }
 		}
@@ -2067,6 +2074,10 @@ export default function (pi: ExtensionAPI) {
 		}
 		// Assessment can open a plan/review lease after input resolved its original packs.
 		if (taskTriage) workModePolicy.refreshCapabilities();
+	}
+	pi.on("before_agent_start", async () => {
+		runPromptDelivery.announce();
+		await assessHubInput();
 		const result = turnHandlers.beforeAgentStart();
 		toolCatalogRuntime.beginTurn();
 		return result;
@@ -2142,6 +2153,10 @@ export default function (pi: ExtensionAPI) {
 	pi.on("input", async (event, ctx) => {
 		if (externalBlockerMarker && !isAskUserAvailable() && confirmsExternalBlockerInChat(event, externalBlockerMarker)) acknowledgeExternalBlocker();
 		const outcome = pressureLifecycle.input(event, ctx);
+		if (durable && outcome.action !== "handled") {
+			await durable.input(ctx, event.text, event.images);
+			return { action: "handled" };
+		}
 		return { action: outcome.action };
 	});
 

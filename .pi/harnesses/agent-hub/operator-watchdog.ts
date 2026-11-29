@@ -31,7 +31,7 @@ export function registerOperatorWatchdog(pi: Pick<ExtensionAPI, "on" | "appendEn
   previous.outcomeFor({});
   previous.dispose();
  };
- pi.on("before_agent_start", async event => { prompt = event.prompt; });
+ pi.on("before_agent_start", async event => { prompt = "prompt" in event ? event.prompt : ""; });
  const start = (ctx: ExtensionContext) => {
   finish();
   if (!enabled()) return;
