@@ -14,14 +14,11 @@ export interface StripWindow {
 	activeBelow: number;
 	ancestorPath: readonly string[];
 }
+/** Read-only strip input: the retention-filtered widget rows, never a selection. */
 export interface StripViewModel {
-	active: boolean;
-	interactiveAvailable: boolean;
-	selectedKey?: string;
+	rows: readonly FleetRow[];
 	summary: StripSummary;
-	window: StripWindow;
 	maxRows: number;
-	confirmation?: string;
 	/** Already retention-filtered session projection; absent when the review is no longer displayed. */
 	proactive?: ProactiveSessionView;
 }
@@ -118,7 +115,7 @@ export function summaryFields(summary: StripSummary, proactive?: ProactiveSessio
 }
 export function summaryText(summary: StripSummary, proactive?: ProactiveSessionView): string { return summaryFields(summary, proactive).join(" · "); }
 
-function collapsedSummary(summary: StripSummary, proactive: ProactiveSessionView | undefined, width: number, hint: string, metrics: TextMetrics): string {
+function summaryLine(summary: StripSummary, proactive: ProactiveSessionView | undefined, width: number, metrics: TextMetrics): string {
 	const fields = summaryFields(summary, proactive);
 	if (proactive) {
 		// Review issues take priority over worker counters on very small terminals.
@@ -129,51 +126,39 @@ function collapsedSummary(summary: StripSummary, proactive: ProactiveSessionView
 		}
 	}
 	for (let count = fields.length; count > 0; count--) {
-		const candidate = `  ${fields.slice(0, count).join(" · ")}${hint}`;
+		const candidate = `  ${fields.slice(0, count).join(" · ")}`;
 		if (metrics.visibleWidth(candidate) <= width) return candidate;
 	}
 	return fit(`  ${fields[0] ?? ""}`, width, metrics);
 }
 
-/** Pure, display-cell bounded widget rendering. */
+/**
+ * Pure, display-cell bounded read-only widget: one summary line, then every working
+ * agent that fits, then an overflow line only when rows are hidden. No selection
+ * marker, no key hints: the strip takes no input.
+ */
 export function renderFleetStrip(vm: StripViewModel, width: number, theme: ThemeLike, metrics: TextMetrics): string[] {
 	const budget = Math.max(0, Math.floor(vm.maxRows));
 	const w = Math.max(0, Math.floor(width));
 	const system1Shown = (vm.summary.system1Evaluating ?? 0) > 0 || !!vm.summary.system1Last || vm.summary.system1Mixed === true;
-	if (!budget || !w || (!vm.window.rows.length && vm.summary.running + vm.summary.peerActive === 0 && !system1Shown && !vm.proactive)) return [];
-	const hint = vm.interactiveAvailable ? " · Alt+I inspect" : "";
-	const collapsed = fit(theme.fg("dim", collapsedSummary(vm.summary, vm.proactive, w, hint, metrics)), w, metrics);
-	if (!vm.active || budget < 4) return [collapsed].slice(0, budget);
-	const body = Math.max(0, budget - 3);
-	const windowRows = vm.window.rows.slice(0, body);
-	const help = vm.confirmation ?? "j/k select · 1 System 1 · Alt+I collapse · enter open · x/r confirm · esc back";
-	const breadcrumb = vm.window.ancestorPath.length ? ` · ${safeTerminalText(vm.window.ancestorPath.join(" / "))}` : "";
-	const above = vm.window.above ? `↑ ${vm.window.above} more · ${vm.window.activeAbove} active${breadcrumb}` : "";
-	const below = vm.window.below ? `↓ ${vm.window.below} more · ${vm.window.activeBelow} active` : "";
-	const header = vm.proactive ? w < 60 ? compactReview(vm.proactive) : reviewBadge(vm.proactive) : help;
-	const guidance = vm.proactive && !above ? help : above;
-	const lines = [fit(theme.fg("dim", header), w, metrics), fit(theme.fg("dim", guidance), w, metrics)];
-	for (const row of windowRows) {
-		const marker = row.key === vm.selectedKey ? "❯" : " ";
+	if (!budget || !w || (!vm.rows.length && vm.summary.running + vm.summary.peerActive === 0 && !system1Shown && !vm.proactive)) return [];
+	const lines = [fit(theme.fg("dim", summaryLine(vm.summary, vm.proactive, w, metrics)), w, metrics)];
+	const room = budget - 1;
+	const window = visibleWindow(vm.rows, 0, 0, vm.rows.length <= room ? room : Math.max(0, room - 1));
+	for (const row of window.rows) {
 		const backend = row.backend === "coms" ? "⇄ " : "";
 		const badgeText = row.system1 && row.system1.runToken === row.runToken ? safeTerminalText(row.system1.compact) : "";
 		const badge = badgeText ? ` ${theme.fg("warning", badgeText)}` : "";
 		const review = vm.proactive && row.kind === "specialist" && row.proactive && row.proactive.runToken === row.runToken ? ` ${theme.fg("warning", reviewBadge(row.proactive))}` : "";
 		const identity = `${treePrefix(row.lastAtDepth, row.depth)}${glyph(row)} ${safeTerminalText(row.name)}${review}${badge}`;
-
 		const elapsed = padLeft(duration(row), 6, metrics);
 		const system1 = badge ? `  ${safeTerminalText(row.system1?.label ?? "")}` : "";
 		let line: string;
-		if (w < 80) line = `${marker} ${identity}  ${elapsed}`;
-		else if (w < 105) line = `${marker} ${identity}  ${backend}${safeTerminalText(row.model)}  ${ctx(row)}  ${elapsed}${system1}`;
-		else line = `${marker} ${identity}  ${backend}${safeTerminalText(row.model)}  ${elapsed}  ${row.toolCount == null ? "—" : row.toolCount} tools  ${ctx(row)}${system1}  ${safeTerminalText(row.lastWork)}`;
-		line = fit(line, w, metrics);
-		if (row.key === vm.selectedKey && theme.bg) {
-			const cells = metrics.visibleWidth(line);
-			line = theme.bg("selectedBg", line + " ".repeat(Math.max(0, w - cells)));
-		}
-		lines.push(line);
+		if (w < 80) line = `  ${identity}  ${elapsed}`;
+		else if (w < 105) line = `  ${identity}  ${backend}${safeTerminalText(row.model)}  ${ctx(row)}  ${elapsed}${system1}`;
+		else line = `  ${identity}  ${backend}${safeTerminalText(row.model)}  ${elapsed}  ${row.toolCount == null ? "—" : row.toolCount} tools  ${ctx(row)}${system1}  ${safeTerminalText(row.lastWork)}`;
+		lines.push(fit(line, w, metrics));
 	}
-	lines.push(fit(theme.fg("dim", below), w, metrics));
+	if (window.below) lines.push(fit(theme.fg("dim", `  ↓ ${window.below} more · ${window.activeBelow} active`), w, metrics));
 	return lines.slice(0, budget);
 }

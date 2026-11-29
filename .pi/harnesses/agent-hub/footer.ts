@@ -15,7 +15,7 @@ export function composeHubFooterLeft(
 }
 
 export function composeFleetFooterHint(): string {
-	return "Alt+A fleet · Alt+I inspect";
+	return "Alt+A fleet";
 }
 
 export function renderHubFooterLeft(

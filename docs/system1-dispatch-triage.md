@@ -96,15 +96,16 @@ making this activation change.
 
 ## Fleet communication viewer
 
-- **`1`** on the Fleet Dashboard or explicitly active Fleet strip opens the viewer.
-  `j`/`k` navigation is unchanged. Editor, filter, paste and other modal input are
-  not intercepted. The Dashboard works with no active agents.
+- **`1`** on the Fleet Dashboard opens the viewer (the below-editor strip is
+  read-only and takes no keys). `j`/`k` navigation is unchanged. Editor, filter,
+  paste and other modal input are not intercepted. The Dashboard works with no
+  active agents.
 - **`e`** explicitly enables session-only capture; **`d`** disables and clears it.
   Capture is off initially. Opening the panel does not enable inference or capture.
 - One row is one logical request or response. **Enter** on either opens the pair.
   Pending requests appear before their response. IDs handle out-of-order completion.
 - In detail, **left/right** select Copy request / Copy response; **Enter** copies.
-  Arrows, PgUp/PgDn/Home/End scroll; **Esc** returns to the list, then Fleet.
+  Arrows, PgUp/PgDn/Home/End scroll; **`q`** or **Esc** returns to the list, then Fleet.
 - Copy uses the entire retained sanitized JSON, not just the visible viewport.
   Missing, withheld or evicted payloads cannot be copied as successful data.
 

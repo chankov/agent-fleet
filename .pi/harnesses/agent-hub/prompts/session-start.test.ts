@@ -74,7 +74,8 @@ test("production footer reads the current provider and full model ID on each ren
 	off();
 	assert.match(footer.render(200)[0], /openrouter\/anthropic\/claude-sonnet-4\.5 {2,}Alt\+A fleet/);
 	assert.ok(!footer.render(200)[0].includes("(med)"));
-	assert.match(footer.render(200)[0], /Alt\+A fleet · Alt\+I inspect/);
+	assert.match(footer.render(200)[0], /Alt\+A fleet/);
+	assert.doesNotMatch(footer.render(200)[0], /Alt\+I/);
 	assert.ok(!footer.render(200)[0].includes("Alt+M"));
 	assert.match(footer.render(200)[0], /\[####------\] 42%/);
 	assert.equal(footer.render(200)[1], " REC microphone");

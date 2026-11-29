@@ -33,34 +33,37 @@ test("viewport provides ancestor breadcrumb without duplicating parents", () => 
 
 test("renderer obeys one-third budget and actual display-cell width for Unicode and hostile input", () => {
 	const rows = [row("one", { name: "漢字👩‍💻é\n\x1b]8;;bad\x07link\x1b[31m", lastWork: "\x1b[2Junsafe\rwork" }), ...Array.from({ length: 7 }, (_, i) => row(`row-${i}`))];
-	const window = visibleWindow(rows, 0, 0, 3);
-	const lines = renderFleetStrip({ active: true, interactiveAvailable: true, selectedKey: "one", summary, window, maxRows: Math.floor(18 / 3) }, 42, theme, metrics);
+	const lines = renderFleetStrip({ rows, summary, maxRows: Math.floor(18 / 3) }, 42, theme, metrics);
 	assert.equal(lines.length, 6);
 	assert.ok(lines.every(line => visibleWidth(line) <= 42));
 	assert.doesNotMatch(lines.join("\n"), /\x1b\]|\x1b\[2J|unsafe\r/);
-	assert.match(lines.at(-1)!, /↓ 5 more · 5 active/);
+	assert.match(lines.at(-1)!, /↓ 4 more · 4 active/);
 });
 
-test("collapsed renderer omits misleading hint when interaction is unavailable", () => {
-	const window = visibleWindow([row("one")], 0, 0, 1);
-	const fallback = renderFleetStrip({ active: false, interactiveAvailable: false, summary, window, maxRows: 5 }, 100, theme, metrics);
-	assert.equal(fallback.length, 1); assert.doesNotMatch(fallback[0], /inspect/);
+test("read-only strip lists every working agent that fits, with no selection, hints or overflow line", () => {
+	const rows = [row("one"), row("two"), row("three", { status: "done", endedAt: 1000 })];
+	const lines = renderFleetStrip({ rows, summary, maxRows: 6 }, 120, theme, metrics);
+	assert.equal(lines.length, 4, "summary + all three agents; no overflow line when everything fits");
+	assert.match(lines[0], /8 running/);
+	assert.deepEqual(lines.slice(1).map(line => line.trim().split(/\s+/).slice(0, 2).join(" ")), ["● one", "● two", "✓ three"]);
+	assert.doesNotMatch(lines.join("\n"), /❯|Alt\+I|inspect|j\/k|select|enter open|x\/r|esc back|↓/);
+	assert.equal(renderFleetStrip({ rows, summary, maxRows: 4 }, 120, theme, metrics).length, 4, "an exact fit spends the last row on an agent, not an overflow line");
+	const tight = renderFleetStrip({ rows, summary, maxRows: 3 }, 120, theme, metrics);
+	assert.equal(tight.length, 3);
+	assert.match(tight.at(-1)!, /↓ 2 more · 1 active/);
+});
+
+test("summary-only budget omits interaction hints and empty input renders nothing", () => {
+	const fallback = renderFleetStrip({ rows: [row("one")], summary, maxRows: 1 }, 100, theme, metrics);
+	assert.equal(fallback.length, 1); assert.doesNotMatch(fallback[0], /inspect|Alt\+I/);
 	assert.match(fallback[0], /ctx max 38% \(2\/4 known\)/);
 	assert.match(fallback[0], /wall 1s \(2\/3 known\)/);
-	assert.deepEqual(renderFleetStrip({ active: false, interactiveAvailable: true, summary, window, maxRows: 0 }, 80, theme, metrics), []);
+	assert.deepEqual(renderFleetStrip({ rows: [row("one")], summary, maxRows: 0 }, 80, theme, metrics), []);
+	assert.deepEqual(renderFleetStrip({ rows: [], summary: summariseWidget([]), maxRows: 6 }, 80, theme, metrics), [], "nothing working renders nothing");
 });
 
-test("interactive hints advertise Alt+I toggle and j/k without arrow controls", () => {
-	const window = visibleWindow([row("one")], 0, 0, 1);
-	const collapsed = renderFleetStrip({ active: false, interactiveAvailable: true, summary, window, maxRows: 5 }, 120, theme, metrics)[0]!;
-	assert.match(collapsed, /Alt\+I inspect/); assert.doesNotMatch(collapsed, /←|↑|↓/);
-	const expanded = renderFleetStrip({ active: true, interactiveAvailable: true, selectedKey: "one", summary, window, maxRows: 5 }, 120, theme, metrics)[0]!;
-	assert.match(expanded, /j\/k select · 1 System 1 · Alt\+I collapse/); assert.doesNotMatch(expanded, /←|↑|↓/);
-});
-
-test("narrow collapsed summary drops whole secondary fields instead of clipping labels", () => {
-	const window = visibleWindow([row("one")], 0, 0, 1);
-	const line = renderFleetStrip({ active: false, interactiveAvailable: true, summary, window, maxRows: 5 }, 45, theme, metrics)[0]!;
+test("narrow summary drops whole secondary fields instead of clipping labels", () => {
+	const line = renderFleetStrip({ rows: [row("one")], summary, maxRows: 5 }, 45, theme, metrics)[0]!;
 	assert.ok(visibleWidth(line) <= 45);
 	assert.doesNotMatch(line, /ctx(?:\s|$)|ctx ma$|known\)?$/);
 });
@@ -77,20 +80,20 @@ test("A15 strip keeps text System 1 labels at narrow widths without replacing wo
 	const other = row("reviewer", { name: "Reviewer", system1: { ...owner.system1!, runToken: "reviewer:1", compact: "S1 unavailable → LLM judging", label: "S1 unavailable → LLM judging", llmRelation: "fallback", phase: "unavailable" } });
 	const summary = { running: 2, peerActive: 0, done: 0, failed: 0, contextMax: 20, contextKnown: 2, contextTotal: 2, wallMs: 1000, wallKnown: 2, wallTotal: 2, system1Evaluating: 1, system1Mode: null, system1Last: null, system1Mixed: true };
 	for (const width of [20, 40, 79, 80, 104, 105, 120]) {
-		const lines = renderFleetStrip({ active: true, interactiveAvailable: true, selectedKey: "builder", summary, window: visibleWindow([owner, other], 0, 0, 2), maxRows: 6 }, width, theme, metrics);
+		const lines = renderFleetStrip({ rows: [owner, other], summary, maxRows: 6 }, width, theme, metrics);
 		assert.ok(lines.every(line => visibleWidth(line) <= width), String(width));
 		const text = lines.join("\n");
 		if (width >= 40) assert.match(text, /S1/);
 		assert.match(text, /Builder/);
 		assert.doesNotMatch(text, /sendMessage/);
 	}
-	const narrow = renderFleetStrip({ active: true, interactiveAvailable: false, summary, window: visibleWindow([owner], 0, 0, 1), maxRows: 6 }, 40, theme, metrics).join("\n");
+	const narrow = renderFleetStrip({ rows: [owner], summary, maxRows: 6 }, 40, theme, metrics).join("\n");
 	assert.match(narrow, /S1 on_track/);
 	assert.match(narrow, /2 tools|edit|sonnet|Builder/);
-	const collapsed = renderFleetStrip({ active: false, interactiveAvailable: false, summary, window: visibleWindow([owner, other], 0, 0, 2), maxRows: 5 }, 80, theme, metrics)[0]!;
+	const collapsed = renderFleetStrip({ rows: [owner, other], summary, maxRows: 5 }, 80, theme, metrics)[0]!;
 	assert.match(collapsed, /S1 mixed/);
 	assert.doesNotMatch(collapsed, /on_track|unavailable → LLM/);
-	const retained = renderFleetStrip({ active: false, interactiveAvailable: false, summary: { ...summary, system1Evaluating: 0, system1Mode: "shadow", system1Last: "S1 cancelled", system1Mixed: false }, window: visibleWindow([owner], 0, 0, 1), maxRows: 5 }, 100, theme, metrics)[0]!;
+	const retained = renderFleetStrip({ rows: [owner], summary: { ...summary, system1Evaluating: 0, system1Mode: "shadow", system1Last: "S1 cancelled", system1Mixed: false }, maxRows: 5 }, 100, theme, metrics)[0]!;
 	assert.match(retained, /S1 cancelled/);
 	assert.match(retained, /shadow/);
 });
@@ -98,8 +101,8 @@ test("A15 strip keeps text System 1 labels at narrow widths without replacing wo
 test("review summary survives zero workers and narrow/collapsed budget without pretending suspicion is violation", () => {
 	const review: ProactiveSessionView = { consumer: "proactive-review", owners: [], turns: 3, reviewed: 1, partial: 1, evaluating: 1, currentViolations: 1, currentSuspicions: 2, stale: 1, resolved: 0, lastFinishedAt: 1000, retainUntil: 11_000 };
 	const empty = summariseWidget([]);
-	for (const active of [false, true]) for (const width of [20, 40, 80]) {
-		const lines = renderFleetStrip({ active, interactiveAvailable: false, summary: empty, proactive: review, window: visibleWindow([], 0, 0, 3), maxRows: 6 }, width, theme, metrics);
+	for (const maxRows of [1, 6]) for (const width of [20, 40, 80]) {
+		const lines = renderFleetStrip({ rows: [], summary: empty, proactive: review, maxRows }, width, theme, metrics);
 		assert.ok(lines.length > 0);
 		assert.ok(lines.every(line => visibleWidth(line) <= width));
 		assert.match(lines.join("\n"), /Review 1 violation/);
@@ -114,10 +117,10 @@ test("owner review badge is fenced to its run; existing worker counters remain u
 	const proactive: ProactiveSessionView = { consumer: "proactive-review", owners: [], turns: 1, reviewed: 0, partial: 1, evaluating: 0, currentViolations: 1, currentSuspicions: 0, stale: 0, resolved: 0, lastFinishedAt: 1000, retainUntil: 11_000 };
 	const owner = { ...proactive, owner: "builder", attempt: "1", runToken: "builder:1", lastStatus: "reviewed", coverage: "partial" as const, findings: [], history: [] };
 	const worker = row("builder", { proactive: owner });
-	const view = (item: FleetRow) => renderFleetStrip({ active: true, interactiveAvailable: true, summary: summariseWidget([item]), proactive, window: visibleWindow([item], 0, 0, 1), maxRows: 5 }, 120, theme, metrics).join("\n");
+	const view = (item: FleetRow) => renderFleetStrip({ rows: [item], summary: summariseWidget([item]), proactive, maxRows: 5 }, 120, theme, metrics).join("\n");
 	assert.match(view(worker), /Builder|builder.*Review 1 violation/);
 	assert.match(view(worker), /1 tools/);
-	assert.doesNotMatch(view({ ...worker, runToken: "builder:2" }).split("\n").slice(2).join("\n"), /Review/);
+	assert.doesNotMatch(view({ ...worker, runToken: "builder:2" }).split("\n").slice(1).join("\n"), /Review/);
 });
 
 test("F-20 collapsed summary does not repeat the mode or emit a bare unknown", () => {

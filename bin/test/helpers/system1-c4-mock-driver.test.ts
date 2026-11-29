@@ -10,7 +10,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { renderFleetDashboard } from "../../../.pi/harnesses/lib/fleet-dashboard-view.ts";
 import { renderFleetDetail } from "../../../.pi/harnesses/lib/fleet-detail-view.ts";
 import { selectWidgetRows, summariseWidget, type FleetRow } from "../../../.pi/harnesses/lib/fleet-read-model.ts";
-import { renderFleetStrip, visibleWindow } from "../../../.pi/harnesses/lib/fleet-strip-view.ts";
+import { renderFleetStrip } from "../../../.pi/harnesses/lib/fleet-strip-view.ts";
 
 const dump = process.env.AF_C4_MOCK === "1";
 const log = (title: string, text: string) => { if (dump) process.stdout.write(`\n=== ${title} ===\n${text}\n`); };
@@ -34,12 +34,9 @@ const row = (key: string, over: Partial<FleetRow> = {}): FleetRow => ({
 	timingKind: "run", toolCount: 1, lastWork: "edit", hasTimeline: true, lastAtDepth: [], ...over,
 });
 
-function strip(rows: FleetRow[], width: number, active: boolean) {
-	const summary = summariseWidget(rows);
-	return renderFleetStrip({
-		active, interactiveAvailable: true, selectedKey: rows[0]?.key, summary,
-		window: visibleWindow(rows, 0, 0, 4), maxRows: 6,
-	}, width, theme, metrics);
+/** The strip is read-only: `rowsShown` false exercises the summary-only budget. */
+function strip(rows: FleetRow[], width: number, rowsShown: boolean) {
+	return renderFleetStrip({ rows, summary: summariseWidget(rows), maxRows: rowsShown ? 6 : 1 }, width, theme, metrics);
 }
 
 test("C4 mock: concurrent owners, statuses, widths, fast finish, cancel retention, dashboard, detail", () => {

@@ -123,3 +123,14 @@ test('D8 renderer input remains metadata only for foreground stat and orientatio
  store.beginDiscovery({owner:'hub',trigger:'stat',provider:'typesafe',model:'jev-1.13.0'})({status:'unavailable',reason:'deadline',answers:'ANSWER_CANARY',elapsedMs:2000,usage:null});
  assert.equal(store.snapshot().length,1);assert.equal(JSON.stringify(store.snapshot()).includes('CANARY'),false);assert.equal(JSON.parse(store.snapshot()[0].response!).reason,'deadline');
 });
+test("q goes back from a pair to the list, then closes the overlay like Esc",async()=>{
+ const store=createCommunicationStore();let panel:any;let closed=false;
+ const ctx:any={ui:{notify(){},custom:(factory:any)=>new Promise<void>(resolve=>{panel=factory({terminal:{rows:20},requestRender(){}},{},{},()=>{closed=true;resolve();});})}};
+ const pending=openSystem1Communication(ctx,store,async()=>{});await panel.handleInput("e");
+ await store.wrap({async evaluate(){return {status:"skipped",reason:"disabled"};}},{provider:"fake",model:"fake"}).evaluate({state:{task:"x"},questions:[{id:"x",type:"predicate",instructions:"x"}],questionSetVersion:"dispatch-triage/v1"});
+ assert.match(panel.render(160).join("\n"),/q\/Esc Fleet/);
+ await panel.handleInput("\r");assert.match(panel.render(160).join("\n"),/q\/Esc back/);
+ await panel.handleInput("q");assert.equal(closed,false,"q in a pair returns to the list");assert.match(panel.render(160).join("\n"),/Enter request\/response/);
+ await panel.handleInput("q");assert.equal(closed,true,"q on the list returns to the Fleet dashboard");
+ await pending;panel.dispose();
+});

@@ -32,26 +32,34 @@ const tokens = (n: number | null) => n == null ? "—" : n >= 1000 ? `${Math.rou
 const glyph = (row: FleetRow) => row.status === "running" ? "●" : row.status === "done" ? "✓" : row.status === "error" ? "✗" : row.status === "pending" ? "◌" : row.status === "stale" ? "○" : "▪";
 const context = (pct: number | null) => pct == null ? "[automatic]  —" : `[${"#".repeat(Math.max(0, Math.min(10, Math.round(pct / 10))))}${"·".repeat(Math.max(0, 10 - Math.round(pct / 10)))}] ${Math.round(pct)}%`;
 
-/** Session metadata, not a worker or an acceptance badge. Never reads provider/disk state. */
-export function taskTriageDashboardLines(view: TaskTriageSessionView): string[] {
+/**
+ * Task-triage session metadata as rows for the Fleet config Runtime tab (/af-config runtime,
+ * `c` from the dashboard). Session metadata, not a worker or an acceptance badge; it never
+ * reads provider/disk state. Labels and details are plain text: the config view scrubs them.
+ */
+export function taskTriageRuntimeRows(view: TaskTriageSessionView | undefined): Array<{ label: string; detail: string; origin: string }> {
+ if (!view) return [];
  const { assessment, process } = view;
  const counts = [...new Set(process.additions.map(a => a.reason))].map(reason => {
   const matching = process.additions.filter(a => a.reason === reason);
   return `${reason}: ${matching.filter(a => a.status === "active").length} active / ${matching.filter(a => a.status === "waived").length} waived`;
  });
+ const origin = "task triage · experimental";
  return [
-  ` Task triage · experimental · ${safeTerminalText(assessment.status)} · ${assessment.binding} · not acceptance`,
-  ` Blockers: ${process.blockers.map(safeTerminalText).join(", ") || "none recorded"} · /af-audit for metadata`,
-  ` Declared ${process.declaration.risk}/${process.declaration.scope} · tier ${process.declaration.budgetTier ?? "unknown"} (spend only) · stage ${process.currentStage}`,
-  ` Obligations: ${process.obligations ? Object.entries(process.obligations).map(([k, v]) => `${k} ${v}`).join(" · ") : "unknown"}`,
-  ` Probabilities: ${assessment.probabilities ? Object.entries(assessment.probabilities).map(([k, p]) => `${k}=${p}`).join(" · ") : "unknown"}`,
-  ` Additions: ${counts.join(" · ") || "none recorded"} · ${!process.additions.length ? "no addition evidence" : process.additions.some(a => a.binding !== "current") ? "stale/unbound source evidence" : "current source evidence"}`,
-  ` Process: ${process.completion} · Task acceptance: ${view.taskAcceptance}`,
+  { label: "Task triage", detail: `${assessment.status} · ${assessment.binding} · not acceptance`, origin },
+  { label: "Triage blockers", detail: `${process.blockers.join(", ") || "none recorded"} · /af-audit for metadata`, origin },
+  { label: "Triage declared", detail: `${process.declaration.risk}/${process.declaration.scope} · tier ${process.declaration.budgetTier ?? "unknown"} (spend only) · stage ${process.currentStage}`, origin },
+  { label: "Triage obligations", detail: process.obligations ? Object.entries(process.obligations).map(([k, v]) => `${k} ${v}`).join(" · ") : "unknown", origin },
+  { label: "Triage probabilities", detail: assessment.probabilities ? Object.entries(assessment.probabilities).map(([k, p]) => `${k}=${p}`).join(" · ") : "unknown", origin },
+  { label: "Triage additions", detail: `${counts.join(" · ") || "none recorded"} · ${!process.additions.length ? "no addition evidence" : process.additions.some(a => a.binding !== "current") ? "stale/unbound source evidence" : "current source evidence"}`, origin },
+  { label: "Triage process", detail: `${process.completion} · Task acceptance: ${view.taskAcceptance}`, origin },
  ];
 }
-/** Reserve metadata cells without hiding every worker or changing keyboard row indices. */
-export function fleetDashboardListBody(body: number, rowCount: number, triage?: TaskTriageSessionView): number {
- return Math.max(0, body - (triage ? Math.min(7, Math.max(0, body - (rowCount ? 1 : 0))) : 0));
+
+/** One header field instead of a metadata block, so task triage never pushes worker rows down. */
+export function taskTriageHeaderBadge(view: TaskTriageSessionView): string {
+ const blockers = view.process.blockers.length;
+ return `triage ${safeTerminalText(view.process.currentStage)}${blockers ? ` · ${blockers} blocker${blockers === 1 ? "" : "s"}` : ""}`;
 }
 
 /** Render a constant-height, width-bounded fleet list without pi runtime dependencies. */
@@ -59,12 +67,12 @@ export function renderFleetDashboard(vm: FleetViewModel, width: number, bodyHeig
 	const w = Math.max(1, width), body = Math.max(0, bodyHeight);
 	const review = vm.proactive;
 	const reviewBadge = review ? ` · Review ${review.evaluating ? "evaluating" : review.partial ? "partial" : "history"} ${review.currentViolations} deterministic/${review.currentSuspicions} suspicions` : "";
-	const summary = `${vm.summary.running} running · ${vm.summary.done} done${vm.summary.failed ? ` · ${vm.summary.failed} failed` : ""} · ${duration(vm.summary.wallMs)} · ${tokens(vm.summary.totalTokens)} tok${reviewBadge}`;
+	const triageBadge = vm.taskTriage ? ` · ${taskTriageHeaderBadge(vm.taskTriage)}` : "";
+	const summary = `${vm.summary.running} running · ${vm.summary.done} done${vm.summary.failed ? ` · ${vm.summary.failed} failed` : ""} · ${duration(vm.summary.wallMs)} · ${tokens(vm.summary.totalTokens)} tok${reviewBadge}${triageBadge}`;
 	const title = ` Fleet ${vm.filterQuery ? `· filter: ${safeTerminalText(vm.filterQuery)}` : ""}`;
 	const header = fit(title, Math.max(1, w - metrics.visibleWidth(summary) - 1), metrics);
 	const lines: string[] = [fit(theme.bold(header) + " " + theme.fg("dim", summary), w, metrics), theme.fg("dim", "╭" + "─".repeat(Math.max(0, w - 2)) + "╮")];
-	const listBody = fleetDashboardListBody(body, vm.rows.length, vm.taskTriage);
-	if (vm.taskTriage) lines.push(...taskTriageDashboardLines(vm.taskTriage).slice(0, body - listBody).map(line => fit(theme.fg("dim", safeTerminalText(line)), w, metrics)));
+	const listBody = body;
 	if (vm.rows.length === 0) {
 		const message = "no agents dispatched yet";
 		lines.push(...Array.from({ length: listBody }, (_, i) => i === Math.floor(listBody / 2) ? fit(theme.fg("dim", " ".repeat(Math.max(0, Math.floor((w - metrics.visibleWidth(message)) / 2))) + message), w, metrics) : ""));

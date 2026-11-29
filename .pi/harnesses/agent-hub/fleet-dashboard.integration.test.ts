@@ -4,7 +4,7 @@ import test from "node:test";
 // Pi 1.1 renamed the main-screen compositor; the overlay contract is unchanged.
 import { TuiMainScreen as TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { buildFleetRows, type FleetSource } from "../lib/fleet-read-model.ts";
-import { renderFleetDashboard, renderProactiveHistory } from "../lib/fleet-dashboard-view.ts";
+import { renderFleetDashboard, renderProactiveHistory, taskTriageRuntimeRows } from "../lib/fleet-dashboard-view.ts";
 import { detailBodyLines, openProactiveEvidence } from "../lib/fleet-detail-view.ts";
 import { projectProactive, projectTaskTriage } from "../lib/fleet-read-model.ts";
 import { createProactiveFindings } from "./proactive-findings.ts";
@@ -123,7 +123,7 @@ test("mounted controller: zero-row review history, explicit retained evidence an
 	await panel.handleInput("\u001b"); assertFullFrame(); assert.match(panel.render(100).join("\n"), /history unavailable/); await panel.handleInput("\u001b"); assertFullFrame(); await panel.handleInput("q"); await opened;
 });
 
-test("mounted Fleet dashboard keeps task triage above workers and keyboard selection on the visible row", async t => {
+test("mounted Fleet dashboard shows task triage as a header badge and keeps workers and selection on the visible rows", async t => {
  let panel: any, close!: () => void, openedKey: string | undefined;
  const rows = Array.from({ length: 12 }, (_, i) => ({ ...buildFleetRows({ specialists: [specialist(`w${i}`, "running")], research: [], peers: [] }, { showFinished: true })[0], runToken: `w${i}:1` }));
  let taskTriage = projectTaskTriage({ configuredStatus: "off" });
@@ -134,12 +134,14 @@ test("mounted Fleet dashboard keeps task triage above workers and keyboard selec
   getShowFinished: () => false, setShowFinished() {}, getComsLines: () => [], modelPolicy: { allKnownModels: () => [] },
   actions: { open: async key => { openedKey = key; return false; }, execute: async () => {} } } as any);
  const opened = dashboard.openFleetDashboard(ctx); t.after(() => { close(); panel.dispose(); });
- assert.match(panel.render(120).join("\n"), /Task triage.*off/);
+ const first = panel.render(120);
+ assert.match(first[0], /triage unknown · 1 blocker/); assert.match(first[2], /W0/, "workers start right under the border");
+ assert.doesNotMatch(first.join("\n"), /Task triage|Blockers:/);
  for (let i = 0; i < 11; i++) await panel.handleInput("j");
  assert.match(panel.render(120).join("\n"), /❯.*W11/);
  await panel.handleInput("\r"); assert.equal(openedKey, "w11");
  taskTriage = projectTaskTriage({ configuredStatus: "invalid", runtimeBlocks: ["process_persistence_blocked"] });
- assert.match(panel.render(120).join("\n"), /process_persistence_blocked/);
+ assert.match(panel.render(120)[0], /triage unknown · 2 blockers/);
  for (const [height, width] of [[8, 40], [24, 160]]) {
   terminal.rows = height; terminal.columns = width;
   const frame = panel.render(width); assert.equal(frame.length, height - 1); assert.ok(frame.every((line: string) => visibleWidth(line) <= width));
@@ -149,6 +151,7 @@ test("mounted Fleet dashboard keeps task triage above workers and keyboard selec
 });
 
 test("Hub task-triage presentation uses memory metadata ports and does not enable capture or call provider", () => {
+ assert.match(source, /runtimeRows: \(\) => \[[\s\S]*?taskTriageRuntimeRows\(fleetSource\.snapshot\(Date\.now\(\)\)\.taskTriage\)/, "the config Runtime tab carries the triage detail");
  assert.match(source, /getTaskTriage: \(\) => [\s\S]*?taskTriageMetadata\(\)/);
  assert.match(source, /getTaskTriage: \(\) => fleetSource\.snapshot\(Date\.now\(\)\)\.taskTriage/);
  assert.match(fleetSource, /projectTaskTriage\(triage\)/);
@@ -176,10 +179,13 @@ test("actual process producer feeds zero-row mounted Fleet without payloads or a
  const opened = dashboard.openFleetDashboard(ctx); t.after(() => { close(); panel.dispose(); });
  assert.deepEqual(adapter.rows(Date.now(), { showFinished: true }), []);
  const screen = panel.render(160).join("\n");
- assert.match(screen, /Task triage.*applied/); // Planning is optional (2026-10-15): a wide change blocks on acceptance and review only.
- assert.match(screen, /Blockers: (?=[^\n]*acceptance)(?=[^\n]*review)/); assert.doesNotMatch(screen, /Blockers: [^\n]*plan/);
- assert.match(screen, /wide_change: 1 active/); assert.match(screen, /tier small \(spend only\)/);
- assert.match(screen, /Task acceptance: not_recorded/); assert.doesNotMatch(screen, /PRIVATE_REASON/);
+ assert.match(screen, /triage acceptance · 2 blockers/); assert.doesNotMatch(screen, /PRIVATE_REASON/);
+ // The detail moved to the config Runtime tab (`c`): same projection, no extra dashboard rows.
+ const runtime = taskTriageRuntimeRows(adapter.snapshot(Date.now()).taskTriage).map(entry => `${entry.label}: ${entry.detail}`).join("\n");
+ assert.match(runtime, /Task triage: applied/); // Planning is optional (2026-10-15): a wide change blocks on acceptance and review only.
+ assert.match(runtime, /Triage blockers: (?=[^\n]*acceptance)(?=[^\n]*review)/); assert.doesNotMatch(runtime, /Triage blockers: [^\n]*plan/);
+ assert.match(runtime, /wide_change: 1 active/); assert.match(runtime, /tier small \(spend only\)/);
+ assert.match(runtime, /Task acceptance: not_recorded/); assert.doesNotMatch(runtime, /PRIVATE_REASON/);
  for (const [height, width] of [[20, 160], [12, 40], [8, 79]]) {
   terminal.rows = height; terminal.columns = width;
   const compositor = new TUI({ ...terminal, hideCursor() {} } as any) as any; compositor.requestRender = () => {};
@@ -188,7 +194,7 @@ test("actual process producer feeds zero-row mounted Fleet without payloads or a
   assert.equal(painted.filter(line => line.includes("PRIVATE_CHAT_SENTINEL")).length, 1);
  }
  input = null;
- assert.doesNotMatch(panel.render(79).join("\n"), /Task triage|wide_change/, "cleared source never shows old task data");
+ assert.doesNotMatch(panel.render(160).join("\n"), /triage|wide_change/, "cleared source never shows old task data");
  await panel.handleInput("q"); await opened;
 });
 

@@ -54,11 +54,6 @@ export function createC4PiUi(pi: ExtensionAPI, env: NodeJS.ProcessEnv = process.
 	const grid = createGridUI({
 		getWidgetContext: () => widgetCtx,
 		getRows: now => fleetSource.rows(now, { showFinished: true }),
-		handleIntent: async intent => {
-			if (!widgetCtx) return;
-			if (intent.type === "open") await grid.withSuspended(() => actions.open(intent.key, intent.runToken, widgetCtx!));
-			else widgetCtx.ui.notify("C4 mock does not kill or restart workers.", "warning");
-		},
 	});
 	const detail = createDetailPanel({
 		getAgent: key => mock.workers.get(key),
@@ -125,7 +120,7 @@ export function createC4PiUi(pi: ExtensionAPI, env: NodeJS.ProcessEnv = process.
 		mock.apply(scene);
 		refresh();
 		const note = scene === "narrow"
-			? "C4 narrow: resize this terminal to about 40 columns, then about 20. Alt+I expands owner lines; S1 stays in the name, not only as color."
+			? "C4 narrow: resize this terminal to about 40 columns, then about 20. The read-only strip lists owner lines; S1 stays in the name, not only as color."
 			: `C4 scene ${mock.scene}. Workers stay at 1 tools / edit.`;
 		ctx.ui.notify(note, "info");
 		try { ctx.ui.setStatus("c4-mock", `C4 mock · ${mock.scene}`); } catch { /* status slot is optional */ }
@@ -142,19 +137,18 @@ export function createC4PiUi(pi: ExtensionAPI, env: NodeJS.ProcessEnv = process.
 	}
 	async function openDash(ctx: ExtensionContext) {
 		widgetCtx = ctx;
-		await grid.withSuspended(() => dashboard.openFleetDashboard(ctx));
+		await dashboard.openFleetDashboard(ctx);
 	}
 	async function openBuilder(ctx: ExtensionContext) {
 		widgetCtx = ctx;
 		const row = fleetSource.rows(Date.now(), { showFinished: true }).find(item => item.key === "builder");
 		if (!row) { ctx.ui.notify("C4 mock has no Builder row in this scene.", "warning"); return; }
-		await grid.withSuspended(() => actions.open(row.key, row.runToken, ctx));
+		await actions.open(row.key, row.runToken, ctx);
 	}
 
 	registerInputShortcuts(pi, {
 		setWidgetContext: ctx => { widgetCtx = ctx; },
 		openFleetDashboard: ctx => openDash(ctx),
-		toggleFleetWidget: () => grid.toggle(),
 		workModeStatusText: () => "C4 mock has no work mode",
 		openWorkModePicker: async ctx => { ctx.ui.notify("C4 mock has no work mode and does not edit config.", "info"); },
 	});
@@ -174,7 +168,7 @@ export function createC4PiUi(pi: ExtensionAPI, env: NodeJS.ProcessEnv = process.
 		widgetCtx = ctx;
 		refresh();
 		try { ctx.ui.setStatus("c4-mock", "C4 mock · concurrent"); } catch { /* optional */ }
-		ctx.ui.notify(`${HELP} Alt+A dashboard, Alt+I strip, Enter detail, /quit exits.`, "info");
+		ctx.ui.notify(`${HELP} Alt+A dashboard, read-only strip below the editor, Enter detail, /quit exits.`, "info");
 		const ready = env.AF_C4_READY_FILE;
 		if (ready) writeFileSync(ready, "ready concurrent\n", { mode: 0o600 });
 	});

@@ -165,6 +165,7 @@ import {
 import { createGridUI } from "./ui/grid.ts";
 import { createFleetSource } from "./ui/fleet-source.ts";
 import { buildFleetRows } from "../lib/fleet-read-model.ts";
+import { taskTriageRuntimeRows } from "../lib/fleet-dashboard-view.ts";
 import { createFleetActions } from "./ui/fleet-actions.ts";
 import { createDetailPanel } from "./ui/detail-panel.ts";
 import { createFleetDashboard } from "./ui/fleet-dashboard.ts";
@@ -839,12 +840,6 @@ export default function (pi: ExtensionAPI) {
 		getWidgetContext: () => widgetCtx,
 		getRows: now => fleetSource.rows(now, { showFinished: true }),
 		getSnapshot: now => { const source = fleetSource.snapshot(now); return { rows: buildFleetRows(source, { showFinished: true }), proactive: source.proactive }; },
-		handleIntent: async intent => {
-			if (!fleetActions || !widgetCtx) return;
-   if (intent.type === "system1") { await gridUI.withSuspended(() => openSystem1Communication(widgetCtx!, communicationStore)); return; }
-			if (intent.type === "open") await gridUI.withSuspended(() => fleetActions!.open(intent.key, intent.runToken, widgetCtx!));
-			else await fleetActions.execute(intent.type, intent.key, intent.runToken, widgetCtx);
-		},
 	});
 	const { updateWidget } = gridUI;
 	refreshFleetUi = updateWidget;
@@ -1396,11 +1391,13 @@ export default function (pi: ExtensionAPI) {
 			{ label: "Work mode", detail: workModeStatusText(), origin: "runtime" },
 			{ label: "Roles", detail: (({ roles, missing }) => `researcher via spawn_research${roles ? `; ${roles}` : ""}${missing ? ` · not installed: ${missing}` : ""} · ${agentStates.size} on the roster · ${PRACTICE_IDS.length} practices`)(rosterRoles()), origin: "config/roles.ts" },
 			{ label: "Coms identity", detail: identity ? `${identity.name}@${identity.project}${comsReady ? "" : " · not ready"}` : "not connected", origin: "runtime" },
+			// Moved here from the Fleet dashboard so the metadata never pushes worker rows down.
+			...taskTriageRuntimeRows(fleetSource.snapshot(Date.now()).taskTriage),
 			{ label: "Node", detail: process.version, origin: "runtime" },
 			{ label: "Related screens", detail: "/af-agents-list · /af-dispatch-policy · /af-context · /af-allowed · /af-coms", origin: "runtime" },
 		],
 	});
-	const openFleetConfig = (ctx: ExtensionContext, args = "") => gridUI.withSuspended(() => fleetConfigUi.open(ctx, args));
+	const openFleetConfig = (ctx: ExtensionContext, args = "") => fleetConfigUi.open(ctx, args);
 
 	const commandCtx: CommandContext = {
 		setWidgetContext: ctx => { widgetCtx = ctx; },
@@ -1807,7 +1804,7 @@ export default function (pi: ExtensionAPI) {
   codexChatAction:async(kind,namespace)=>{if(!currentCtx)throw Error('native_pi_ui_unavailable');await codexControls.action(kind,namespace,currentCtx);},
 	});
 	const { fleetRows, openFleetDashboard: openFleetDashboardRaw } = fleetDashboard;
-	const openFleetDashboard = (ctx: any, startSubstitution = false) => gridUI.withSuspended(() => openFleetDashboardRaw(ctx, startSubstitution));
+	const openFleetDashboard = (ctx: any, startSubstitution = false) => openFleetDashboardRaw(ctx, startSubstitution);
 
 	const contextBudgetUi = createContextBudgetUi<AgentDef, AgentState, ResearchState>({
 		getAgents: () => agentStates,
@@ -1857,7 +1854,6 @@ export default function (pi: ExtensionAPI) {
 
 	registerInputShortcuts(pi, {
 		setWidgetContext: ctx => { widgetCtx = ctx; }, openFleetDashboard,
-		toggleFleetWidget: () => gridUI.toggle(),
 		openFleetConfig: ctx => openFleetConfig(ctx),
 	});
 

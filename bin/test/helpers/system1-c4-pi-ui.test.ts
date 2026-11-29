@@ -115,14 +115,12 @@ test("enabled entry installs the real below-chat widget and Fleet overlays", asy
 	createC4PiUi(fake.pi as any, { AF_C4_PI_UI: "1" });
 	assert.equal(fake.flags.length, 0);
 	assert.ok(fake.shortcuts.has("alt+a"));
-	assert.ok(fake.shortcuts.has("alt+i"));
+	assert.equal(fake.shortcuts.has("alt+i"), false, "the read-only strip has no toggle");
 	const ui = host();
 	await fake.handlers.get("session_start")?.({}, ui.ctx);
 	assert.equal(ui.options().placement, "belowEditor");
 	const view = ui.widget();
-	view.editor.focused = true;
-	view.editor.getText = () => "";
-	fake.shortcuts.get("alt+i").handler(ui.ctx);
+	assert.equal(view.editor, undefined, "the read-only strip installs no editor wrapper");
 	const wide = view.widget.render(120).join("\n");
 	const narrowLines = view.widget.render(20);
 	assert.match(wide, /Builder/);
@@ -154,7 +152,6 @@ test("enabled entry installs the real below-chat widget and Fleet overlays", asy
 	assert.doesNotMatch(detail, /S1 on_track ·/);
 
 	await fake.commands.get("c4").handler("statuses", ui.ctx);
-	fake.shortcuts.get("alt+i").handler(ui.ctx);
 	const statuses = view.widget.render(120).join("\n");
 	assert.match(statuses, /S1 evaluating/);
 	assert.match(statuses, /S1 unavailable/);

@@ -72,7 +72,7 @@ export function renderFleetModelPicker(
 ): string[] {
 	return renderChoicePicker(
 		` Model for ${title} · next run · ${choices.length} available`,
-		"↑↓ select · PgUp/PgDn page · Home/End · Enter apply · Esc cancel",
+		"↑↓ select · PgUp/PgDn page · Home/End · Enter apply · q/Esc cancel",
 		choices, state, width, bodyHeight, theme,
 	);
 }
@@ -91,8 +91,8 @@ export function renderFleetSubstitutionPicker(
 		? ` Substitute model · 1/2 choose configured source · ${choices.length} known`
 		: ` Substitute ${source ?? "model"} · 2/2 choose available target · ${choices.length} available`;
 	const footer = stage === "source"
-		? "↑↓ select · PgUp/PgDn page · Home/End · Enter next · Esc cancel"
-		: "↑↓ select · PgUp/PgDn page · Home/End · Enter apply · Esc back";
+		? "↑↓ select · PgUp/PgDn page · Home/End · Enter next · q/Esc cancel"
+		: "↑↓ select · PgUp/PgDn page · Home/End · Enter apply · q/Esc back";
 	return renderChoicePicker(heading, footer, choices, state, width, bodyHeight, theme);
 }
 
@@ -245,7 +245,7 @@ export function proactiveEvidenceContent(value: string | null, finding: Proactiv
 	const jsonLines = (text: string) => { const chars = Array.from(text), size = Math.max(1, width - 1), rows: string[] = []; for (let i = 0; i < chars.length; i += size) rows.push(` ${chars.slice(i, i + size).join("")}`); return rows; };
 	const asciiJson = (value: object) => JSON.stringify(value).replace(/[^\x00-\x7f]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 	return [...wrapped("Captured evidence (not live source):"), ...(label ? [...wrapped("Local label JSON (copy to explicit human labels file; edit expected):"), ...jsonLines(asciiJson(label))] : wrapped("Label key unavailable; do not infer an expected value.")),
-		...value.split(/\r?\n/).slice(0, 80).flatMap(wrapped), ...wrapped("Esc back · ↑↓/PgUp/PgDn/Home/End scroll · captured excerpt only")];
+		...value.split(/\r?\n/).slice(0, 80).flatMap(wrapped), ...wrapped("q/Esc back · ↑↓/PgUp/PgDn/Home/End scroll · captured excerpt only")];
 }
 
 /** Scroll visual lines independently of the transcript and review selection. */
@@ -301,7 +301,7 @@ export function renderFleetDetail(row: FleetRow, timeline: readonly TimelineEntr
 	}
 	lines.push(theme.fg("dim", "╰" + "─".repeat(Math.max(0, w - 2)) + "╯"));
 	const modelHint = row.kind === "peer" ? "" : " · m model";
-	lines.push(theme.fg("dim", `↑↓ scroll · PgUp/PgDn page · End tail · Enter expand tool · v ${verbose ? "compact" : "verbose"} · Ctrl+C copy${modelHint} · Esc dashboard`));
+	lines.push(theme.fg("dim", `↑↓ scroll · PgUp/PgDn page · End tail · Enter expand tool · v ${verbose ? "compact" : "verbose"} · Ctrl+C copy${modelHint} · q/Esc dashboard`));
 	return lines.slice(0, body + DETAIL_CHROME_ROWS).concat(Array(Math.max(0, body + DETAIL_CHROME_ROWS - lines.length)).fill(""));
 }
 

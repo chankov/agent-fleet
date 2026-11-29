@@ -16,7 +16,7 @@ export async function openSystem1Communication(ctx: Pick<ExtensionContext, "ui">
     let content: string[];
     if (detail) {
      const p = store.snapshot().find(p => p.id === detail);
-     content = p ? [`${p.consumer} · ${p.provider}/${p.model} · ${p.status} · ${p.id}`, ...(p.consumer === "task-triage" ? ["Provider result only; task acceptance and obligations are separate"] : p.consumer === 'fileDiscovery' ? ['Full-list coverage metadata only; ranking grants no permission or gate closure'] : p.consumer === 'agenticAsk' ? ['Advisory metadata only; no execution evidence, permission or gate closure'] : []), "Request", p.request ?? p.requestOmitted ?? "unavailable", "Response", p.response ?? p.responseOmitted ?? "pending", `${action === 0 ? "❯" : " "} Copy request    ${action === 1 ? "❯" : " "} Copy response`].flatMap(x => x.split("\n")) : ["Pair evicted or capture cleared. Esc back."];
+     content = p ? [`${p.consumer} · ${p.provider}/${p.model} · ${p.status} · ${p.id}`, ...(p.consumer === "task-triage" ? ["Provider result only; task acceptance and obligations are separate"] : p.consumer === 'fileDiscovery' ? ['Full-list coverage metadata only; ranking grants no permission or gate closure'] : p.consumer === 'agenticAsk' ? ['Advisory metadata only; no execution evidence, permission or gate closure'] : []), "Request", p.request ?? p.requestOmitted ?? "unavailable", "Response", p.response ?? p.responseOmitted ?? "pending", `${action === 0 ? "❯" : " "} Copy request    ${action === 1 ? "❯" : " "} Copy response`].flatMap(x => x.split("\n")) : ["Pair evicted or capture cleared. q/Esc back."];
     } else {
      const entries = rows(); const retained = entries.findIndex(r => `${r.pair.id}:${r.direction}` === selectedKey); if (retained >= 0) selected = retained; selected = Math.max(0, Math.min(selected, entries.length - 1));
      selectedKey = entries[selected] ? `${entries[selected].pair.id}:${entries[selected].direction}` : "";
@@ -26,14 +26,15 @@ export async function openSystem1Communication(ctx: Pick<ExtensionContext, "ui">
     }
     if (detail) content = content.flatMap(line => wrapTextWithAnsi(line, Math.max(1, width)));
     offset = Math.max(0, Math.min(offset, Math.max(0, content.length - body)));
-    const footer = detail ? `↑↓ scroll · ←→ ${action === 0 ? "[Copy request] / Copy response" : "Copy request / [Copy response]"} · Enter copy · Esc back` : "↑↓/jk select · Enter request/response · e enable · d disable/clear · Esc Fleet";
+    const footer = detail ? `↑↓ scroll · ←→ ${action === 0 ? "[Copy request] / Copy response" : "Copy request / [Copy response]"} · Enter copy · q/Esc back` : "↑↓/jk select · Enter request/response · e enable · d disable/clear · q/Esc Fleet";
     // Overlay dimensions are upper bounds, not an opaque canvas. Paint every cell
     // so a short/empty list cannot reveal the Fleet overlay underneath.
     const lines = fitToHeight([header, "Sanitized logical payload · memory only · clipboard may retain copied data", ...fitToHeight(content.slice(offset, offset + body), body), footer], height);
     return lines.map(line => { const clipped = truncateToWidth(line, width); return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped))); });
    },
    async handleInput(data: string) {
-    if (matchesKey(data, Key.escape)) { if (detail) { detail = null; offset = listOffset; } else done(); }
+    // q mirrors Esc on every Fleet overlay: back from a pair, then back to the Fleet dashboard.
+    if (matchesKey(data, Key.escape) || data === "q") { if (detail) { detail = null; offset = listOffset; } else done(); }
     else if (!detail && data === "e") store.setEnabled(true);
     else if (!detail && data === "d") store.setEnabled(false);
     else if (matchesKey(data, Key.up) || data === "k") { if (detail) offset = Math.max(0, offset - 1); else { selected = Math.max(0, selected - 1); selectedKey = ""; } }

@@ -180,9 +180,9 @@ harnesses:
   [roles and practices](agents.md)). Native teams were removed in 2.3.0. The former orchestrator work mode,
   `/af-work-mode` and **Alt+M** were removed; `--work-mode` is ignored with a warning. Dispatch and research counts are usage, never a per-turn allowance. During a pending task transition, `get_assertions` can report the current task’s status repeatedly without binding the input or counting as a diversion. `set_task_tier` and `ask_user` remain available. Other tools, including edits and agent launches, are refused until binding; a second diversion stops the turn, and the fence survives resume. Research, nested delegation, and the task envelope follow task tier. All Hub slash commands remain registered; capability-off actions
   refuse actionably.
-- **Fleet widget** — **`Alt+I`**, registered through Pi's shortcut API, expands or collapses the
-  bounded below-editor fleet view when its focus, empty-editor, autocomplete/modal, row, and height
-  gates allow it. Use `j`/`k` inside the view; plain and Alt arrow keys remain editor input unchanged.
+- **Fleet widget** — a read-only strip below the editor that lists every working agent that fits
+  (at most a third of the terminal height) whenever any agent is running. It takes no input and has
+  no show/hide shortcut, so every key stays with the prompt; use **`Alt+A`** for interaction.
 - **Fleet Dashboard** — **`Alt+A`** or `/af-agents-list` opens a
   full-screen dashboard of the roles and their parallel instances, delegates, currently running research
   helpers, and coms peers, with the coms pool panel pinned to the bottom. Live research helpers never appear in the

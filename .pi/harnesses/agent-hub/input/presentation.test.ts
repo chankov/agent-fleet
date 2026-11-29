@@ -41,14 +41,13 @@ test("shortcut registrar preserves fleet routing without a work-mode picker", as
 	const handlers = new Map<string, (ctx: any) => any>();
 	const calls: string[] = [];
 	registerInputShortcuts({ registerShortcut: (key: string, spec: any) => handlers.set(key, spec.handler) } as any, {
-		setWidgetContext: () => calls.push("context"), openFleetDashboard: async () => { calls.push("dashboard"); }, toggleFleetWidget: () => { calls.push("toggle"); }, openFleetConfig: async () => { calls.push("config"); },
+		setWidgetContext: () => calls.push("context"), openFleetDashboard: async () => { calls.push("dashboard"); }, openFleetConfig: async () => { calls.push("config"); },
 	});
 	const ctx = { hasUI: true, ui: { select() {}, notify() {} } };
-	assert.deepEqual(Array.from(handlers.keys()), ["alt+a", "alt+i", "alt+,"]);
+	assert.deepEqual(Array.from(handlers.keys()), ["alt+a", "alt+,"]);
 	await handlers.get("alt+a")!(ctx);
-	handlers.get("alt+i")!(ctx);
 	await handlers.get("alt+,")!(ctx);
-	assert.deepEqual(calls, ["context", "dashboard", "context", "toggle", "context", "config"]);
+	assert.deepEqual(calls, ["context", "dashboard", "context", "config"]);
 });
 
 test("pool presentation renders pending peers without compact gating", () => {

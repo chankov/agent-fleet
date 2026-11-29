@@ -358,11 +358,13 @@ policy mismatch, provider off/missing key and locally missing canonical roles.
 running Hub loaded them. Doctor/`--fix` do not activate inference or rewrite human triage/provider
 files, and do not inspect `.env` or print key values.
 
-`/af-agents-list` opens the full Fleet dashboard with session-level assessment,
-probabilities, effective obligations, active/waived additions and blockers, even
-without worker rows. Task triage is not added to the small below-editor strip.
+The Fleet dashboard (`/af-agents-list`, `Alt+A`) shows task triage as one header
+field, `triage <stage> · N blockers`, even without worker rows. The session-level
+assessment, probabilities, effective obligations, active/waived additions and
+blockers are on the Fleet config **Runtime** tab (`c` from the dashboard, then `0`,
+or `/af-config runtime`). Task triage is not added to the small below-editor strip.
 Fleet `1` opens the communication viewer: `e` explicitly enables memory-only
-capture, Enter inspects, left/right and Enter copy, `d` disables/clears. The
+capture, Enter inspects, left/right and Enter copy, `d` disables/clears, `q`/Esc goes back. The
 **32 KiB viewer payload limit** is unchanged: a valid larger task may be withheld,
 not truncated. Clipboard may retain copied synthetic/sanitized data after clear.
 

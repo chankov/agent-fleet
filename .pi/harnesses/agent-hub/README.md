@@ -708,20 +708,16 @@ execution **tree**:
 Navigate with `↑/↓`, press `G` to jump back to the live tail, and `Q`/`Esc` to close. The log resets
 on each session start.
 
-The default agent view includes a collapsed fleet summary below the editor. When the installed public
-SDK editor contract can be positively verified, an empty focused editor can activate its bounded
-inspection window with the registered `Alt+I` shortcut; the same chord collapses it, and `j`/`k`
-select. Enter opens detail, while `x`/`r` use the same two-press confirmation and ownership checks as
-the dashboard. Plain and Alt arrow keys remain editor input unchanged and exactly once. Existing
-`Alt+A` shortcut continues to open the Fleet Dashboard exactly once
-from either widget state. Autocomplete, paste, key release,
-non-empty/unfocused editors, modal UI, RPC/print/headless modes, and unsupported custom editors do not
-activate it; unsupported environments retain a noninteractive summary without a key hint. The window
-uses at most `floor(terminal.rows / 3)` rows including chrome, retains completed/error runs for exactly
-10 seconds (or while the same selected run is pinned), and separates active peers from task counts.
-Both fleet surfaces scrub terminal controls and size Unicode by display cells. A confirmed coms kill
-aborts only the local request—the confirmation explicitly notes that the peer pane keeps running.
-The coms pool panel remains at the **bottom of the Fleet Dashboard**.
+The default agent view includes a **read-only** fleet strip below the editor. While any agent
+works it shows a one-line summary followed by every working agent that fits; it has no selection, no
+key hints and no show/hide shortcut, and it never wraps or intercepts the editor, so every key —
+including `j`/`k`, Enter and the arrows — reaches the prompt unchanged. Use **`Alt+A`** (the Fleet
+Dashboard) to open detail, kill or restart a run. The strip uses at most `floor(terminal.rows / 3)`
+rows including its summary; when agents do not fit, the last row reads `↓ N more · M active`. It
+retains completed/error runs for exactly 10 seconds and separates active peers from task counts, and
+it renders the same in TUI, RPC/print and headless modes. Both fleet surfaces scrub terminal controls
+and size Unicode by display cells. The coms pool panel remains at the **bottom of the Fleet
+Dashboard**.
 
 ### macOS Alt shortcuts
 
@@ -733,8 +729,13 @@ for the profile used by the window. For details, see the
 ### Fleet config screen
 
 Press **`Alt+,`**, run **`/af-config [tab]`**, or press **`c`** inside the Fleet Dashboard (**`Alt+A`**) to
-open the **Fleet config** overlay (Esc returns to the dashboard). Tabs:
+open the **Fleet config** overlay (`q`/Esc returns to the dashboard). Tabs:
 Overview, Setup, State, Overrides, AI State, System 1, STT, Fleet, Safety and (Hub only) Runtime.
+The Runtime tab (`0`, or `/af-config runtime`) also carries the session's task-triage metadata
+(assessment, blockers, declared risk/scope and stage, obligations, probabilities, additions, process);
+the Fleet Dashboard shows only a one-field `triage <stage> · N blockers` header badge so the metadata
+never pushes worker rows down. Like every config row it is a snapshot taken when the screen opens;
+`r` re-reads it.
 `←→`/`Tab` and `1`-`9` switch tabs, `↑↓`/`PgUp`/`PgDn` move, `Enter` expands a group, `o` opens the
 selected file in a read-only viewer, `i` runs `agent-fleet inspect` (read-only installer evaluation:
 item states, verify and doctor findings, feature availability, provenance validity) and folds its
@@ -1693,7 +1694,7 @@ root, not guessed to be a file. Free-form prose and XML are never executed as to
 
 Fleet `1` opens a read-only request/response viewer. Press `e` to enable memory-only
 capture, Enter to inspect a pair, left/right and Enter to copy, `d` to disable and
-clear. `j` navigation is unchanged. The optional `dispatch_triage` tool is for the
+clear, `q`/Esc to go back (pair → list → Fleet). `j` navigation is unchanged. The optional `dispatch_triage` tool is for the
 operator, not a human slash command; all dispatch gates remain authoritative.
 See [the guide](../../../docs/system1-dispatch-triage.md) for opt-in configuration,
 privacy boundaries, evaluation commands and outstanding live acceptance.

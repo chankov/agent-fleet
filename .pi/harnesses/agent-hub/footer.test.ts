@@ -14,8 +14,8 @@ test("hub footer places the linked version before model and thinking suffix", ()
 	);
 });
 
-test("fleet footer identifies the dashboard and inspect shortcuts; no work-mode picker remains", () => {
-	assert.equal(composeFleetFooterHint(), "Alt+A fleet · Alt+I inspect");
+test("fleet footer identifies the dashboard shortcut; the strip has no toggle and no work-mode picker remains", () => {
+	assert.equal(composeFleetFooterHint(), "Alt+A fleet");
 });
 
 test("hub footer has no dangling version separator when adjacent metadata is unavailable", () => {
