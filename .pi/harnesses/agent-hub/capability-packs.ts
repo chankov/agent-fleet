@@ -22,6 +22,8 @@ export interface CapabilityResolutionInput {
 	contextState: ContextState;
 	/** Only an explicit lifecycle action may shrink task-scoped packs. */
 	newTask?: boolean;
+	/** A Hub goal was requested or is held for this task: its checklist lives in the ledger. */
+	goal?: boolean;
 }
 
 export type CapabilityReason =
@@ -40,7 +42,8 @@ export type CapabilityReason =
 	| "ambiguous-peer"
 	| "ambiguous-workspace"
 	| "task-retained"
-	| "pending-operation";
+	| "pending-operation"
+	| "goal-active";
 
 export interface CapabilityResolution {
 	active: CapabilityPack[];
@@ -162,6 +165,8 @@ export function resolveCapabilityPacks(input: CapabilityResolutionInput): Capabi
 	if (intent.fleet) activate("fleet", "explicit-fleet");
 	if (intent.verification) activate("verification", "explicit-verification");
 	if (input.taskTier === "feature" || input.taskTier === "project") activate("verification", "tier-verification");
+	// A goal keeps the ledger tools; a more specific reason, when present, is kept.
+	if (input.goal && !active.has("verification")) activate("verification", "goal-active");
 	if (intent.peer) activate("peer", "explicit-peer");
 	if (intent.workspace) activate("workspace", "explicit-workspace");
 	if (intent.compaction) activate("compaction", "explicit-compaction");

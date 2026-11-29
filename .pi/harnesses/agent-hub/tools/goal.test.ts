@@ -1,0 +1,58 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+
+const tuiPackage = import.meta.resolve("@earendil-works/pi-tui");
+registerHooks({ resolve(specifier, context, nextResolve) {
+	if (specifier === "@mariozechner/pi-tui") return { url: tuiPackage, shortCircuit: true };
+	return nextResolve(specifier, context);
+} });
+const { registerGoalTools, PROPOSE_GOAL_DESCRIPTION } = await import("./goal.ts");
+import { resolveWorkModeTools, GOAL_TOOLS } from "../work-mode.ts";
+import { resolveCapabilityPacks } from "../capability-packs.ts";
+import { createGoalRecord } from "../goal.ts";
+
+function registered(result: unknown) {
+	const tools = new Map<string, any>();
+	registerGoalTools({ registerTool: (tool: any) => tools.set(tool.name, tool) } as never, { propose: async () => result as never });
+	return tools;
+}
+
+test("propose_goal takes only the condition and says that only the human activates", () => {
+	const tool = registered({ status: "declined", message: "m" }).get("propose_goal");
+	assert.ok(tool);
+	assert.deepEqual(Object.keys(tool.parameters.properties), ["condition"]);
+	assert.match(PROPOSE_GOAL_DESCRIPTION, /any language/);
+	assert.match(PROPOSE_GOAL_DESCRIPTION, /Only that human answer activates a goal/);
+	assert.match(PROPOSE_GOAL_DESCRIPTION, /cannot activate, clear or mark it met/);
+});
+
+test("propose_goal reports each outcome with its status and reason", async () => {
+	const goal = createGoalRecord({ goalId: "g", taskId: "t", condition: "tests pass", source: { kind: "prompt", label: "human prompt" }, assertions: [{ id: "AF-1", tag: "test", text: "x", source: "s", status: "open" }], now: 1 });
+	const activated = await registered({ status: "activated", goal, replaced: null }).get("propose_goal").execute("c", { condition: "tests pass" }, undefined, undefined, {});
+	assert.deepEqual(activated.details, { status: "activated", goalId: "g", confirmedIds: ["AF-1"] });
+	assert.match(activated.content[0].text, /confirmed the goal; it is active\. Condition: "tests pass"\. Checklist: AF-1 \+ acceptance, review\..*Do not report the goal as met yourself/);
+	const refused = await registered({ status: "refused", reason: "no_checklist", message: "empty ledger" }).get("propose_goal").execute("c", { condition: "x" }, undefined, undefined, {});
+	assert.deepEqual([refused.details, refused.content[0].text], [{ status: "refused", reason: "no_checklist" }, "empty ledger"]);
+	const declined = await registered({ status: "declined", message: "no" }).get("propose_goal").execute("c", {}, undefined, undefined, {});
+	assert.deepEqual(declined.details, { status: "declined" });
+});
+
+test("propose_goal is in every operator catalog, with no keyword needed", () => {
+	const base = { baselineTools: ["read", "bash"], comsReady: false, herdrReady: false, askUserAvailable: true };
+	assert.deepEqual([...GOAL_TOOLS], ["propose_goal"]);
+	assert.ok(resolveWorkModeTools({ ...base, capabilityPacks: ["core"] }).includes("propose_goal"));
+	assert.ok(resolveWorkModeTools(base).includes("propose_goal"), "legacy callers");
+	assert.equal(resolveWorkModeTools({ ...base, baselineTools: ["read", "propose_goal"], capabilityPacks: [] }).includes("propose_goal"), false, "Hub-owned: not leaked through the baseline");
+	const packs = resolveCapabilityPacks({ userText: "работи докато всичко мине", taskPacks: [], comsReady: false, herdrReady: false, pendingOperations: [], contextState: "normal" });
+	assert.ok(resolveWorkModeTools({ ...base, capabilityPacks: packs.active }).includes("propose_goal"));
+});
+
+test("a goal lease activates the ledger tools as goal-active, without overriding a specific reason", () => {
+	const input = { userText: "", taskPacks: [] as never[], comsReady: false, herdrReady: false, pendingOperations: [], contextState: "normal" as const };
+	assert.equal(resolveCapabilityPacks(input).active.includes("verification"), false);
+	const leased = resolveCapabilityPacks({ ...input, goal: true });
+	assert.deepEqual([leased.active.includes("verification"), leased.reasons.verification], [true, "goal-active"]);
+	assert.equal(resolveCapabilityPacks({ ...input, goal: true, userText: "verify the parity" }).reasons.verification, "explicit-verification");
+	assert.equal(resolveCapabilityPacks({ ...input, goal: true, taskPacks: ["verification"] as never[] }).reasons.verification, "task-retained");
+});

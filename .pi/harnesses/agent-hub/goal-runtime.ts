@@ -2,7 +2,10 @@
 // (context/assertion-journal.ts), every committed goal state is appended to the
 // Pi session journal before it is adopted in memory, and restore reads only the
 // latest entry on the current branch, for the same task only.
-import { GOAL_CONDITION_MAX_CHARS, GOAL_SCHEMA, pausedGoal, type GoalPauseReason, type GoalRecord, type GoalSourceKind, type GoalStatus } from "./goal.ts";
+import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
+import type { RuntimeQuestion } from "../ask-user-remote/runtime-ask.ts";
+import type { Assertion } from "./context/assertions-artifacts.ts";
+import { checklistDigest, createGoalRecord, GOAL_CONDITION_MAX_CHARS, GOAL_SCHEMA, pausedGoal, type GoalPauseReason, type GoalRecord, type GoalSourceKind, type GoalStatus } from "./goal.ts";
 
 export const GOAL_ENTRY = "agent-hub-goal";
 
@@ -84,3 +87,111 @@ export function createGoalStore(ports: GoalStorePorts) {
 	return { current: (): GoalRecord | null => goal, commit, restore, reset(): void { goal = null; } };
 }
 export type GoalStore = ReturnType<typeof createGoalStore>;
+
+// ── Proposal and the one human decision ──────────────────────────────────────
+
+export type GoalSource = GoalRecord["source"];
+export const LIVE_GOAL_STATUSES: readonly GoalStatus[] = ["active", "paused"];
+export const isLiveGoal = (goal: GoalRecord | null | undefined): goal is GoalRecord => !!goal && LIVE_GOAL_STATUSES.includes(goal.status);
+
+export interface GoalControllerPorts {
+	store: GoalStore;
+	taskId(): string;
+	assertions(): readonly Assertion[];
+	language(): string;
+	/** The runtime question channel (requestRuntimeAsk, kind "question"): local, or remote where ask_user already races. */
+	ask(id: string, question: RuntimeQuestion, ctx: ExtensionContext, signal: AbortSignal): Promise<unknown>;
+	startWait(id: string): void;
+	endWait(id: string, sameTask: boolean): void;
+	/** A process hold that refuses dependent effects (pending task transition, blocked persistence). */
+	blocked(): { reason: string; message: string } | null;
+	/** Make the ledger tools available for this task, now. */
+	leaseVerification(): void;
+	newId(): string;
+	now(): number;
+}
+export type GoalProposal =
+	| { status: "activated"; goal: GoalRecord; replaced: GoalRecord | null }
+	| { status: "declined" | "cancelled"; message: string }
+	| { status: "refused"; reason: "no_checklist" | "empty_condition" | "confirmation_pending" | "goal_persistence_failed" | string; message: string };
+
+const bulgarian = (language: string) => /bulgarian|българ/i.test(language);
+const clip = (value: string, max: number) => value.length > max ? `${value.slice(0, max - 1)}…` : value;
+
+function sourceLine(source: GoalSource, bg: boolean): string {
+	if (source.kind === "command") return "/af-goal";
+	if (source.kind === "prompt") return bg ? "твоето съобщение в Hub-а" : "your message in the Hub";
+	if (source.kind === "peer") return bg ? `coms peer ${source.label}` : `coms peer ${source.label}`;
+	return bg ? `Codex инструкция ${source.label}` : `Codex instruction ${source.label}`;
+}
+
+/** The question the human answers. Exactly two options; the first is the only affirmative. */
+export function goalQuestion(input: { condition: string; source: GoalSource; assertions: readonly Assertion[]; replaces: GoalRecord | null; requestId: string; language: string }): RuntimeQuestion {
+	const bg = bulgarian(input.language);
+	const shown = input.assertions.slice(0, 20).map(a => `- ${a.id} (${a.tag}) ${clip(a.text.replace(/\s+/g, " "), 160)}`);
+	if (input.assertions.length > shown.length) shown.push(bg ? `- … още ${input.assertions.length - shown.length}` : `- … ${input.assertions.length - shown.length} more`);
+	const context = [
+		`${bg ? "Условие" : "Condition"}: "${clip(input.condition, 600)}"`,
+		`${bg ? "Източник" : "Source"}: ${sourceLine(input.source, bg)}`,
+		bg ? "Checklist (от assertion ledger-а):" : "Checklist (from the assertion ledger):",
+		...shown,
+		bg ? "Плюс процесните изисквания: acceptance и review." : "Plus the process obligations: acceptance and review.",
+		bg ? "Goal-ът е изпълнен, когато всеки ред е доказан за текущия revision и процесът е приет. Решава записаното състояние, не модел. Само ти можеш да го паузираш, възобновиш или изчистиш (/af-goal)."
+			: "The goal is met when every row is proven for the current revision and the process is accepted. Recorded state decides, not a model. Only you can pause, resume or clear it (/af-goal).",
+		...(input.replaces ? [bg ? `Това заменя текущия goal: "${clip(input.replaces.condition, 200)}".` : `This replaces the current goal: "${clip(input.replaces.condition, 200)}".`] : []),
+		`goal-request:${input.requestId}`,
+	].join("\n");
+	return {
+		question: bg ? "Да преследва ли Hub-ът този goal?" : "Should the Hub pursue this goal?",
+		context,
+		options: bg ? ["Да — преследвай този goal", "Не"] : ["Yes — pursue this goal", "No"],
+		allowMultiple: false, allowFreeform: false, allowComment: false,
+	};
+}
+
+function selected(result: unknown, requestId: string, option: string): boolean {
+	const value = result as { isError?: boolean; details?: { cancelled?: boolean; runtimeAsk?: { requestId?: unknown }; response?: { kind?: string; selections?: unknown[] } } } | null;
+	const response = value?.details?.response;
+	return !value?.isError && value?.details?.cancelled !== true && value?.details?.runtimeAsk?.requestId === requestId
+		&& response?.kind === "selection" && response.selections?.length === 1 && response.selections[0] === option;
+}
+
+/**
+ * Propose a goal over the current ledger and ask the human once. Only a correlated
+ * affirmative answer for the same task and the same checklist activates it.
+ */
+export function createGoalController(ports: GoalControllerPorts) {
+	let pending = false;
+	async function propose(input: { condition: string; source: GoalSource }, ctx: ExtensionContext, signal?: AbortSignal): Promise<GoalProposal> {
+		const condition = input.condition.trim();
+		if (!condition) return { status: "refused", reason: "empty_condition", message: "No goal was proposed: the condition is empty. State the human's completion condition in their words." };
+		const hold = ports.blocked();
+		if (hold) return { status: "refused", reason: hold.reason, message: `No goal was proposed: ${hold.message}` };
+		if (pending) return { status: "refused", reason: "confirmation_pending", message: "A goal confirmation is already waiting for the human. Do not ask again; wait for the answer." };
+		const assertions = ports.assertions().map(a => ({ ...a }));
+		if (!assertions.length) {
+			ports.leaseVerification();
+			return { status: "refused", reason: "no_checklist", message: "No goal was proposed: the assertion ledger is empty, so there is no checklist to confirm. Turn the condition into sourced assertions with set_assertions (an automated tag with its exact test_command where a check exists; manual or runtime-ui only for what needs a human), then call propose_goal again with the same condition." };
+		}
+		const taskId = ports.taskId(), digest = checklistDigest(assertions), requestId = ports.newId();
+		const replaces = isLiveGoal(ports.store.current()) ? ports.store.current() : null;
+		const question = goalQuestion({ condition, source: input.source, assertions, replaces, requestId, language: ports.language() });
+		const controller = new AbortController(), abort = () => controller.abort();
+		if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
+		pending = true;
+		let result: unknown;
+		ports.startWait(requestId);
+		try { result = await ports.ask(requestId, question, ctx, controller.signal); }
+		catch { result = null; }
+		finally { pending = false; signal?.removeEventListener("abort", abort); ports.endWait(requestId, ports.taskId() === taskId); }
+		const unchanged = !controller.signal.aborted && ports.taskId() === taskId && checklistDigest(ports.assertions()) === digest && !ports.blocked();
+		if (unchanged && selected(result, requestId, question.options[1])) return { status: "declined", message: "The human declined this goal; nothing changed. Do not propose it again unless the human asks." };
+		if (!unchanged || !selected(result, requestId, question.options[0])) return { status: "cancelled", message: "The goal confirmation did not complete (cancelled, interrupted, or the task or checklist changed while asking). No goal was set." };
+		const goal = createGoalRecord({ goalId: requestId, taskId, condition, source: input.source, assertions, now: ports.now() });
+		const saved = ports.store.commit(goal);
+		if (!saved.ok) return { status: "refused", reason: saved.reason, message: saved.message };
+		return { status: "activated", goal: saved.goal, replaced: replaces };
+	}
+	return { propose, pending: () => pending };
+}
+export type GoalController = ReturnType<typeof createGoalController>;

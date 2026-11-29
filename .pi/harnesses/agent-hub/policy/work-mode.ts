@@ -23,6 +23,8 @@ export interface WorkModePolicyPorts {
 	getTaskTier(): string | null;
 	getPendingOperations(): PendingOperation[];
 	getContextState(): ContextState;
+	/** True while a Hub goal is requested or held for the current task. */
+	getGoalLease?(): boolean;
 	getActiveTools?(): readonly string[];
 	setActiveTools(tools: string[]): void;
 	recordToolCatalog?(change: { fromMode: WorkMode; toMode: WorkMode; previous: readonly string[]; next: readonly string[]; reason: "refresh" | "mode_switch" }): void;
@@ -60,7 +62,7 @@ export function createWorkModePolicy(ports: WorkModePolicyPorts): WorkModePolicy
 			taskTier: (["trivial", "small", "feature", "project"] as const).find(tier => tier === ports.getTaskTier()),
 			taskPacks, provisionalPacks,
 			comsReady: ports.getComsReady(), herdrReady: ports.getHerdrReady(),
-			pendingOperations: ports.getPendingOperations(), contextState: ports.getContextState(), newTask,
+			pendingOperations: ports.getPendingOperations(), contextState: ports.getContextState(), newTask, goal: !newTask && ports.getGoalLease?.() === true,
 		});
 		if (refresh && currentExplicitCompaction && !newTask) {
 			resolution.active = CAPABILITY_PACKS.filter(pack => pack === "compaction" || resolution.active.includes(pack));

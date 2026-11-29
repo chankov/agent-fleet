@@ -16,6 +16,9 @@ export const VERIFICATION_TOOLS = ["set_assertions", "update_assertion", "get_as
 /** Compatibility export for callers that need every orchestration-owned tool. */
 export const ORCHESTRATION_TOOLS = [...FLEET_TOOLS, ...VERIFICATION_TOOLS] as const;
 
+/** Hub goal (docs/prds/PRD-af-goal.md): proposing is always available; only a human activates. */
+export const GOAL_TOOLS = ["propose_goal"] as const;
+
 export const COMS_TOOLS = ["coms_list", "coms_send", "coms_get", "coms_await"] as const;
 
 export const HERDR_TOOLS = [
@@ -29,6 +32,7 @@ export const HERDR_TOOLS = [
 const CONDITIONAL_TOOLS = new Set<string>([...COMS_TOOLS, ...HERDR_TOOLS, "ask_user", "request_compaction"]);
 const HUB_OWNED_TOOLS = new Set<string>([
 	...ORCHESTRATION_TOOLS,
+	...GOAL_TOOLS,
 	...CONDITIONAL_TOOLS,
 	"filesystem",
 	"ask_system1",
@@ -119,6 +123,8 @@ export function resolveWorkModeTools(options: {
 	if (packs.has("peer") && options.comsReady) tools.push(...COMS_TOOLS);
 	if (packs.has("workspace") && options.herdrReady) tools.push(...HERDR_TOOLS);
 	if (packs.has("core") && options.askUserAvailable) tools.push("ask_user");
+	// A goal can be set in plain words, in any language: no keyword gate (D2).
+	if (packs.has("core")) tools.push(...GOAL_TOOLS);
 	if (packs.has("core") && options.agenticAskEnabled === true) tools.push("ask_system1");
  if (packs.has("core") && options.fileDiscoveryEnabled === true) tools.push("ask_system1_files");
 	if (packs.has("compaction")) tools.push("request_compaction");

@@ -201,7 +201,8 @@ import { createAgentStateFactory } from "./context/agent-state.ts";
 import { createBudgetContext, createSessionTotals, freshTurnReport, type TurnReport } from "./context/budgets.ts";
 import { createAssertionsArtifactsContext, type Assertion, type InputArtifactPreview } from "./context/assertions-artifacts.ts";
 import { ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot, bootstrapLegacyAssertionLedger, restoreAssertionLedger } from "./context/assertion-journal.ts";
-import { createGoalStore } from "./goal-runtime.ts";
+import { createGoalController, createGoalStore, isLiveGoal } from "./goal-runtime.ts";
+import { registerGoalTools } from "./tools/goal.ts";
 import { createModelPolicy } from "./policy/models.ts";
 import { createRosterPolicy } from "./policy/roster.ts";
 import { createWorkModePolicy } from "./policy/work-mode.ts";
@@ -622,6 +623,8 @@ export default function (pi: ExtensionAPI) {
 	let assertions: Assertion[] = [];
 	// The human-confirmed Hub goal over this ledger (docs/prds/PRD-af-goal.md); journaled like the ledger.
 	const goalStore = createGoalStore({ append: (type, data) => pi.appendEntry(type, data), now: () => Date.now() });
+	// The task a goal proposal asked the ledger tools for (propose_goal on an empty ledger).
+	let goalLeaseTaskId: string | null = null;
 	// Why session start could not restore the ledger; shown while the ledger is empty.
 	let ledgerRestoreDiagnostic: string | null = null;
 	// Set while session start could not establish an authoritative task identity:
@@ -1096,6 +1099,7 @@ export default function (pi: ExtensionAPI) {
 		getHerdrReady: () => herdrFleetReady, getAskUserAvailable: () => askUserAvailable,
 		getIdentityLabel: () => identity ? `${identity.name}@${identity.project}` : null,
 		getTaskTier: () => taskTier, getPendingOperations: pendingCapabilityOperations,
+		getGoalLease: () => { const goal = goalStore.current(); return goalLeaseTaskId === noProgress.taskId() || (isLiveGoal(goal) && goal.taskId === noProgress.taskId()); },
 		getContextState: capabilityContextState, getActiveTools: () => pi.getActiveTools(), setActiveTools: tools => pi.setActiveTools(tools),
 		recordToolCatalog: recordToolCatalogChange,
 		persist: (type, data) => pi.appendEntry(type, data),
@@ -1319,6 +1323,19 @@ export default function (pi: ExtensionAPI) {
 	registerDebatePanel(pi, {
 		blocked: () => provisionalCapabilityRefusal("fleet")?.content[0]?.text ?? null,
 		run: (params, ctx, onProgress) => withProfileWork(() => runAfDebate({ ...params, ...hubDebatePorts(ctx, "debate_panel"), selectHint: DEBATE_PANEL_SELECT, roundsHint: DEBATE_PANEL_ROUNDS, onProgress })),
+	});
+	const goalController = createGoalController({
+		store: goalStore, taskId: () => noProgress.taskId(), assertions: () => assertions, language: () => userLanguage,
+		ask: (id, question, askCtx, signal) => requestRuntimeAsk(pi.events, id, question, askCtx, signal),
+		startWait: id => executionHistory.startAskUser(id),
+		endWait: (id, sameTask) => { const wait = executionHistory.endAskUser(id, Date.now()); if (sameTask && wait > 0) taskClock = addTaskClockWait(taskClock, wait); },
+		blocked: () => ledgerPersistenceFence ? { reason: "task_identity_unestablished", message: `the task identity is not established (${ledgerPersistenceFence}); repair the session recovery entries first.` } : processBlock(),
+		leaseVerification: () => { goalLeaseTaskId = noProgress.taskId(); workModePolicy.refreshCapabilities(); applyWorkModeTools(); },
+		newId: () => crypto.randomUUID(), now: () => Date.now(),
+	});
+	registerGoalTools(pi, {
+		// Turn provenance beyond the human prompt arrives with external goal requests (PLAN-af-goal task 11).
+		propose: (condition, ctx, signal) => goalController.propose({ condition, source: { kind: "prompt", label: "human prompt" } }, ctx, signal),
 	});
 	registerSetTaskTier(pi, toolCtx);
 	registerVerificationContract(pi, toolCtx);
