@@ -138,6 +138,7 @@ const fullTestPatterns = [
   ".pi/harnesses/agent-hub/recover-policy.test.ts",
   ".pi/harnesses/agent-hub/reconcile.test.ts",
   ".pi/harnesses/agent-hub/recover.integration.test.ts",
+  ".pi/harnesses/agent-hub/goal-pi.integration.test.ts",
   ".pi/harnesses/agent-hub/recovery-contract.test.ts",
   ".pi/harnesses/lib/approval-loader.test.ts",
   ".pi/harnesses/lib/damage-guard-loader.test.ts",
