@@ -1,13 +1,23 @@
+import {decisionScope} from '../lib/durable-decision-scope.ts';
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, readdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { replaceControlCharacters, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { admissionPath, type HostAdmission, commandPath, digest, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
+import { admissionPath, type HostAdmission, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
+
+// Linux starttime (field 22) is scoped to a boot. comm may contain spaces and ')'.
+function selfInstance(): string | null {
+ try {
+  const stat = readFileSync('/proc/self/stat','utf8');
+  const start = stat.slice(stat.lastIndexOf(')')+2).split(' ')[19];
+  return /^\d+$/.test(start) ? readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim()+':'+start : null;
+ } catch { return null; } // No trusted process identity: panel must not report waiting.
+}
 
 import { serveSubmissionRead } from "./durable-read-channel.ts";
 export type SubmissionReadFactory = (signal: AbortSignal) => (path: string) => Promise<string>;
@@ -26,6 +36,8 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	const cache = new Map<string, { key: string; command: HubDurableCommand; result?: HubDurableReceipt }>();
 	const shown = new Set<string>();
 	let totalTokens: number | undefined;
+	const unknownEffects = new Set<string>();
+	const waits = new Set<string>();
 	const shownAdmissions = new Set<string>();
 	const shownInputs = new Set<string>();
 	// Pi's terminal transcript is append-only. Own one replaceable widget for
@@ -114,7 +126,23 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 					show("hub-durable-admission", "submissionId" in admission ? `Durable submission ${admission.submissionId}` : `Durable compaction ${admission.compactionTaskId}`, admission);
 				}
 			}
-			if (!result) { pending++; continue; }
+			if (!result) {
+                const wait = readRecord<{id:string;expiresAt?:number}>(join(dir,`${key}.wait.json`));
+                if (wait?.expiresAt && Date.now()>=wait.expiresAt && !waits.has(key+':expired') && !existsSync(join(dir,`${key}.wait-end.json`))) { waits.add(key+':expired'); show('hub-durable-expired','Guarded read time budget exhausted; late approval cannot grant access.',{requestId:command.requestId,decisionId:wait.id}); }
+                if (wait && (!wait.expiresAt || Date.now()<wait.expiresAt) && !waits.has(key) && !existsSync(join(dir,`${key}.wait-end.json`))) {
+                    waits.add(key); show('hub-durable-wait','Guard decision pending; observing does not authorize or repeat it.',{state:'waiting_decision',decisionId:wait.id,requestId:command.requestId});
+                }
+                const owner = readRecord<{pid:number}>(join(dir, `${key}.owner.json`));
+                if (owner && Number.isSafeInteger(owner.pid) && owner.pid > 1 && !unknownEffects.has(key)) {
+                    try { process.kill(owner.pid, 0); } catch (e) {
+                        if ((e as NodeJS.ErrnoException).code === 'ESRCH' && !readRecord(receiptPath(dir,key))) {
+                            unknownEffects.add(key);
+                            show('hub-durable-unknown', 'Effect unknown: host exited without a receipt. No automatic replay.', {requestId:command.requestId,state:'effect_unknown'});
+                        }
+                    }
+                }
+                if (!unknownEffects.has(key)) pending++; continue;
+            }
 			shown.add(key);
 			if ("conversationUsage" in result) totalTokens = Math.max(totalTokens ?? 0, Object.values(result.conversationUsage.models).reduce((sum, usage) => sum + usage.totalTokens, 0));
 			// Failures are operational receipts, not conversation turns; compaction
@@ -122,9 +150,18 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			if (!answerVisible && !("failure" in result)) continue;
 			show(failure ? "hub-durable-failure" : command.compact ? "hub-durable-compaction" : "hub-durable-result", "failure" in result ? `Durable Hub: ${result.failure}${command.display ? ` — ${typeof command.content === "string" ? command.content : "[attachment]"}` : ""}` : "summary" in result ? result.summary : result.text, result);
 		}
-		ctx?.ui.setStatus("hub-durable", `Durable Hub · ${pending} pending${totalTokens === undefined ? "" : ` · ${totalTokens} model tokens`}`);
+		ctx?.ui.setStatus("hub-durable", `Durable Hub · ${pending} pending${unknownEffects.size ? ` · ${unknownEffects.size} effect unknown` : ""}${totalTokens === undefined ? "" : ` · ${totalTokens} model tokens`}`);
 	}
 
+	pi.registerCommand('hub-cancel-decision',{description:'Cancel a pending Durable guard decision by its exact ID',handler:async (id)=>{
+        if (!dir || !/^[a-f0-9-]{36}$/.test(id.trim())) return;
+        for(const [key,{command}] of cache){
+          const wait=readRecord<{id:string}>(join(dir,`${key}.wait.json`));
+          if(wait?.id!==id.trim() || existsSync(join(dir,`${key}.wait-end.json`)) || existsSync(receiptPath(dir,key)))continue;
+          if (!publishRecord(join(dir,`${key}.wait-end.json`),{id:wait.id,cancelled:true})) continue;
+          show('hub-durable-cancelled','Pending decision cancelled; a late approval cannot grant read.',{requestId:command.requestId,decisionId:wait.id});
+        }
+    }});
 	pi.on("session_start", (_event, next) => {
 		revoke();
 		ctx = next;
@@ -136,7 +173,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		cutting = false; pendingProjection = undefined; shownHead = undefined;
 		shown.clear();
 		shownInputs.clear();
-		shownAdmissions.clear();
+		waits.clear(); shownAdmissions.clear(); unknownEffects.clear();
 		totalTokens = undefined;
 		const attachment = usedAttachment ? undefined : pi.getFlag("hub-durable-session");
 		usedAttachment = true;
@@ -207,7 +244,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		shownHead = pendingProjection.head;
 		pendingProjection = undefined;
 		cutting = false;
-		shown.clear(); shownInputs.clear(); shownAdmissions.clear();
+		shown.clear(); shownInputs.clear(); waits.clear(); shownAdmissions.clear(); unknownEffects.clear();
 		observe();
 	});
 
@@ -221,7 +258,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			requestId, content, compact, inputDigest: digest(JSON.stringify(content)),
 			model: { provider: ctx.model.provider, modelId: ctx.model.id },
 			thinkingLevel: pi.getThinkingLevel(),
-			display, admittedAt: Date.now(),
+			display, admittedAt: Date.now(), worktreeIdentity: worktreeIdentity(ctx.cwd),
 			instructions: `${instructions}\n\nThe Durable Host's offered tools are authoritative. Do not claim to have performed unavailable tool actions.`,
 		};
 		const key = digest(requestId);
@@ -233,7 +270,16 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 				cwd: ctx.cwd, stdio: read ? ["ignore", "ignore", "ignore", "ipc"] : "ignore", detached: true,
 			});
 			if (lease && read) {
-    leases.add(lease); serveSubmissionRead(child, key, read, lease.signal);
+    leases.add(lease); serveSubmissionRead(child, key, (path,expiresAt) => decisionScope.run({
+     begin: id => { if (!publishRecord(join(directory,`${key}.wait.json`),{id,expiresAt})) throw Error("Cannot reuse a guarded decision"); const runtime=process.env.AGENT_FLEET_MONITOR_RUNTIME_DIR, profile=process.env.AGENT_FLEET_PROFILE_ID, pane=process.env.HERDR_PANE_ID;
+      let projection:string|undefined;
+      if(runtime && isAbsolute(runtime) && profile && pane){
+       const target=join(runtime,'decision-'+digest(`${profile}\0${pane}`));
+       try { privateDirectory(runtime); privateDirectory(target); const file=join(target,id+'.json'); if(publishRecord(file,{id,pid:process.pid,instance:selfInstance(),directory,key,expiresAt}))projection=file; } catch { /* Optional observation never grants authority. */ }
+      }
+      return ()=>{publishRecord(join(directory,`${key}.wait-end.json`),{id,cancelled:false}); if(projection)try{unlinkSync(projection);}catch{} }; },
+     valid: ()=>Date.now()<expiresAt && !lease.signal.aborted && dir===directory && !!ctx && worktreeIdentity(ctx.cwd)===command.worktreeIdentity && !readRecord<{cancelled:boolean}>(join(directory,`${key}.wait-end.json`))?.cancelled
+    },()=>read(path)), lease.signal);
     child.once("close", () => { lease.abort(); leases.delete(lease); });
    }
    child.on("error", () => { if (dir === directory) show("hub-durable-error", "Durable Hub could not launch its host; command remains recorded."); });

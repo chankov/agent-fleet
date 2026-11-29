@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { getAgentDir, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { AssistantEntry, CompactionEntry, Harness, createRegistry } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { admissionPath, commandPath, digest, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
+import { admissionPath, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
 import { createDurableReadExtension } from "./durable-entry-tools.ts";
 import { requestSubmissionRead } from "./durable-read-channel.ts";
@@ -41,8 +41,16 @@ async function run(dir: string, key: string): Promise<void> {
 			if (prior !== key) receipt({ failure: "previous_host_interrupted" });
 			return;
 		}
+		// Never activate a command in a moved/replaced checkout. Older commands
+		// without an admission identity also fail closed; settled receipts above
+		// remain readable and uncertain effects retain their original fence.
+		if (command.worktreeIdentity !== worktreeIdentity(process.cwd())) {
+			receipt({ failure: "worktree_identity_mismatch" });
+			return;
+		}
 		if (prior) unlinkSync(active);
 		publishRecord(active, key);
+		publishRecord(join(dir, `${key}.owner.json`), { pid: process.pid });
 		const models = await ModelRuntime.create({ allowModelNetwork: false });
 		if (!models.getModel(command.model.provider, command.model.modelId)) {
 			receipt({ failure: "model_not_available_in_host" });

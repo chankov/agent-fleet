@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, lstatSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ModelThinkingLevel, UserMessage, Usage } from "@earendil-works/pi-ai";
 import type { UsageState } from "@earendil-works/pi-durable";
 
 export interface HubDurableCommand {
 	requestId: string;
+	worktreeIdentity: string;
 	compact?: { keepRecentTokens?: number };
 	inputDigest: string;
 	content: UserMessage["content"];
@@ -25,6 +26,12 @@ export type HubDurableReceipt = (
 
 export function digest(value: string): string {
 	return createHash("sha256").update(value).digest("hex");
+}
+
+export function worktreeIdentity(cwd: string): string {
+	const path = realpathSync(cwd);
+	const { dev, ino } = statSync(path, { bigint: true });
+	return digest(`${path}\0${dev}\0${ino}`);
 }
 
 export function privateDirectory(path: string): void {
