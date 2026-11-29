@@ -980,8 +980,9 @@ agent-hub/
 │   ├── roles.ts              # the three roles: code-owned tool ceilings, default practices, retired-persona refusals, assignment block
 │   └── practices.ts          # the eleven practices: method, expected result, native-first skill paths, decision and Ask System 1 guidance
 ├── context/                  # state, budgets, assertions/artifacts, session-health factories
-├── commands/                 # 24 typed /af-* command registrars
+├── commands/                 # 25 typed /af-* command registrars (goal.ts: /af-goal)
 ├── tools/                    # tool registrars plus dispatch/research execution orchestration
+│   ├── goal.ts               # propose_goal (always listed) and pause_goal (only while a goal is held)
 │   ├── debate-panel.ts       # registers the operator's debate_panel tool and the live Debate block widget
 │   └── debate-panel-core.ts  # UI-free debate_panel schema and body; each update carries the current Debate block
 ├── poll-command.ts           # /af-poll arguments, voice persona and panel precedence, digest and presentation
@@ -997,6 +998,8 @@ agent-hub/
 ├── dispatch-core.ts          # facade over native, coms, and observability dispatch
 ├── dispatch-*.ts             # native preparation/spawn/completion and backend adapters
 ├── acceptance.ts             # agent-fleet.runtime-result/v1 and minimal acceptance evaluation
+├── goal.ts                   # pure Hub goal model: rows, evaluation, digest, fingerprint, settle rules (docs/hub-goal.md)
+├── goal-runtime.ts           # goal journal store, confirmation, ledger/task guards, turn source, settle loop, operator pause
 ├── runtime-test-check.ts     # code-owned native bash observer for trusted runtime checks
 ├── tool-protocol.ts          # T3 event/readback correlation and shared diagnostic schema
 ├── recovery-contract.ts      # shared typed failure/recovery policy

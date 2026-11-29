@@ -336,3 +336,28 @@ test("audit counts model-visible tool catalog changes without tool payloads", as
 		{ changes: 2, toolsAdded: 2, toolsRemoved: 1 });
 	assert.doesNotMatch(JSON.stringify(buildSessionAudit({ entries: [change(["a"], [])], sessionDir: fixture(t) }).toolCatalog), /secret/);
 });
+
+test("goal audit lists each human and Hub transition once, without the condition text", async t => {
+ const { createGoalRecord, pausedGoal } = await import("./goal.ts");
+ const sessionDir = fixture(t);
+ const base = createGoalRecord({ goalId: "goal-1", taskId: "task-1", condition: "PRIVATE_CONDITION", source: { kind: "peer", label: "PRIVATE_PEER · s" }, assertions: [{ id: "AF-1", tag: "test", text: "PRIVATE_ROW", source: "s", status: "open" }], now: 1 });
+ const goalEntry = (data: unknown) => ({ type: "custom", customType: "agent-hub-goal", data });
+ const entries = [
+  goalEntry(base),
+  goalEntry({ ...base, continuations: 1, lastFingerprint: "f".repeat(64) }),
+  goalEntry({ ...base, continuations: 2, lastFingerprint: "f".repeat(64) }),
+  goalEntry(pausedGoal({ ...base, continuations: 2 }, "operator_report", "The operator paused: needs a sk-secret-value123456789 key", 5)),
+  goalEntry({ ...base, continuations: 2, updatedAt: 6 }),
+  goalEntry({ ...base, status: "achieved", continuations: 3, updatedAt: 7 }),
+  goalEntry({ schema: "agent-fleet.goal/v1" }),
+ ];
+ const audit = buildSessionAudit({ entries, sessionDir });
+ const goals = audit.events.filter(event => event.kind === "goal");
+ assert.deepEqual(goals.map(event => event.status), ["goal_activated", "goal_paused", "goal_resumed", "goal_achieved"], "continuation accounting is not an event");
+ assert.deepEqual(goals.map(event => event.goal?.continuations), [0, 2, 2, 3]);
+ assert.deepEqual([goals[0].goal?.source, goals[1].goal?.pauseReason, goals[0].requestId, goals[0].taskId], ["peer", "operator_report", "goal-1", "task-1"]);
+ assert.ok(audit.unavailable.includes("goal_record_integrity"), "a malformed record is reported, not skipped silently");
+ const text = formatSessionAudit(audit);
+ assert.doesNotMatch(text, /PRIVATE_CONDITION|PRIVATE_ROW|PRIVATE_PEER|sk-secret-value/);
+ assert.match(goals[1].explanation ?? "", /^The operator paused: needs a /);
+});

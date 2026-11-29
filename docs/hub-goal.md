@@ -1,0 +1,137 @@
+# Hub goal (`/af-goal`)
+
+A Hub goal is a completion condition for the current task that a human confirmed.
+While a goal is held, its checklist stays under the prompt. After every turn the
+Hub checks recorded state and, if the goal is not met, starts the next turn on its
+own. Recorded state decides; no model judges whether the goal is met.
+
+## Setting a goal
+
+Every way of setting a goal ends in the same single confirmation:
+
+| How | What happens |
+|---|---|
+| `/af-goal <condition>` | The Hub hands the condition to the operator, which turns it into sourced assertions with `set_assertions` and calls `propose_goal` |
+| Plain words, any language | The operator calls `propose_goal({ condition })` itself |
+| `/af-goal --ledger [condition]` | The current assertion ledger is the checklist; the Hub asks you directly, without a model |
+| A coms peer, the Hermes conductor or a Codex chat | Their message reaches the operator as usual, and the operator proposes the goal |
+
+The confirmation is one question with two options:
+
+- It shows the condition, the source, every checklist row and which goal it replaces, if any.
+- A request from outside the Hub (a peer or a Codex instruction) adds a line that it did not come from you.
+- It uses the same question channel as `ask_user`, so the answer can also come remotely where that is set up.
+- Only a correlated "Yes" for the same task and the same checklist activates the goal.
+
+Rules for `propose_goal`:
+
+- An empty ledger is refused with `no_checklist`. The operator declares the assertions first.
+- The source comes from what started the turn, never from the tool's arguments:
+  - your own prompt;
+  - a coms peer (name and session taken from the envelope);
+  - a Codex instruction.
+- A run started by a Hermes watchdog request cannot propose a goal.
+
+## The checklist
+
+Rows come from the assertion ledger, then the process obligations:
+
+| Mark | Meaning |
+|---|---|
+| `✓` | Proven for this task and the current revision, or the process stage is satisfied or waived |
+| `↻` | Proven earlier, but for another revision or task; or the stage evidence is unverified |
+| `✗` | Failed |
+| `○` | Open |
+| `?` | Open and needs you: a `manual` or `runtime-ui` row |
+
+- `acceptance` and `review` always appear.
+- `risk` and `plan` appear only while they are not satisfied.
+- Action confirmation is checked before each effect and is not a row.
+
+The goal is **met** when all three hold:
+
+1. Every row is `✓`.
+2. The process verdict is accepted.
+3. No runtime block is set (process persistence, a pending task transition).
+
+**What "achieved" does not mean.** It does not mean independent acceptance beyond these gates:
+
+- A `proven` status is still recorded by the operator through `update_assertion`. The Hub checks the evidence format and binds the status to the revision. It does not re-run the claim.
+- What the goal adds is that a proof for an older revision no longer counts.
+
+## After each turn
+
+The goal step runs last in `agent_settled`, after peer settlement, context pressure and queued peer dispatch. The first rule that matches wins:
+
+1. The task changed → the goal is **superseded**.
+2. A confirmed row was removed or edited → **paused** (`checklist changed`).
+3. The goal is met → **achieved**, even while paused.
+4. The goal is paused → nothing more.
+5. The run was aborted (Esc, an abort, the watchdog) → **paused** (`interrupted`).
+6. The goal's previous follow-up has not started yet → wait.
+7. A hold → **paused** (`blocked`), naming what lifts it. Holds are:
+   - the task identity is not established;
+   - process persistence is blocked;
+   - a task transition is pending;
+   - an external blocker awaits confirmation;
+   - an operation awaits `/af-recover`.
+8. Only `?` rows are left → **paused** (`needs you`).
+9. Two Hub-started turns in a row changed no row, process obligation or revision → **paused** (`no recorded progress`).
+10. Otherwise → one follow-up turn; the count goes into the journal.
+
+The follow-up is a user-role message that starts with `[Hub goal — not met]`:
+
+- It is sent with `sendUserMessage`, so the turn gets the operator prompt. A custom message would not get it in Pi 1.1.0 (`agent-hub/goal-pi.integration.test.ts`).
+- It lists the open rows and the process's next step.
+- It is input with `source: "extension"`. The Hub never treats such input as task text, never lifts a no-progress fence with it and never confirms an external blocker with it.
+
+There is no turn limit. The count of continuations and the elapsed time are shown as accounting.
+
+## Controls
+
+| Who | Control |
+|---|---|
+| You | `/af-goal` (status), `/af-goal <condition>`, `/af-goal --ledger`, `pause`, `resume`, `clear` |
+| The operator | `propose_goal`, and `pause_goal({ reason })` while a goal is held |
+
+The operator cannot activate, resume, clear or complete a goal.
+
+- `/af-goal resume` makes a paused goal active and evaluates it at once. It refuses while a hold is still in place. After a checklist change it asks for a fresh confirmation (`/af-goal --ledger`).
+- Your input resets the no-progress count.
+- `set_task_tier` with `new_task: true` supersedes the goal.
+
+## Where it shows
+
+- **Under the prompt.** The checklist sits above the agent strip, within the same third of the terminal:
+  - it never takes keys;
+  - proven rows fold first when space is short;
+  - the header keeps `◎ goal N/M`;
+  - an achieved goal stays as `◉ goal N/M · achieved` until you next type.
+- **The Fleet dashboard header** gets one `◎ goal N/M` field.
+- **The state capsule** in the operator prompt gets one goal line.
+- **`/af-audit`** lists:
+  - activation (source kind only);
+  - each pause with its reason;
+  - resume;
+  - achieved, cleared and superseded;
+  - the continuation count.
+
+  The condition text and the checklist rows are not part of the audit.
+
+## Persistence
+
+- Every goal change is appended as an `agent-hub-goal` journal entry before it takes effect. A step that only removes authority (pause, supersede, clear) is held in memory if the journal refuses it.
+- On resume of a session, only the latest entry for the same task is restored. A goal that was active comes back paused (`session resumed`), so a resumed session starts no turn on its own.
+
+## Modules
+
+| File | Role |
+|---|---|
+| `agent-hub/goal.ts` | Pure model: record, rows, `evaluateGoal`, digest, fingerprint, `decideGoalSettle` |
+| `agent-hub/goal-runtime.ts` | Journal store, confirmation, guards, source, the settle loop, `operatorPause` |
+| `agent-hub/tools/goal.ts` | `propose_goal`, `pause_goal` |
+| `agent-hub/commands/goal.ts` | `/af-goal` |
+| `lib/goal-view.ts` | Pure checklist renderer and the Fleet badge |
+| `agent-hub/ui/grid.ts` | Composes the goal block above the agent strip |
+
+The design and its decisions are in the local PRD `docs/prds/PRD-af-goal.md`, which is not published.

@@ -12,12 +12,14 @@ import { createHash } from "node:crypto";
 import { taskTriageActionAuditRecord, type TaskTriageActionAuditRecord } from "./task-triage-authorization.ts";
 import { projectExecutionTrace, type ExecutionTraceSnapshot } from "./execution-trace.ts";
 import { TOOL_CATALOG_ENTRY_TYPE } from "./tool-catalog-state.ts";
+import { GOAL_ENTRY, parseGoalRecord } from "./goal-runtime.ts";
+import type { GoalRecord } from "./goal.ts";
 
 const RESULT_SCHEMA = "agent-fleet.runtime-result/v1";
 const PROTOCOL_SCHEMA = "agent-fleet.tool-protocol-diagnostic/v1";
 const AUDIT_STATUSES = new Set(["accepted", "not_accepted", "authorized", "authorized_once", "budget_authorized", "retry_authorized_once", "passed", "failed", "missing", "stale", "unsupported", "busy", "invalid_input", "resource_exhausted", "operator_cancelled", "verification_failed", "tool_protocol_error", "unknown_tool", "indeterminate", "completed_unverified", "unavailable", "cleared", "open", "abandoned", "settled"]);
 type Availability = "available" | "unavailable";
-type AuditKind = "refusal" | "verification" | "tool_protocol" | "budget_permission" | "retry_permission" | "human_intervention" | "process_obligation" | "watchdog" | "recovery";
+type AuditKind = "refusal" | "verification" | "tool_protocol" | "budget_permission" | "retry_permission" | "human_intervention" | "process_obligation" | "watchdog" | "recovery" | "goal";
 
 export interface SessionAuditEvent {
 	kind: AuditKind;
@@ -47,6 +49,8 @@ export interface SessionAuditEvent {
 	auditScope?: string[];
 	explanation?: string;
 	watchdog?: { evaluation: string; llm: string; llmStatus: string; providerStatus: string; reason: string; source: string; applied: string; outcome: string };
+	/** A Hub goal transition; the condition text is not part of the audit. */
+	goal?: { goalId: string; source: GoalRecord["source"]["kind"]; pauseReason?: string; continuations: number };
 }
 
 export interface SessionAuditSummary {
@@ -70,6 +74,20 @@ const text = (value: unknown, max = 256): string | null => typeof value === "str
 const runtimeId = (value: unknown): string | null => { const normalized = text(value); return normalized && redactSecrets(normalized) === normalized && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(normalized) ? normalized : null; };
 const status = (value: unknown): string => { const normalized = text(value, 64); return normalized && AUDIT_STATUSES.has(normalized) ? normalized : "unavailable"; };
 const operation = (value: unknown): string | null => { const normalized = text(value, 16); return normalized && ["dispatch", "research", "retry"].includes(normalized) ? normalized : null; };
+/** Only transitions: continuation accounting on an active goal is not an event. */
+function goalTransition(prior: GoalRecord | undefined, goal: GoalRecord): string | null {
+	if (!prior) return goal.status === "active" ? "goal_activated" : `goal_${goal.status}`;
+	if (prior.status === goal.status && prior.pause?.reason === goal.pause?.reason) return null;
+	if (goal.status === "active") return prior.status === "paused" ? "goal_resumed" : null;
+	return `goal_${goal.status}`;
+}
+const GOAL_EXPLANATION: Record<string, string> = {
+	goal_activated: "Human-confirmed goal; recorded state decides when it is met.",
+	goal_resumed: "Resumed by the human.",
+	goal_achieved: "Every confirmed row proven for the current revision and the process accepted.",
+	goal_cleared: "Cleared by the human.",
+	goal_superseded: "The task changed.",
+};
 const object = (value: unknown): Record<string, any> | null => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : null;
 function readJson(path: string): Record<string, any> | null { try { return object(JSON.parse(readFileSync(path, "utf8"))); } catch { return null; } }
 function recovery(value: unknown): RecoveryCategory | undefined { return RECOVERY_CATEGORIES.includes(value as RecoveryCategory) ? value as RecoveryCategory : undefined; }
@@ -201,6 +219,7 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
             explanation: type === 'grant' ? 'Human-authorized one-use indeterminate retry; partial side effects and duplicate effects were warned; no automatic execution.' : type === 'technical' ? 'Technical assessment only; failed execution and parent acceptance remain independent.' : undefined });
     }
 	let latestProcess: unknown;
+	const goals = new Map<string, GoalRecord>();
 	for (const entry of input.entries) {
 		const record = entryData(entry), snapshotId = record.type === "compaction" || record.type === "session_compact" ? record.id : null;
 		if (snapshotId) { snapshots.add(snapshotId); continue; }
@@ -230,6 +249,17 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
 			add({ kind: "process_obligation", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null,
 				status: Object.values(obligations).some(value => value !== "satisfied") ? "not_accepted" : "accepted", risk, scope, budgetTier,
 				obligations, appliedRuleIds, currentStage, admissibleNextAction, auditScope, explanation: `Risk ${risk}; scope ${scope}; budget tier ${budgetTier ?? "unavailable"} limits spend only. Open obligations: ${Object.entries(obligations).filter(([, value]) => value !== "satisfied").map(([name]) => name).join(", ") || "none"}.`, evidence: "available" });
+			continue;
+		}
+		if (record.type === GOAL_ENTRY) {
+			const goal = parseGoalRecord(record.data);
+			if (!goal) { unavailable.add("goal_record_integrity"); continue; }
+			const transition = goalTransition(goals.get(goal.goalId), goal);
+			goals.set(goal.goalId, goal);
+			if (transition) add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(goal.taskId), requestId: runtimeId(goal.goalId),
+				status: transition, evidence: "available",
+				goal: { goalId: goal.goalId, source: goal.source.kind, ...(goal.pause ? { pauseReason: goal.pause.reason } : {}), continuations: goal.continuations },
+				explanation: goal.pause ? redactSecrets(goal.pause.detail).slice(0, 200) : GOAL_EXPLANATION[transition] ?? transition });
 			continue;
 		}
 		if (record.type === "agent-hub-budget-continuation") {

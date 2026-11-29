@@ -918,6 +918,32 @@ and forward parent cancellation, avoiding detached-orphan processes. Caller
 cancellation follows the same bounded cleanup path but is reported as `cancelled`, not
 `tool_timeout`.
 
+### Hub goal (`/af-goal`)
+
+A goal is a human-confirmed completion condition for the current task. While it is
+held:
+
+- its checklist (the assertion ledger plus the process obligations) stays under the
+  prompt, above the agent strip;
+- after every turn the Hub checks recorded state and, if the goal is not met, starts
+  the next turn on its own.
+
+You set a goal with `/af-goal <condition>`, in plain words (the operator calls
+`propose_goal`), with `/af-goal --ledger`, or through a peer or Codex request. Every
+way ends in one confirmation that only you can give.
+
+The goal pauses on any of these:
+
+- Esc;
+- a hold, such as a pending recovery or task transition;
+- rows that need you;
+- two Hub-started turns without recorded progress;
+- `pause_goal` from the operator.
+
+`/af-goal` shows the status, and `pause`, `resume` and `clear` control it. The
+operator cannot activate, resume, clear or complete a goal. See
+[docs/hub-goal.md](../../../docs/hub-goal.md).
+
 ### Usage accounting without continuation quotas
 
 Dispatch, research and review-round counts and active time remain visible for each
