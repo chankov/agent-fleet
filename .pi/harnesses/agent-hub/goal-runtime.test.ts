@@ -437,3 +437,47 @@ test("an automatic turn never lifts a no-progress fence: only human input reache
 	assert.ok(early > 0 && release > early, "extension input returns before the interrupt release");
 	assert.match(source, /return \{ action: goalLoop\.onInput\(event\.text \?\? "", event\.source, outcome\.action\) \};/);
 });
+
+// ── Provenance (PLAN-af-goal task 11) ────────────────────────────────────────
+
+import { goalProposalSource } from "./goal-runtime.ts";
+
+test("the proposal source comes from what started the turn, never from the tool arguments", () => {
+	assert.deepEqual(goalProposalSource({ watchdogTurn: false, inbound: null }), { source: { kind: "prompt", label: "human prompt" } });
+	assert.deepEqual(goalProposalSource({ watchdogTurn: false, inbound: { sender_name: "claude-reviewer", sender_session: "s-42", instruction: false } }), { source: { kind: "peer", label: "claude-reviewer · s-42" } });
+	assert.deepEqual(goalProposalSource({ watchdogTurn: false, inbound: { sender_name: "Codex human instruction", sender_session: "local-codex-instruction", instruction: true } }), { source: { kind: "codex-instruction", label: "Codex human instruction · local-codex-instruction" } });
+	assert.deepEqual(goalProposalSource({ watchdogTurn: false, inbound: { instruction: false } }), { source: { kind: "peer", label: "unknown · unknown" } });
+	const hostile = goalProposalSource({ watchdogTurn: false, inbound: { sender_name: "evil\x1b[2J\nname" + "x".repeat(200), sender_session: "s", instruction: false } });
+	assert.ok("source" in hostile && !/[\x00-\x1f]/.test(hostile.source.label) && hostile.source.label.length <= 80 + 3 + 1);
+	const watchdog = goalProposalSource({ watchdogTurn: true, inbound: { sender_name: "user-remote", sender_session: "s", instruction: false } });
+	assert.ok("refused" in watchdog);
+	assert.match("refused" in watchdog ? watchdog.refused : "", /watchdog request cannot set a Hub goal/);
+});
+
+test("an external request warns the human in the confirmation; the human's own does not", () => {
+	const ask = (kind: "prompt" | "command" | "peer" | "codex-instruction", language = "English") => goalQuestion({ condition: "x", source: { kind, label: "claude-reviewer · s-42" }, assertions: ledger, replaces: null, requestId: "r", language }).context;
+	for (const kind of ["peer", "codex-instruction"] as const) assert.match(ask(kind), /This request came from outside the Hub, not from you in this terminal\. Confirm only if you asked for it\./, kind);
+	for (const kind of ["prompt", "command"] as const) assert.doesNotMatch(ask(kind), /outside the Hub/, kind);
+	assert.match(ask("peer"), /Source: coms peer claude-reviewer · s-42/);
+	assert.match(ask("codex-instruction"), /Source: Codex instruction claude-reviewer · s-42/);
+	assert.match(ask("peer", "Bulgarian"), /Заявката идва отвън/);
+});
+
+test("an external source still needs the human: no answer, no goal", async () => {
+	const h = harness({ answer: "cancel" });
+	const result = await h.controller.propose({ condition: "x", source: { kind: "peer", label: "claude-reviewer · s-42" } }, ctx);
+	assert.deepEqual([result.status, h.s.current()], ["cancelled", null]);
+	const yes = harness();
+	const activated = await yes.controller.propose({ condition: "x", source: { kind: "codex-instruction", label: "Codex · c" } }, ctx);
+	assert.deepEqual([activated.status, yes.s.current()?.source], ["activated", { kind: "codex-instruction", label: "Codex · c" }]);
+});
+
+test("the Hub recognises the watchdog's own message type and reads the source from coms", () => {
+	const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+	const invoke = readFileSync(new URL("./monitor-invoke.ts", import.meta.url), "utf8");
+	const type = /const FOLLOW_UP_CUSTOM_TYPE = "([^"]+)";/.exec(invoke)?.[1];
+	assert.equal(type, "hermes-watchdog-invoke");
+	assert.match(index, new RegExp(`message\\?\\.role === "custom" && message\\.customType === "${type}"\\) goalWatchdogTurn = true;`));
+	assert.match(index, /goalProposalSource\(\{ watchdogTurn: goalWatchdogTurn, inbound: coms\.servingInbound \}\)/);
+	assert.match(index, /settleGoal: \(ctx, aborted\) => \{ goalWatchdogTurn = false;/);
+});

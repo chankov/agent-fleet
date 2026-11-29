@@ -131,6 +131,28 @@ export function operatorPause(store: GoalStore, taskId: string, reason: string, 
 	return { status: "paused", message: `The Hub goal is paused${saved.ok ? "" : " (held in memory only)"}. Tell the human what blocks it; only the human resumes it with /af-goal resume.` };
 }
 
+// ── Where a proposal came from ───────────────────────────────────────────────
+
+export interface GoalTurnOrigin {
+	/** The run was started by a Hermes watchdog request (monitor-invoke.ts). */
+	watchdogTurn: boolean;
+	/** The coms inbound the run serves, read from the envelope, never from tool arguments. */
+	inbound: { sender_name?: string; sender_session?: string; instruction: boolean } | null;
+}
+const originText = (value: unknown) => clean(String(value ?? ""), 80) || "unknown";
+
+/**
+ * The source the confirmation shows. A watchdog request cannot propose a goal at all:
+ * its action set is closed and its autonomy is observe (docs/hermes-watchdog-supervisor.md).
+ */
+export function goalProposalSource(origin: GoalTurnOrigin): { source: GoalSource } | { refused: string } {
+	if (origin.watchdogTurn) return { refused: "A Hermes watchdog request cannot set a Hub goal. Report the suggestion to the human instead; only a human-confirmed request can set one." };
+	const inbound = origin.inbound;
+	if (!inbound) return { source: { kind: "prompt", label: "human prompt" } };
+	const label = `${originText(inbound.sender_name)} · ${originText(inbound.sender_session)}`;
+	return { source: { kind: inbound.instruction ? "codex-instruction" : "peer", label } };
+}
+
 // ── Proposal and the one human decision ──────────────────────────────────────
 
 export type GoalSource = GoalRecord["source"];
@@ -164,7 +186,7 @@ const clip = (value: string, max: number) => value.length > max ? `${value.slice
 function sourceLine(source: GoalSource, bg: boolean): string {
 	if (source.kind === "command") return "/af-goal";
 	if (source.kind === "prompt") return bg ? "твоето съобщение в Hub-а" : "your message in the Hub";
-	if (source.kind === "peer") return bg ? `coms peer ${source.label}` : `coms peer ${source.label}`;
+	if (source.kind === "peer") return `coms peer ${source.label}`;
 	return bg ? `Codex инструкция ${source.label}` : `Codex instruction ${source.label}`;
 }
 
@@ -176,6 +198,8 @@ export function goalQuestion(input: { condition: string; source: GoalSource; ass
 	const context = [
 		`${bg ? "Условие" : "Condition"}: "${clip(input.condition, 600)}"`,
 		`${bg ? "Източник" : "Source"}: ${sourceLine(input.source, bg)}`,
+		...(input.source.kind === "peer" || input.source.kind === "codex-instruction"
+			? [bg ? "Заявката идва отвън, не от теб в този терминал. Потвърди само ако ти си я поискал." : "This request came from outside the Hub, not from you in this terminal. Confirm only if you asked for it."] : []),
 		bg ? "Checklist (от assertion ledger-а):" : "Checklist (from the assertion ledger):",
 		...shown,
 		bg ? "Плюс процесните изисквания: acceptance и review." : "Plus the process obligations: acceptance and review.",

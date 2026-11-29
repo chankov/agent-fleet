@@ -783,6 +783,10 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		setTurnState, updateScope, writeLiveRegistry, ping, peersInScope, resolveTarget,
 		peerCards, pendingReplies, inboundQueue, scope,
 		get identity() { return identity; },
+		/** The inbound message the current turn serves, for provenance only; null for a human or Hub turn. */
+		get servingInbound(): Readonly<Pick<InboundContext, "msg_id" | "sender_name" | "sender_session">> & { instruction: boolean } | null {
+			return currentInbound ? { msg_id: currentInbound.msg_id, sender_name: currentInbound.sender_name, sender_session: currentInbound.sender_session, instruction: !!currentInbound.instruction } : null;
+		},
 		get ready() { return identity !== null && server !== null; },
 		/** Reason a requested `--coms-read-only` declaration was withheld, else null. */
 		get readOnlyRefusal() { return readOnlyRefusal; },

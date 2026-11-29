@@ -201,7 +201,7 @@ import { createAgentStateFactory } from "./context/agent-state.ts";
 import { createBudgetContext, createSessionTotals, freshTurnReport, type TurnReport } from "./context/budgets.ts";
 import { createAssertionsArtifactsContext, type Assertion, type InputArtifactPreview } from "./context/assertions-artifacts.ts";
 import { ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot, bootstrapLegacyAssertionLedger, restoreAssertionLedger } from "./context/assertion-journal.ts";
-import { createGoalController, createGoalLoop, createGoalStore, goalAfterLedgerChange, goalAfterTaskChange, isLiveGoal, operatorPause, type GoalLoopState } from "./goal-runtime.ts";
+import { createGoalController, createGoalLoop, createGoalStore, goalAfterLedgerChange, goalAfterTaskChange, goalProposalSource, isLiveGoal, operatorPause, type GoalLoopState } from "./goal-runtime.ts";
 import { registerGoalTools } from "./tools/goal.ts";
 import { goalRequestText, registerGoalCommand } from "./commands/goal.ts";
 import { evaluateGoal, goalFingerprint, type GoalEvaluation } from "./goal.ts";
@@ -1410,9 +1410,15 @@ export default function (pi: ExtensionAPI) {
 		resumeBlocked: () => goalBlock()?.detail ?? null,
 		afterActivation: ctx => goalLoop.kick(ctx),
 	});
+	// Set when a Hermes watchdog request starts or joins the run; cleared when it settles.
+	let goalWatchdogTurn = false;
 	registerGoalTools(pi, {
-		// Turn provenance beyond the human prompt arrives with external goal requests (PLAN-af-goal task 11).
-		propose: (condition, ctx, signal) => goalController.propose({ condition, source: { kind: "prompt", label: "human prompt" } }, ctx, signal),
+		// The source comes from what started the turn, never from the tool's arguments.
+		propose: async (condition, ctx, signal) => {
+			const origin = goalProposalSource({ watchdogTurn: goalWatchdogTurn, inbound: coms.servingInbound });
+			if ("refused" in origin) return { status: "refused", reason: "watchdog_turn", message: origin.refused };
+			return goalController.propose({ condition, source: origin.source }, ctx, signal);
+		},
 		pause: reason => operatorPause(goalStore, noProgress.taskId(), reason, Date.now()),
 	});
 	registerSetTaskTier(pi, toolCtx);
@@ -2126,7 +2132,7 @@ export default function (pi: ExtensionAPI) {
 		settlePeerTurn: ctx => coms.settleTurn(ctx, { dispatchQueued: false }),
 		settlePressure: ctx => pressureLifecycle.agentSettled(ctx),
 		dispatchQueuedPeerTurn: () => coms.dispatchQueued(),
-		settleGoal: (ctx, aborted) => goalLoop.settle(ctx, aborted),
+		settleGoal: (ctx, aborted) => { goalWatchdogTurn = false; return goalLoop.settle(ctx, aborted); },
 	});
 	pi.on("before_agent_start", async () => {
 		if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
@@ -2185,6 +2191,7 @@ export default function (pi: ExtensionAPI) {
 			taskTriage?.input(text, "interactive");
 		},
 	});
+	pi.on("message_start", event => { const message = (event as { message?: { role?: string; customType?: string } }).message; if (message?.role === "custom" && message.customType === "hermes-watchdog-invoke") goalWatchdogTurn = true; });
 	pi.on("message_end", async (event, ctx) => {
 		const diagnostics = observeUnknownToolCalls({ message: event.message, catalog: toolCatalogRuntime.catalogForMessage(), taskId: unknownToolCounter.snapshot().activeTaskId || noProgress.taskId(), counter: unknownToolCounter, seenCallIds: seenUnknownToolCalls });
 		for (const diagnostic of diagnostics) {

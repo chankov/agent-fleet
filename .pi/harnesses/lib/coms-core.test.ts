@@ -90,6 +90,7 @@ test("coms serializes inbound turns, reports truthful state, and correlates repl
 		/response sender mismatch/,
 	);
 	assert.deepEqual(receiver.deliveries, []);
+	assert.equal(receiver.peer.servingInbound, null, "a queued message is not the turn's origin");
 	assert.equal(sender.peer.get(first.msg_id).status, "pending");
 	assert.equal(sender.peer.get(second.msg_id).status, "pending");
 
@@ -104,6 +105,8 @@ test("coms serializes inbound turns, reports truthful state, and correlates repl
 
 	await receiver.peer.settleTurn(receiver.ctx);
 	assert.deepEqual(receiver.deliveries, [first.msg_id]);
+	assert.deepEqual(receiver.peer.servingInbound, { msg_id: first.msg_id, sender_name: sender.peer.identity!.name, sender_session: sender.peer.identity!.session_id, instruction: false },
+		"the delivered turn serves the first message; provenance comes from the envelope");
 	card = await sender.peer.ping(receiver.peer.identity!.endpoint);
 	assert.equal(card?.status, "queued");
 	assert.equal(card?.queue_depth, 1);
