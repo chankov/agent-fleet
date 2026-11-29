@@ -201,7 +201,7 @@ import { createAgentStateFactory } from "./context/agent-state.ts";
 import { createBudgetContext, createSessionTotals, freshTurnReport, type TurnReport } from "./context/budgets.ts";
 import { createAssertionsArtifactsContext, type Assertion, type InputArtifactPreview } from "./context/assertions-artifacts.ts";
 import { ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot, bootstrapLegacyAssertionLedger, restoreAssertionLedger } from "./context/assertion-journal.ts";
-import { createGoalController, createGoalStore, isLiveGoal } from "./goal-runtime.ts";
+import { createGoalController, createGoalStore, goalAfterLedgerChange, goalAfterTaskChange, isLiveGoal } from "./goal-runtime.ts";
 import { registerGoalTools } from "./tools/goal.ts";
 import { goalRequestText, registerGoalCommand } from "./commands/goal.ts";
 import { evaluateGoal, type GoalEvaluation } from "./goal.ts";
@@ -1212,6 +1212,13 @@ export default function (pi: ExtensionAPI) {
 			getTaskDispatchCount: () => taskDispatchCount, getTaskResearchCount: () => taskResearchCount,
 			getTurnReport: () => turnReport, getAssertions: () => assertions, setAssertions: value => { assertions = value; },
 			persistLedger: persistAssertionLedger, ledgerRestoreDiagnostic: () => ledgerRestoreDiagnostic,
+			onLedgerReplaced: value => {
+				const next = goalAfterLedgerChange(goalStore.current(), value, noProgress.taskId(), Date.now());
+				if (!next) return null;
+				goalStore.commit(next, { adoptOnFailure: true });
+				return "The Hub goal is paused: a confirmed checklist row was removed or edited. The human must confirm the new checklist: call propose_goal with the same condition, or the human runs /af-goal --ledger.";
+			},
+			onNewTask: () => { const next = goalAfterTaskChange(goalStore.current(), noProgress.taskId(), Date.now()); if (next) goalStore.commit(next, { adoptOnFailure: true }); },
 			currentTaskId: () => noProgress.taskId(), currentRevision: ctx => { const cwd = ctx.cwd || process.cwd(); return revisionOf(cwd, revisionScopes(cwd, processState.changedFiles)); },
 			revisionOf: (ctx, scopes) => revisionOf(ctx.cwd || process.cwd(), [...scopes]),
    privateProofUse: ctx => privateProofUse(ctx.cwd || process.cwd()),

@@ -5,7 +5,7 @@
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import type { RuntimeQuestion } from "../ask-user-remote/runtime-ask.ts";
 import type { Assertion } from "./context/assertions-artifacts.ts";
-import { checklistDigest, createGoalRecord, GOAL_CONDITION_MAX_CHARS, GOAL_SCHEMA, pausedGoal, type GoalPauseReason, type GoalRecord, type GoalSourceKind, type GoalStatus } from "./goal.ts";
+import { checklistChange, checklistDigest, createGoalRecord, GOAL_CONDITION_MAX_CHARS, GOAL_SCHEMA, pausedGoal, type GoalPauseReason, type GoalRecord, type GoalSourceKind, type GoalStatus } from "./goal.ts";
 
 export const GOAL_ENTRY = "agent-hub-goal";
 
@@ -66,12 +66,19 @@ export type GoalCommit = { ok: true; goal: GoalRecord } | { ok: false; reason: "
 
 export function createGoalStore(ports: GoalStorePorts) {
 	let goal: GoalRecord | null = null;
-	/** Persist first; a failed append leaves the live goal untouched. */
-	function commit(next: GoalRecord): GoalCommit {
+	/**
+	 * Persist first; a failed append leaves the live goal untouched. A step that only
+	 * removes authority (pause, supersede, clear) may ask to be adopted anyway, so a
+	 * journal failure can never keep a goal running.
+	 */
+	function commit(next: GoalRecord, options: { adoptOnFailure?: boolean } = {}): GoalCommit {
 		const copy = parseGoalRecord(next);
 		if (!copy) return { ok: false, reason: "goal_persistence_failed", message: "The goal record is invalid; nothing was recorded." };
 		try { ports.append(GOAL_ENTRY, copy); }
-		catch (error) { return { ok: false, reason: "goal_persistence_failed", message: `The Hub goal could not be saved to the session journal (${error instanceof Error ? error.message : String(error)}). Nothing was recorded.` }; }
+		catch (error) {
+			if (options.adoptOnFailure && copy.status !== "active") goal = copy;
+			return { ok: false, reason: "goal_persistence_failed", message: `The Hub goal could not be saved to the session journal (${error instanceof Error ? error.message : String(error)}). ${options.adoptOnFailure && copy.status !== "active" ? "It is held in memory for this session only." : "Nothing was recorded."}` };
+		}
 		goal = copy;
 		return { ok: true, goal: copy };
 	}
@@ -81,12 +88,31 @@ export function createGoalStore(ports: GoalStorePorts) {
 		const restored = restoreGoal(branch, taskId, ports.now());
 		if (!restored.goal) return restored.diagnostic ?? null;
 		// Pausing is the safe direction: adopt it even if the journal refuses the record.
-		if (!restored.pausedOnResume || !commit(restored.goal).ok) goal = restored.goal;
+		if (!restored.pausedOnResume) goal = restored.goal; else commit(restored.goal, { adoptOnFailure: true });
 		return null;
 	}
 	return { current: (): GoalRecord | null => goal, commit, restore, reset(): void { goal = null; } };
 }
 export type GoalStore = ReturnType<typeof createGoalStore>;
+
+// ── Guards: the ledger or the task moved under a goal ────────────────────────
+
+/** A removed or edited confirmed row pauses the goal; an added row does not. */
+export function goalAfterLedgerChange(goal: GoalRecord | null, assertions: readonly Assertion[], taskId: string, now: number): GoalRecord | null {
+	if (!isLiveGoal(goal) || goal.taskId !== taskId || goal.pause?.reason === "checklist_changed") return null;
+	if (checklistChange(goal, assertions) !== "changed") return null;
+	const present = new Set(assertions.map(a => a.id));
+	const removed = goal.confirmedIds.filter(id => !present.has(id));
+	const what = removed.length ? `Confirmed rows were removed from the ledger: ${removed.join(", ")}.` : "A confirmed row was edited.";
+	return pausedGoal(goal, "checklist_changed", `${what} Confirm the new checklist with /af-goal --ledger, or the operator proposes the goal again for your confirmation.`, now);
+}
+
+/** A goal belongs to one task: a new task supersedes it. */
+export function goalAfterTaskChange(goal: GoalRecord | null, taskId: string, now: number): GoalRecord | null {
+	if (!isLiveGoal(goal) || goal.taskId === taskId) return null;
+	const { pause: _pause, ...rest } = goal;
+	return { ...rest, status: "superseded", updatedAt: now };
+}
 
 // ── Proposal and the one human decision ──────────────────────────────────────
 

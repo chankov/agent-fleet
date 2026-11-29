@@ -494,3 +494,25 @@ test("get_assertions on an empty ledger names the restore diagnostic and the per
  const restored = await createActionExecutors(comsDeps({ ledgerRestoreDiagnostic: () => diag }) as any).executeGetAssertions("g", {} as any, undefined, undefined, {} as any);
  assert.match(restored.content[0].text as string, /different task/); assert.equal((restored.details as any).restoreDiagnostic, diag);
 });
+
+test("set_assertions reports the Hub goal's reaction, and a new task tells the goal", async () => {
+	let assertions: any[] = [], newTasks = 0; const replaced: string[][] = [];
+	const deps = comsDeps({
+		getAssertions: () => assertions, setAssertions: (value: any[]) => { assertions = value; }, persistLedger() {},
+		artifacts: { persistAssertions() {}, updateAssertionStatus() {} },
+		onLedgerReplaced: (value: any[]) => { replaced.push(value.map(a => a.id)); return value.length ? null : "The Hub goal is paused."; },
+		onNewTask: () => { newTasks++; },
+		budget: { taskResetSnapshot: () => ({}), resetTaskWindow() {}, appendTaskResetEntry() {}, currentBudget: () => ({ agentTurnMs: 600_000, recycleRuns: 3, delegation: false }), updateModeStatus() {} },
+		confirmTaskSupersession: async () => true,
+	});
+	const actions = createActionExecutors(deps as any), ui = { ui: { notify() {} } } as any;
+	const kept = await actions.executeSetAssertions("a", { assertions: [{ id: "A1", tag: "test", text: "t", source: "user" }] } as any, undefined, undefined, ui);
+	assert.doesNotMatch(kept.content[0].text, /Hub goal/);
+	const emptied = await actions.executeSetAssertions("b", { assertions: [] } as any, undefined, undefined, ui);
+	assert.match(emptied.content[0].text, /advance only on proven\. The Hub goal is paused\.$/);
+	assert.deepEqual(replaced, [["A1"], []]);
+	await actions.executeSetTaskTier("t", { tier: "small", risk: "low", scope: "small", reason: "same task" } as any, undefined, undefined, {} as any);
+	assert.equal(newTasks, 0, "a classification of the same task is not a new task");
+	await actions.executeSetTaskTier("n", { tier: "small", new_task: true, reason: "different user task" } as any, undefined, undefined, {} as any);
+	assert.equal(newTasks, 1);
+});

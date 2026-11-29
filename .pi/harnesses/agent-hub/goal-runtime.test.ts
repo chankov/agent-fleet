@@ -238,3 +238,55 @@ test("a journal failure after yes refuses and keeps no goal", async () => {
 	const result = await h.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx);
 	assert.deepEqual([result.status, (result as any).reason, h.s.current()], ["refused", "goal_persistence_failed", null]);
 });
+
+// ── Guards (PLAN-af-goal task 6) ─────────────────────────────────────────────
+
+import { goalAfterLedgerChange, goalAfterTaskChange } from "./goal-runtime.ts";
+
+test("a removed or edited confirmed row pauses the goal; an added row or a status change does not", () => {
+	const two: Assertion[] = [...ledger, { id: "AF-2", tag: "manual", text: "the footer looks right", source: "s", status: "open" }];
+	const live = { ...goal(), confirmedIds: ["AF-1", "AF-2"], checklistDigest: checklistDigest(two) };
+	const removed = goalAfterLedgerChange(live, [two[0]], TASK, 900);
+	assert.deepEqual([removed?.status, removed?.pause?.reason, removed?.updatedAt], ["paused", "checklist_changed", 900]);
+	assert.match(removed?.pause?.detail ?? "", /removed from the ledger: AF-2\..*\/af-goal --ledger/);
+	assert.match(goalAfterLedgerChange(live, [two[0], { ...two[1], text: "the footer is fine" }], TASK, 900)?.pause?.detail ?? "", /^A confirmed row was edited\./);
+	assert.equal(goalAfterLedgerChange(live, [...two, { id: "AF-3", tag: "test", text: "lint", source: "s", status: "open" }], TASK, 900), null, "added");
+	assert.equal(goalAfterLedgerChange(live, [{ ...two[0], status: "failed" }, two[1]], TASK, 900), null, "status only");
+	assert.equal(goalAfterLedgerChange(live, [], "task-2", 900), null, "another task's ledger");
+	assert.equal(goalAfterLedgerChange(removed, [], TASK, 900), null, "already paused for this reason");
+	assert.equal(goalAfterLedgerChange({ ...live, status: "cleared" }, [], TASK, 900), null, "not live");
+	const pausedElse = goalAfterLedgerChange(pausedGoal(live, "interrupted", "Esc", 1), [], TASK, 900);
+	assert.equal(pausedElse?.pause?.reason, "checklist_changed", "a paused goal still records that its checklist changed");
+});
+
+test("a new task supersedes a live goal and leaves an ended one alone", () => {
+	const superseded = goalAfterTaskChange(pausedGoal(goal(), "interrupted", "Esc", 1), "task-2", 900);
+	assert.deepEqual([superseded?.status, superseded?.pause, superseded?.updatedAt], ["superseded", undefined, 900]);
+	assert.equal(goalAfterTaskChange(goal(), TASK, 900), null);
+	assert.equal(goalAfterTaskChange(goal({ status: "achieved" }), "task-2", 900), null);
+	assert.equal(goalAfterTaskChange(null, "task-2", 900), null);
+});
+
+test("a step that only removes authority is held in memory when the journal refuses it", () => {
+	const failing = store(true);
+	assert.equal(failing.s.commit(goal()).ok, false);
+	assert.equal(failing.s.current(), null, "activation is never adopted without the journal");
+	assert.equal(failing.s.commit(goal(), { adoptOnFailure: true }).ok, false);
+	assert.equal(failing.s.current(), null, "not even when asked");
+	const paused = failing.s.commit(pausedGoal(goal(), "checklist_changed", "x", 2), { adoptOnFailure: true });
+	assert.equal(paused.ok, false);
+	assert.match(paused.ok ? "" : paused.message, /held in memory for this session only/);
+	assert.equal(failing.s.current()?.status, "paused");
+});
+
+test("/af-goal --ledger after a checklist change asks again and activates the new checklist", async () => {
+	const h = harness();
+	await h.controller.propose({ condition: "ship it", source: { kind: "command", label: "/af-goal --ledger" } }, ctx);
+	const edited: Assertion[] = [{ ...ledger[0], text: "npm test passes twice" }];
+	h.s.commit(goalAfterLedgerChange(h.s.current(), edited, TASK, 800)!);
+	h.setLedger(edited);
+	const again = await h.controller.propose({ condition: "ship it", source: { kind: "command", label: "/af-goal --ledger" } }, ctx);
+	assert.equal(again.status, "activated");
+	assert.equal(h.asked.length, 2);
+	assert.deepEqual([h.s.current()?.status, h.s.current()?.checklistDigest], ["active", checklistDigest(edited)]);
+});

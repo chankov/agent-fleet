@@ -41,6 +41,10 @@ export interface ActionExecutorDeps {
 	setAssertions(value: Assertion[]): void;
 	/** Appends the authoritative task-bound ledger snapshot; throws when the journal append fails. */
 	persistLedger?(value: Assertion[]): void;
+	/** After a committed set_assertions; returns a notice for the model when the Hub goal reacted. */
+	onLedgerReplaced?(value: Assertion[]): string | null;
+	/** After set_task_tier opened a new task window. */
+	onNewTask?(): void;
 	/** Why the ledger could not be restored at session start, if it could not. */
 	ledgerRestoreDiagnostic?(): string | null;
 	currentTaskId(): string;
@@ -134,6 +138,7 @@ export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
 			d.artifacts.persistAssertions();
 			if (ledgerNotice) ctx.ui?.notify?.(ledgerNotice.trim(), "warning");
 			d.budget.appendTaskResetEntry("tool:set_task_tier", null, prior, ctx);
+			d.onNewTask?.();
 		}
 		unchangedTierCalls = 0;
 		// Tier first: setProcessState journals the verdict with the current tier, and resume restores the tier from it.
@@ -160,7 +165,8 @@ export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
 		d.setAssertions(assertions);
 		d.artifacts.persistAssertions(); d.artifacts.updateAssertionStatus();
 		if (verdict.warning) ctx.ui.notify(verdict.warning, "warning");
-		const head = `Ledger set: ${assertions.length} assertion(s) open — ${assertions.map(a => a.id).join(", ") || "(none)"}. Pass the relevant ones verbatim into each dispatch and advance only on proven.`;
+		const goalNotice = d.onLedgerReplaced?.(assertions);
+		const head = `Ledger set: ${assertions.length} assertion(s) open — ${assertions.map(a => a.id).join(", ") || "(none)"}. Pass the relevant ones verbatim into each dispatch and advance only on proven.${goalNotice ? ` ${goalNotice}` : ""}`;
 		return { content: [{ type: "text", text: verdict.warning ? `${head}\n\n${verdict.warning}` : head }], details: { count: assertions.length, capWarning: Boolean(verdict.warning) } };
 	};
 
