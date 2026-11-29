@@ -34,7 +34,7 @@ feature-gated: after setup installs them, launch with `just fleet --browser` or
 extensions outside Fleet Core. `btw` adds a
 `/af-btw <task>` prompt command (plus an `Alt+'` shortcut) that forks the current session
 into an in-process sub-session and opens a focused, capturing full-screen panel — full
-context, same cwd, live transcript, and follow-up composer. `Esc` returns to the main
+context, same cwd, live transcript, and follow-up composer. `Esc` or `Ctrl+Q` returns to the main
 session while the side task continues; a compact result card lands in the main transcript
 at idle. See [.pi/extensions/btw/README.md](../.pi/extensions/btw/README.md).
 

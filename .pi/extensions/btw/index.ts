@@ -16,7 +16,7 @@
  *     `--no-extensions` child).
  *   - The full-screen panel is the primary surface: it opens immediately, streams
  *     the sub-session live, and accepts follow-ups (mid-run follow-ups steer the
- *     active run; idle follow-ups start a fresh turn). `Esc` returns to the main
+ *     active run; idle follow-ups start a fresh turn). `Esc` or `Ctrl+Q` returns to the main
  *     session while the task keeps running; completion only toasts.
  *   - Each completed turn writes `.pi/btw-sessions/<id>.result.md` and queues a
  *     COMPACT card (✓/✗ + note + elapsed + first lines + artifact path) for the
@@ -611,7 +611,9 @@ export default function btwExtension(pi: ExtensionAPI) {
 				lastViewedId = this.currentId;
 			} else if (matchesKey(data, Key.ctrl("c"))) {
 				void this.copySelected();
-			} else if (matchesKey(data, Key.escape)) {
+			} else if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("q"))) {
+				// Plain q belongs to the always-focused composer, so the Fleet-wide
+				// "q goes back" uses Ctrl+Q here; Esc keeps working.
 				this.close();
 				return;
 			} else {
@@ -717,7 +719,7 @@ export default function btwExtension(pi: ExtensionAPI) {
 			lines.push(...footer.render(width));
 			lines.push(...composerLines);
 			const switchHint = order.length >= 2 ? " · ←/→ switch" : "";
-			lines.push(theme.fg("dim", ` Enter send · Esc return to main (task keeps running) · ↑/↓ scroll${switchHint} · Ctrl+C copy`));
+			lines.push(theme.fg("dim", ` Enter send · Esc/Ctrl+Q return to main (task keeps running) · ↑/↓ scroll${switchHint} · Ctrl+C copy`));
 
 			return fitToHeight(lines, this.contentHeight + BTW_CHROME_ROWS);
 		}

@@ -814,7 +814,11 @@ fallback runs; external coms peers control their own model, have no picker, and 
 ### Version footer
 
 `agent-hub` renders its local harness version first in its custom footer:
-`agent fleet v<version> · <model><thinking>`. It replaces pi's default footer, so it does **not**
+`agent fleet v<version> · <model><thinking>`, with the Fleet hint and the context gauge on the right.
+When the line does not fit, it drops fields in a fixed order instead of clipping the right edge: the
+version first, then the btw hint, then the `Alt+A fleet` hint, then it shortens the model. The
+context gauge is never dropped; below about 18 columns it shrinks to its percentage.
+It replaces pi's default footer, so it does **not**
 consume or render the shared version status; it reads its own adjacent stamped manifest directly.
 The three persistent-UI harnesses (`agent-hub`, `coms`, and
 `damage-control-continue`) still register that one shared key, which gives default footers one

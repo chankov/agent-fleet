@@ -54,9 +54,47 @@ export interface SessionFooterDependencies {
 	getThinkingLevel(): string | undefined;
 	thinkingSuffix(value: string | undefined): string;
 	getHint(): string;
-	renderLeft(theme: Theme, version: string, model: string, thinking: string): string;
+	/** `version` is null when the footer drops it to fit a narrow terminal. */
+	renderLeft(theme: Theme, version: string | null, model: string, thinking: string): string;
 	truncateToWidth(value: string, width: number): string;
 	visibleWidth(value: string): number;
+}
+
+/**
+ * One footer line that degrades by priority instead of clipping its right edge:
+ * the version goes first, then the btw hint, then the Fleet hint, then the model is
+ * shortened. The context gauge is never dropped; on the narrowest terminals it
+ * shrinks to its percentage.
+ */
+function composeFooterLine(deps: SessionFooterDependencies, theme: Theme, width: number): string {
+	const w = Math.max(0, Math.floor(width));
+	const model = deps.getModel();
+	const think = deps.thinkingSuffix(deps.getThinkingLevel());
+	const pct = deps.ctx.getContextUsage()?.percent ?? 0;
+	const percent = `${Number.isFinite(pct) ? Math.round(pct) : 0}%`;
+	const filled = Number.isFinite(pct) ? Math.max(0, Math.min(10, Math.round(pct / 10))) : 0;
+	const gauge = theme.fg("dim", `[${"#".repeat(filled)}${"-".repeat(10 - filled)}] ${percent} `);
+	const separator = theme.fg("muted", "  ·  ");
+	const fleetHint = theme.fg("dim", deps.getHint());
+	const btwHint = (globalThis as { __btwActivated?: boolean }).__btwActivated
+		? theme.fg("muted", "  ·  Alt+' ") + theme.fg("dim", "btw")
+		: "";
+	const join = (left: string, right: string) => left + " ".repeat(Math.max(1, w - deps.visibleWidth(left) - deps.visibleWidth(right))) + right;
+	const layouts: Array<{ version: string | null; right: string }> = [
+		{ version: deps.version, right: fleetHint + btwHint + separator + gauge },
+		{ version: null, right: fleetHint + btwHint + separator + gauge },
+		{ version: null, right: fleetHint + separator + gauge },
+		{ version: null, right: gauge },
+	];
+	for (const layout of layouts) {
+		const left = deps.renderLeft(theme, layout.version, model, think);
+		if (deps.visibleWidth(left) + 1 + deps.visibleWidth(layout.right) <= w) return join(left, layout.right);
+	}
+	// Still too wide: shorten the model, never the gauge.
+	const room = w - deps.visibleWidth(gauge) - 1;
+	if (room >= 4) return join(deps.truncateToWidth(deps.renderLeft(theme, null, model, think), room), gauge);
+	if (deps.visibleWidth(gauge) <= w) return " ".repeat(w - deps.visibleWidth(gauge)) + gauge;
+	return " ".repeat(Math.max(0, w - deps.visibleWidth(percent))) + deps.truncateToWidth(theme.fg("dim", percent), w);
 }
 
 export function createSessionFooter(deps: SessionFooterDependencies) {
@@ -64,20 +102,7 @@ export function createSessionFooter(deps: SessionFooterDependencies) {
 		dispose: () => {},
 		invalidate() {},
 		render(width: number): string[] {
-			const model = deps.getModel();
-			const think = deps.thinkingSuffix(deps.getThinkingLevel());
-			const usage = deps.ctx.getContextUsage();
-			const pct = usage?.percent ?? 0;
-			const filled = Number.isFinite(pct) ? Math.max(0, Math.min(10, Math.round(pct / 10))) : 0;
-			const bar = "#".repeat(filled) + "-".repeat(10 - filled);
-			const left = deps.renderLeft(theme, deps.version, model, think);
-			const hint = theme.fg("dim", deps.getHint());
-			const btwHint = (globalThis as { __btwActivated?: boolean }).__btwActivated
-				? theme.fg("muted", "  ·  Alt+' ") + theme.fg("dim", "btw")
-				: "";
-			const right = hint + btwHint + theme.fg("muted", "  ·  ") + theme.fg("dim", `[${bar}] ${Math.round(pct)}% `);
-			const pad = " ".repeat(Math.max(1, width - deps.visibleWidth(left) - deps.visibleWidth(right)));
-			const lines = [deps.truncateToWidth(left + pad + right, width)];
+			const lines = [deps.truncateToWidth(composeFooterLine(deps, theme, width), width)];
 			const stt = footerData?.getExtensionStatuses?.().get("voice-stt");
 			if (stt && stt.trim()) {
 				const color = /REC/.test(stt) ? "accent" : "muted";

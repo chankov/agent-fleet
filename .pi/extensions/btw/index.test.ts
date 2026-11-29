@@ -16,7 +16,8 @@ test("btw is a shared fullscreen capturing panel with focus and cleanup", () => 
 	assert.match(source, /const transcriptHeight = Math\.max\(0, this\.contentHeight - Math\.max\(0, composerLines\.length - 1\)\)/);
 	assert.match(source, /fitToHeight\(lines, this\.contentHeight \+ BTW_CHROME_ROWS\)/);
 	assert.match(source, /resources\.every\(500, \(\) => tui\.requestRender\(\)\)/);
-	assert.match(source, /Esc return to main \(task keeps running\)/);
+	assert.match(source, /Esc\/Ctrl\+Q return to main \(task keeps running\)/);
+	assert.match(source, /matchesKey\(data, Key\.escape\) \|\| matchesKey\(data, Key\.ctrl\("q"\)\)\) \{[\s\S]{0,200}?this\.close\(\);/, "Ctrl+Q closes like Esc; plain q stays composer text");
 	assert.match(source, /this\.input\.focused = true/);
 	assert.match(source, /this\.input\.handleInput\(data\)/);
 	assert.match(source, /matchesKey\(data, Key\.left\)/);

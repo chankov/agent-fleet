@@ -43,7 +43,8 @@ footer surfaces an `Alt+' btw` hint next to its `Alt+A fleet` hint (via a
 
 - **Type + Enter** — send a follow-up. Mid-run it *steers* the active turn; when the
   task is idle it starts a fresh turn.
-- **Esc** — close the panel and return to the main session. The task keeps running;
+- **Esc** or **Ctrl+Q** — close the panel and return to the main session (plain `q` is
+  composer text here, so the Fleet-wide `q` back key is Ctrl+Q). The task keeps running;
   reopen it with `Alt+'` or `/af-btw`.
 - **↑ / ↓** — scroll the transcript (the selected entry expands; tail-follows the
   newest until you scroll up).
@@ -68,7 +69,7 @@ follow-up composer is focused immediately.
   commands immediately in `prompt()`, *before* the streaming queue, so `/af-btw` never
   waits for the current turn to finish, and the panel opens right away.
 - **Focused only while open.** The full-screen panel captures input and focuses its
-  follow-up composer when opened; `Esc` returns focus to the main session. Task
+  follow-up composer when opened; `Esc` or `Ctrl+Q` returns focus to the main session. Task
   completion only fires a toast — it never reopens the panel or interrupts the main turn.
 - **The chat card stays out of the main agent's LLM context.** An `on("context")`
   filter strips `btw-result` cards from every LLM call. The card stays visible to you;

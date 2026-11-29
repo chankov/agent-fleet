@@ -93,6 +93,26 @@ test("production footer retains no-model fallback and existing narrow-width trun
 	}
 });
 
+test("narrow footers drop the version first, keep the model, and never drop the context gauge", () => {
+	const ctx = { model: { provider: "openai-codex", id: "gpt-6.2-astra" }, getContextUsage: () => ({ percent: 42 }) };
+	const { footer } = productionFooter(ctx);
+	const gauge = "[####------] 42%", model = "openai-codex/gpt-6.2-astra (med)";
+	const wide = footer.render(200)[0];
+	assert.match(wide, /agent fleet/); assert.ok(wide.includes(model) && wide.includes("Alt+A fleet") && wide.includes(gauge));
+	const at80 = footer.render(80)[0];
+	assert.doesNotMatch(at80, /agent fleet/, "the version is the first field to go");
+	assert.ok(at80.includes(model) && at80.includes("Alt+A fleet") && at80.includes(gauge), at80);
+	for (let width = 4; width <= 200; width++) {
+		const line = footer.render(width)[0];
+		assert.ok(visibleWidth(line) <= width, `line exceeds ${width} columns`);
+		assert.ok(line.includes("42%"), `context percentage missing at ${width} columns`);
+		if (width >= 18) assert.ok(line.includes(gauge), `context gauge clipped at ${width} columns: ${line}`);
+		if (/agent fleet/.test(line)) assert.ok(line.includes(model) && line.includes("Alt+A fleet"), `version kept while a later field was dropped at ${width}`);
+		if (line.includes("Alt+A fleet")) assert.ok(line.includes(model), `fleet hint kept while the model was shortened at ${width}`);
+	}
+	assert.match(footer.render(30)[0], /openai.*\[####------\] 42%/, "the model is shortened, the gauge stays whole");
+});
+
 test("footer renders context usage above 100 percent without crashing", () => {
 	const { footer } = productionFooter({ getContextUsage: () => ({ percent: 140 }) });
 	assert.match(footer.render(200)[0], /\[##########\] 140%/);
