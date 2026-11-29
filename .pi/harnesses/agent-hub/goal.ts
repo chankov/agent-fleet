@@ -10,7 +10,7 @@ export const GOAL_SCHEMA = "agent-fleet.goal/v1" as const;
 export const GOAL_CONDITION_MAX_CHARS = 4000;
 
 export type GoalStatus = "active" | "paused" | "achieved" | "cleared" | "superseded";
-export type GoalPauseReason = "interrupted" | "needs_human" | "no_recorded_progress" | "blocked" | "checklist_changed" | "operator_report" | "session_resumed";
+export type GoalPauseReason = "interrupted" | "needs_human" | "no_recorded_progress" | "blocked" | "checklist_changed" | "operator_report" | "session_resumed" | "human";
 export type GoalSourceKind = "command" | "prompt" | "peer" | "codex-instruction";
 
 export interface GoalRecord {

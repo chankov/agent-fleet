@@ -203,6 +203,8 @@ import { createAssertionsArtifactsContext, type Assertion, type InputArtifactPre
 import { ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot, bootstrapLegacyAssertionLedger, restoreAssertionLedger } from "./context/assertion-journal.ts";
 import { createGoalController, createGoalStore, isLiveGoal } from "./goal-runtime.ts";
 import { registerGoalTools } from "./tools/goal.ts";
+import { goalRequestText, registerGoalCommand } from "./commands/goal.ts";
+import { evaluateGoal, type GoalEvaluation } from "./goal.ts";
 import { createModelPolicy } from "./policy/models.ts";
 import { createRosterPolicy } from "./policy/roster.ts";
 import { createWorkModePolicy } from "./policy/work-mode.ts";
@@ -1332,6 +1334,28 @@ export default function (pi: ExtensionAPI) {
 		blocked: () => ledgerPersistenceFence ? { reason: "task_identity_unestablished", message: `the task identity is not established (${ledgerPersistenceFence}); repair the session recovery entries first.` } : processBlock(),
 		leaseVerification: () => { goalLeaseTaskId = noProgress.taskId(); workModePolicy.refreshCapabilities(); applyWorkModeTools(); },
 		newId: () => crypto.randomUUID(), now: () => Date.now(),
+	});
+	/** The same recorded state the Hub decides with: ledger, process verdict, task and revision. */
+	function goalEvaluation(): GoalEvaluation {
+		const cwd = currentCtx?.cwd || process.cwd();
+		let revision: string;
+		try { revision = revisionOf(cwd, revisionScopes(cwd, processState.changedFiles)); } catch { revision = "unavailable"; }
+		const verdict = evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() });
+		return evaluateGoal({ assertions, verdict, taskId: noProgress.taskId(), revision,
+			runtimeBlocks: [...(processPersistenceBlocked ? ["process_persistence_blocked"] : []), ...(pendingTaskTransition ? ["task_transition_pending"] : [])] });
+	}
+	registerGoalCommand(pi, {
+		store: goalStore, controller: goalController, taskId: () => noProgress.taskId(), evaluate: goalEvaluation, now: () => Date.now(),
+		requestFromOperator: (condition, ctx) => {
+			goalLeaseTaskId = noProgress.taskId(); workModePolicy.refreshCapabilities(); applyWorkModeTools();
+			// A user-role turn keeps the operator prompt; a custom message would not (goal-pi.integration.test.ts).
+			if (ctx.isIdle()) pi.sendUserMessage(goalRequestText(condition)); else pi.sendUserMessage(goalRequestText(condition), { deliverAs: "followUp" });
+		},
+		resumeBlocked: () => {
+			const hold = ledgerPersistenceFence ? `the task identity is not established (${ledgerPersistenceFence}).` : processBlock()?.message;
+			if (hold) return hold;
+			return noProgress.hasRecoverableOperations() ? "an interrupted operation awaits a recovery decision; inspect it with /af-recover." : null;
+		},
 	});
 	registerGoalTools(pi, {
 		// Turn provenance beyond the human prompt arrives with external goal requests (PLAN-af-goal task 11).

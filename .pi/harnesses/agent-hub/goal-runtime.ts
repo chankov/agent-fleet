@@ -13,7 +13,7 @@ export type GoalRestoreStatus = "restored" | "none" | "foreign_task" | "corrupt"
 export interface GoalRestore { status: GoalRestoreStatus; goal: GoalRecord | null; diagnostic?: string; /** It was active and is now paused. */ pausedOnResume?: true }
 
 const STATUSES: readonly GoalStatus[] = ["active", "paused", "achieved", "cleared", "superseded"];
-const PAUSES: readonly GoalPauseReason[] = ["interrupted", "needs_human", "no_recorded_progress", "blocked", "checklist_changed", "operator_report", "session_resumed"];
+const PAUSES: readonly GoalPauseReason[] = ["interrupted", "needs_human", "no_recorded_progress", "blocked", "checklist_changed", "operator_report", "session_resumed", "human"];
 const SOURCES: readonly GoalSourceKind[] = ["command", "prompt", "peer", "codex-instruction"];
 const HEX64 = /^[a-f0-9]{64}$/;
 const text = (value: unknown, max = 512): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
