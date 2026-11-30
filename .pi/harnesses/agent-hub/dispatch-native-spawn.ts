@@ -203,7 +203,8 @@ export async function runPreparedNative(run: PreparedNativeRun): Promise<NativeS
 		...(delegateEnv?.AGENT_FLEET_BOUNDED_OUTPUT_DIR ? { boundedOutputDir: delegateEnv.AGENT_FLEET_BOUNDED_OUTPUT_DIR } : {}),
 		detached: true,
 		...(isResearcherRole(personaKey) ? { toolWatchdog: { timeoutMs: deps.getReconSearchTimeoutMs() } } : {}),
-		turnDeadlineMs: turnBudget.agentTurnMs,
+		// No turn deadline: the watchdog stops a specialist after its silence threshold without activity.
+		silence: { ms: turnBudget.silenceMs, keys: [run.agentKey, run.dispatchId] },
 	};
 	const usageTotals = { billed: 0, out: 0 };
 	const callbacks = createSpawnCallbacks(run, drift, usageTotals);

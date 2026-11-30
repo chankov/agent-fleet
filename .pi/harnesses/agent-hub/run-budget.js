@@ -32,32 +32,22 @@ export const RECYCLE_CONTEXT_PCT = 60;
 // still being consulted as if it were advisory.
 export const HARD_RECYCLE_CONTEXT_PCT = 100;
 
-export const TIER_BUDGETS = {
-	trivial: { agentTurnMs: 10 * 60_000 },
-	small: { agentTurnMs: 10 * 60_000 },
-	feature: { agentTurnMs: 30 * 60_000 },
-	project: { agentTurnMs: 30 * 60_000 },
-};
-
-// Session recycling and delegation no longer depend on the task tier (2026-11-30,
-// PLAN-goal-led-autonomy task 4): a specialist's session is recycled after this many
-// runs (or by context, see shouldRecycleSession), and delegation is always available
-// within its own caps (helpers.ts: 4 helpers, depth 1). Only the child deadline still
-// reads the tier until the watchdog's silence rule replaces it.
+// Session recycling, delegation and the specialist's run bound no longer depend on the task tier
+// (2026-11-30, PLAN-goal-led-autonomy tasks 4 and 5): a specialist's session is recycled after this
+// many runs (or by context, see shouldRecycleSession), delegation is always available within its own
+// caps (helpers.ts: 4 helpers, depth 1), and no specialist, research helper or delegate has a turn
+// deadline. The watchdog stops one after DEFAULT_WATCHDOG_SILENCE_MS without observed activity
+// (silence-clock.ts, spawn.ts); `watchdog-silence-min` changes the threshold, nothing turns it off.
 export const SPECIALIST_RECYCLE_RUNS = 5;
+export const DEFAULT_WATCHDOG_SILENCE_MS = 15 * 60_000;
 
-/** Legacy quota overrides are ignored. Overrides may only lower the child deadline and the recycle run count. */
-export function resolveTurnBudget(tier, overrides = {}) {
-	const base = TIER_BUDGETS[normalizeTaskTier(tier) ?? DEFAULT_TASK_TIER];
-	const ceiling = (key, value) => {
-		const override = overrides[key];
-		if (override === undefined || override === null) return value;
-		return Math.min(value, override);
-	};
+/** Overrides may only lower the recycle run count and set the silence threshold. Legacy quota and deadline overrides are ignored. */
+export function resolveTurnBudget(_tier, overrides = {}) {
+	const recycle = overrides.recycleRuns;
 	return {
-		agentTurnMs: ceiling("agentTurnMs", base.agentTurnMs),
-		recycleRuns: ceiling("recycleRuns", SPECIALIST_RECYCLE_RUNS),
+		recycleRuns: recycle === undefined || recycle === null ? SPECIALIST_RECYCLE_RUNS : Math.min(SPECIALIST_RECYCLE_RUNS, recycle),
 		delegation: true,
+		silenceMs: Number.isSafeInteger(overrides.watchdogSilenceMs) && overrides.watchdogSilenceMs > 0 ? overrides.watchdogSilenceMs : DEFAULT_WATCHDOG_SILENCE_MS,
 	};
 }
 

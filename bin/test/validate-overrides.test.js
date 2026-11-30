@@ -180,11 +180,21 @@ recon-search-timeout-s: 0
   assert.match(issues[5], /recon-search-timeout-s .* not an integer from 1 to 3600 or "off"/);
 });
 
-test("child deadline and recycling keys accept valid values", () => {
+test("silence threshold and recycling keys accept valid values", () => {
   assert.deepEqual(findingsFor(`## agent-hub
-agent-turn-timeout-s: off
+watchdog-silence-min: 20
 session-recycle-runs: 5
 `), []);
+});
+
+test("the retired turn deadline is flagged with its replacement; the silence threshold cannot be off", () => {
+  const issues = findingsFor(`## agent-hub
+agent-turn-timeout-s: 1800
+watchdog-silence-min: off
+`).map((f) => f.issue);
+  assert.equal(issues.length, 2);
+  assert.match(issues[0], /agent-turn-timeout-s in ## agent-hub: ignored — specialists have no turn deadline; the watchdog stops one after watchdog-silence-min minutes without activity/);
+  assert.match(issues[1], /watchdog-silence-min .* "off" is not an integer from 1 to 1440/);
 });
 
 test("per-practice model and thinking keys the Hub reads are accepted (PLAN-11-01, D9)", () => {
@@ -345,12 +355,12 @@ persona-gate: on
 test("valid legacy mode key is deprecated and invalid budget values still flag", () => {
   const issues = findingsFor(`## agent-hub
 mode: fast
-agent-turn-timeout-s: zero
+watchdog-silence-min: zero
 session-recycle-runs: -1
 `).map((f) => f.issue);
   assert.equal(issues.length, 3);
   assert.match(issues[0], /mode in ## agent-hub: ignored — execution modes were removed/);
-  assert.match(issues[1], /agent-turn-timeout-s .* not an integer from 1 to 86400 or "off"/);
+  assert.match(issues[1], /watchdog-silence-min .* "zero" is not an integer from 1 to 1440/);
   assert.match(issues[2], /session-recycle-runs .* not an integer from 1 to 1000 or "off"/);
 });
 

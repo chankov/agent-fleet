@@ -4,6 +4,7 @@ import type { FleetTranscriptStore } from "../lib/fleet-transcript-store.ts";
 import type { ExecutionHistoryStore, HistoryEntry } from "./ui/history-store.ts";
 import type { TimelineEntry, Zoomable } from "./ui/zoom.ts";
 import { bumpMessageCount } from "./ui/activity-dots.ts";
+import { noteActivity } from "./silence-clock.ts";
 
 export interface DelegationChild extends Zoomable {
 	id: string;
@@ -26,6 +27,8 @@ export interface DelegationChild extends Zoomable {
 
 export interface DelegationObservableState {
 	def: { name: string };
+	/** The running dispatch: a helper's event is activity for its silence clock (silence-clock.ts). */
+	dispatchId?: string;
 	delegations?: Map<string, DelegationChild>;
 	delegationsWatcher?: { close(): void };
 	histEntry?: HistoryEntry;
@@ -93,6 +96,8 @@ function updateDelegatedSpendStatus(deps: DispatchObservabilityDeps): void {
 
 function handleDelegationEvent(deps: DispatchObservabilityDeps, state: DelegationObservableState, e: DelegationEvent): void {
 	if (!state.delegations || typeof e?.id !== "string") return;
+	// The specialist's own stream is silent while its helper works (watchdog-silence-pi.integration.test.ts).
+	noteActivity(state.dispatchId);
 	if (e.t === "spawn") {
 		const startedAt = e.ts || Date.now();
 		const parentId = typeof e.parent === "string" ? e.parent : "root";

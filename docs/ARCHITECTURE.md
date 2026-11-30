@@ -365,8 +365,9 @@ remain open. Documentation and module presence do not close those gates.
 The shared `spawnPiAgent` seam supervises every `read`/`grep`/`find`/`ls` call from native
 research helpers and nested delegate children. The supervisor tracks JSONL `toolCallId` values
 independently, with a default 120-second deadline (`recon-search-timeout-s: 1..3600|off` under
-`## agent-hub`). It is a per-tool watchdog; the whole-run bound is separate — the task-tier
-per-run deadline (`agent-turn-timeout-s`), which terminates a hung run as `turn_timeout`.
+`## agent-hub`). It is a per-tool watchdog. There is no whole-run deadline: the watchdog's silence
+rule (`watchdog-silence-min`, default 15 minutes, silence-clock.ts) terminates a child that showed
+no activity for that long as `silence_timeout`; a human approval wait stops that clock.
 On timeout or caller cancellation it owns and terminates the child's process group (SIGTERM,
 then SIGKILL after a bounded grace), has a separate settlement timer for missing `close`/pipe
 drain, and reports timeout separately from cancellation. Research helpers and nested delegates
@@ -393,10 +394,10 @@ physical child stop. This is tool-stream supervision, not a wall-time heartbeat 
 visibility into an external coms peer's own tools. `watchdog: auto` arms it by default;
 an explicit human `off` setting is respected.
 
-Individual child deadlines and operator cancellation remain effective. Session
-recycling at run-count/context thresholds and provider concurrency limits remain
-independent resource controls. `agent-turn-timeout-s` and `session-recycle-runs`
-can tighten their tier defaults. Active-time accounting excludes human waits.
+The silence rule and operator cancellation remain effective. Session recycling at
+run-count/context thresholds and provider concurrency limits remain independent
+resource controls. `session-recycle-runs` can lower its default of 5;
+`watchdog-silence-min` sets the silence threshold. Active-time accounting excludes human waits.
 
 ### Runtime acceptance and recovery
 
@@ -1001,6 +1002,7 @@ agent-hub/
 ├── goal.ts                   # pure Hub goal model: rows, evaluation, digest, fingerprint, settle rules, proof carried into a new task (docs/hub-goal.md)
 ├── goal-runtime.ts           # goal journal store, confirmation, ledger/task guards, turn source, settle loop, operator pause
 ├── goal-transition.ts        # a confirmed new goal starts a new task: one journal record, and the branch view restore reads through it
+├── silence-clock.ts          # watchdog silence rule: activity and human-approval holds by agent/dispatch id (spawn.ts runs the clock)
 ├── runtime-test-check.ts     # code-owned native bash observer for trusted runtime checks
 ├── tool-protocol.ts          # T3 event/readback correlation and shared diagnostic schema
 ├── recovery-contract.ts      # shared typed failure/recovery policy

@@ -9,7 +9,8 @@ test("supervised execution: usage stays visible without count, elapsed-time or r
  for (const tier of TASK_TIERS) {
   const budget = resolveTurnBudget(tier, { maxDispatches: 1, maxResearch: 1, wallMs: 1 });
   assert.equal("maxDispatches" in budget || "maxResearch" in budget || "wallMs" in budget, false, "no quota axis survives legacy overrides");
-  assert.ok(budget.agentTurnMs > 0, "single-process deadline is preserved");
+  assert.equal("agentTurnMs" in budget, false, "no turn deadline: the watchdog's silence rule bounds a silent child");
+  assert.ok(budget.silenceMs > 0, "the silence threshold is always set");
   assert.match(budgetStatusLine({ dispatches: 999, research: 999 }, tier), /999 disp · 999 res/);
  }
 });

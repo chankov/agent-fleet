@@ -78,8 +78,22 @@ test("legacy continuation quota keys warn and cannot reintroduce periodic approv
  mkdirSync(join(dir, ".ai"), { recursive: true });
  writeFileSync(join(dir, ".ai/agent-fleet-overrides.md"), "## agent-hub\nmax-dispatches-per-turn: 1\nmax-research-per-turn: 1\nturn-wall-time-s: 1\nagent-turn-timeout-s: 60\n");
  const parsed = parseAgentTeamOverrides(dir);
- assert.deepEqual(parsed.budgetOverrides, { agentTurnMs: 60_000 });
+ assert.deepEqual(parsed.budgetOverrides, {}, "the retired turn deadline is not applied");
  assert.equal(parsed.warnings.filter(w => w.includes("continuation quotas were removed")).length, 3);
+ assert.match(parsed.warnings.join("\n"), /agent-turn-timeout-s is ignored: specialists have no turn deadline; the watchdog stops one after watchdog-silence-min minutes without observed activity \(default 15\)/);
+});
+
+test("watchdog-silence-min sets the silence threshold in minutes; it cannot be turned off", t => {
+ const dir = mkdtempSync(join(tmpdir(), "overrides-silence-"));
+ t.after(() => rmSync(dir, { recursive: true, force: true }));
+ mkdirSync(join(dir, ".ai"), { recursive: true });
+ const parse = (value: string) => { writeFileSync(join(dir, ".ai/agent-fleet-overrides.md"), `## agent-hub\nwatchdog-silence-min: ${value}\n`); return parseAgentTeamOverrides(dir); };
+ assert.deepEqual(parse("20").budgetOverrides, { watchdogSilenceMs: 20 * 60_000 });
+ for (const bad of ["off", "0", "1441", "ten"]) {
+  const parsed = parse(bad);
+  assert.deepEqual(parsed.budgetOverrides, {}, bad);
+  assert.match(parsed.warnings.join("\n"), /watchdog-silence-min ".*" is not an integer from 1 to 1440 — using the default \(15\)/, bad);
+ }
 });
 
 test("model.<role>.<practice> and thinking.<role>.<practice> parse into practice selections; unknown practices warn with the known ids", () => {

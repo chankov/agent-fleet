@@ -57,7 +57,7 @@ export interface HubOverridesLike {
 	rulesDirs: string[];
 	docsPaths: string[];
 	reconSearchTimeoutMs: number | null;
-	budgetOverrides: { agentTurnMs?: number | null; recycleRuns?: number | null };
+	budgetOverrides: { recycleRuns?: number | null; watchdogSilenceMs?: number };
 	watchdogSetting: string;
 	watchdogJudgeModel: string | null;
 	runHistoryKeep: number | null;

@@ -145,7 +145,7 @@ export async function runResearchSpawn<TDef extends ResearchAgentDef>(
 			env: { ...deps.guardrailEnv(`research-r${state.id}`), ...(boundedOutput ? { [BOUNDED_OUTPUT_DIR_ENV]: boundedOutputDir } : {}), ...(deterministicTools ? { [FILESYSTEM_SESSION_DIR_ENV]: dirname(dirname(state.evidenceDir)) } : {}) },
 			...(boundedOutput ? { boundedOutputDir } : {}),
 			...researchWatchdogSpawnOptions(deps.getReconSearchTimeoutMs(), signal),
-			turnDeadlineMs: deps.budget.currentBudget().agentTurnMs,
+			silence: { ms: deps.budget.currentBudget().silenceMs, keys: [`research-r${state.id}`, ownerId] },
 		}, fallback, {
 			onProcess: process => { state.proc = process; },
 			onModelFallback: ({ from, to, reason }) => {

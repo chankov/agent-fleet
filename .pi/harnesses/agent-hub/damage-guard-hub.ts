@@ -25,6 +25,7 @@ import {createDamageState,validDamageDecision,damageDenyKey,type DamageAction} f
 import {permissionRelayFor,type PermissionRelay} from './permission-relay.ts';
 import {createDamageApproval} from './damage-guard-approval.ts';
 import {requestRuntimeAsk,type RuntimeQuestion} from '../ask-user-remote/runtime-ask.ts';
+import {holdForHuman} from './silence-clock.ts';
 export const DAMAGE_INPUT_ENTRY='damage-guard-input',DAMAGE_DENY_ENTRY='damage-guard-denial';
 interface HubSessionOptions {relay?:PermissionRelay;root:string;snapshot:ReturnType<typeof normalizeSystem1Config>;taskId():string;childAuthority?:{taskToken():unknown;admit(identity:DamageOwnerIdentity):boolean};append(type:string,data:unknown):void;entries():unknown[];canRead(path:string):boolean;selected:boolean;service?:System1Service;traceBus?:TraceBus;ask(id:string,question:RuntimeQuestion,signal:AbortSignal,action?:DamageAction):Promise<unknown>;}
 export function createDamageHubSession(options:HubSessionOptions){
@@ -145,7 +146,9 @@ export function createDamageHubSession(options:HubSessionOptions){
   try{state.hold(action);}catch{return 'blocked';}
   if(!current()||!context.held())return 'blocked';
   const approval=createDamageApproval({state,current:()=>({...action,taskId:options.taskId(),inputRevision:identity.revision(options.taskId())}),baseline:current,ask:options.ask,relay:options.relay,audit:record=>options.append('damage-permission-decision',record),timeoutMs:config.limits.approvalTimeoutMs});
-  const result=await approval.request(action,event.input,context.signal);
+  // A human deciding for this child is not silence (silence-clock.ts).
+  const releaseSilence=holdForHuman(owner.owner);
+  let result;try{result=await approval.request(action,event.input,context.signal);}finally{releaseSilence();}
   if(result.status!=='allowed'){remember(action,event.input);return 'blocked';}
   return approval.consumeProof(result.grant,action,context.signal).allowed&&current()?'granted':'blocked';
  }

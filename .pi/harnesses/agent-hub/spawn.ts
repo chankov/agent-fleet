@@ -26,6 +26,7 @@ import { confineNativeChild, type WriteIsolationRequest, type WriteIsolationResu
 import { spawn, type ChildProcess } from "child_process";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { boundOutput } from "./deterministic-fs.ts";
+import { humanWaitOpen, watchActivity } from "./silence-clock.ts";
 
 export interface PiUsage {
 	input?: number;
@@ -42,10 +43,12 @@ export interface ToolTimeout {
 }
 
 export interface Termination {
-	reason: "tool_timeout" | "turn_timeout" | "drift_stop" | "cancelled";
+	reason: "tool_timeout" | "turn_timeout" | "silence_timeout" | "drift_stop" | "cancelled";
 	confirmed: boolean;
 	escalated: boolean;
 	tool?: ToolTimeout;
+	/** silence_timeout: how long nothing was observed, and the threshold. */
+	silence?: { quietMs: number; thresholdMs: number };
 }
 
 /** External run control handed to the caller via onControl (drift watchdog). */
@@ -113,6 +116,14 @@ export interface SpawnPiAgentOptions {
 	 * this bounds the ENTIRE run, thinking and non-watched tools included.
 	 */
 	turnDeadlineMs?: number | null;
+	/**
+	 * Silence rule (PHILOSOPHY.md, 2026-11-30): terminate with reason "silence_timeout" after
+	 * `ms` without observed activity. Activity is any stdout line of the child, or activity
+	 * reported for one of `keys` (silence-clock.ts: a delegated helper's events). An open human
+	 * approval wait for one of `keys` stops the clock; it restarts when the wait ends. Same
+	 * SIGTERM→SIGKILL→settle cascade as the other terminations. null/undefined disables it.
+	 */
+	silence?: { ms: number; keys: readonly string[] } | null;
 	/** Opt-in T5 transport bound; complete original output is retained under this directory. */
 	boundedOutputDir?: string;
 }
@@ -399,6 +410,9 @@ async function spawnPiAgentUnchecked(
 		let termTimer: ReturnType<typeof setTimeout> | undefined;
 		let settleTimer: ReturnType<typeof setTimeout> | undefined;
 		let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+		let silenceTimer: ReturnType<typeof setTimeout> | undefined;
+		let stopWatchingActivity = () => {};
+		let lastActivity = Date.now();
 		const calls = new Map<string, ToolTimeout & { timer: ReturnType<typeof setTimeout> }>();
 
 		const clearCalls = () => {
@@ -410,6 +424,8 @@ async function spawnPiAgentUnchecked(
 			if (termTimer) clearTimeout(termTimer);
 			if (settleTimer) clearTimeout(settleTimer);
 			if (deadlineTimer) clearTimeout(deadlineTimer);
+			if (silenceTimer) clearTimeout(silenceTimer);
+			stopWatchingActivity();
 			opts.signal?.removeEventListener("abort", onAbort);
 			attemptSignal?.removeEventListener("abort", onAbort);
    discoveryAttempt?.signal.removeEventListener('abort', onAbort);
@@ -495,6 +511,26 @@ async function spawnPiAgentUnchecked(
 
 		if (turnDeadlineMs != null) {
 			deadlineTimer = setTimeout(() => terminate("turn_timeout"), turnDeadlineMs);
+		}
+		// Only a real threshold arms the rule; a caller without one (a test double) gets none.
+		const silence = opts.silence && Number.isFinite(opts.silence.ms) && opts.silence.ms > 0 ? opts.silence : null;
+		if (silence) {
+			const arm = (ms: number) => { if (silenceTimer) clearTimeout(silenceTimer); silenceTimer = setTimeout(check, Math.max(0, ms)); };
+			const check = () => {
+				silenceTimer = undefined;
+				if (settled || termination) return;
+				const now = Date.now();
+				// A human deciding for this child is not silence; the clock restarts when they answer.
+				if (humanWaitOpen(silence.keys)) { lastActivity = now; arm(silence.ms); return; }
+				const quietMs = now - lastActivity;
+				if (quietMs < silence.ms) { arm(silence.ms - quietMs); return; }
+				terminate("silence_timeout");
+				const stopped = termination as Termination | undefined;
+				if (stopped?.reason === "silence_timeout") stopped.silence = { quietMs, thresholdMs: silence.ms };
+			};
+			lastActivity = Date.now();
+			stopWatchingActivity = watchActivity(silence.keys, () => { lastActivity = Date.now(); });
+			arm(silence.ms);
 		}
 
 		const toolStarts = new Map<string, number>();
@@ -609,6 +645,8 @@ async function spawnPiAgentUnchecked(
 		};
 		proc.stdout!.setEncoding("utf-8");
 		proc.stdout!.on("data", (chunk: string) => {
+			// Any line the child writes is observed activity (watchdog-silence-pi.integration.test.ts).
+			lastActivity = Date.now();
 			buffer += chunk;
 			const lines = buffer.split("\n");
 			buffer = lines.pop() || "";

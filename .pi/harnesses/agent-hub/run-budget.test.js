@@ -6,7 +6,7 @@ import {
 	RECYCLE_CONTEXT_PCT,
 	contextOverflowDiagnostic,
 	TASK_TIERS,
-	TIER_BUDGETS,
+	DEFAULT_WATCHDOG_SILENCE_MS,
 	normalizeTaskTier,
 	resolveTurnBudget,
 	shouldRecycleSession,
@@ -37,23 +37,22 @@ test("normalizeTaskTier accepts variants and rejects unknowns", () => {
 	assert.equal(normalizeTaskTier(undefined), null);
 });
 
-test("only the child deadline comes from the tier; recycling and delegation are the same for every task", () => {
-	for (const tier of TASK_TIERS) {
-		assert.deepEqual(resolveTurnBudget(tier), { agentTurnMs: TIER_BUDGETS[tier].agentTurnMs, recycleRuns: SPECIALIST_RECYCLE_RUNS, delegation: true });
+test("nothing in the turn budget comes from the tier: recycling, delegation and the silence threshold are the same for every task", () => {
+	for (const tier of [...TASK_TIERS, "junk", undefined, null]) {
+		assert.deepEqual(resolveTurnBudget(tier), { recycleRuns: SPECIALIST_RECYCLE_RUNS, delegation: true, silenceMs: DEFAULT_WATCHDOG_SILENCE_MS });
 	}
-	assert.equal(SPECIALIST_RECYCLE_RUNS, 5);
+	assert.deepEqual([SPECIALIST_RECYCLE_RUNS, DEFAULT_WATCHDOG_SILENCE_MS], [5, 15 * 60_000]);
 });
 
-test("resolveTurnBudget falls back to small on junk or omitted tier", () => {
-	for (const tier of ["junk", undefined, null]) assert.equal(resolveTurnBudget(tier).agentTurnMs, TIER_BUDGETS[DEFAULT_TASK_TIER].agentTurnMs);
+test("watchdog-silence-min sets the threshold; anything else keeps the default", () => {
+	assert.equal(resolveTurnBudget("small", { watchdogSilenceMs: 20 * 60_000 }).silenceMs, 20 * 60_000);
+	for (const value of [undefined, null, 0, -1, 1.5]) assert.equal(resolveTurnBudget("small", { watchdogSilenceMs: value }).silenceMs, DEFAULT_WATCHDOG_SILENCE_MS);
 });
 
-test("legacy quota overrides are ignored while child deadlines stay bounded", () => {
-	const b = resolveTurnBudget("feature", { maxDispatches: 3, agentTurnMs: null });
-	assert.deepEqual(Object.keys(b).sort(), ["agentTurnMs", "delegation", "recycleRuns"], "no dispatch, research or wall quota");
-	assert.equal(b.agentTurnMs, TIER_BUDGETS.feature.agentTurnMs);
+test("legacy quota and deadline overrides are ignored", () => {
+	const b = resolveTurnBudget("feature", { maxDispatches: 3, agentTurnMs: 60_000 });
+	assert.deepEqual(Object.keys(b).sort(), ["delegation", "recycleRuns", "silenceMs"], "no dispatch, research, wall quota or turn deadline");
 	assert.equal(b.delegation, true);
-	assert.equal(resolveTurnBudget("small", { agentTurnMs: 60_000 }).agentTurnMs, 60_000);
 });
 
 test("delegation is always available and never overridable; its own caps bound it", () => {
@@ -67,10 +66,6 @@ test("the recycle run count may only be lowered", () => {
 	assert.equal(resolveTurnBudget("small", { recycleRuns: null }).recycleRuns, SPECIALIST_RECYCLE_RUNS);
 });
 
-test("every tier has only a child-deadline envelope and no quota axes", () => {
-	assert.deepEqual(Object.keys(TIER_BUDGETS).sort(), [...TASK_TIERS].sort());
-	for (const tier of TASK_TIERS) assert.deepEqual(Object.keys(TIER_BUDGETS[tier]).sort(), ["agentTurnMs"]);
-});
 
 test("legacy off overrides cannot reintroduce a continuation quota", () => {
  const budget = resolveTurnBudget("small", { maxDispatches: 1, maxResearch: 1, wallMs: 1 });

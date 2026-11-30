@@ -21,7 +21,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
 	const deps: any = {
 		getResearchStates: () => states, setResearchStates: (value: typeof states) => { states = value; },
 		getNextResearchId: () => nextId, setNextResearchId: (value: number) => { nextId = value; },
-		hubState: { getSessionDir: () => dir }, budget: { currentBudget: () => ({ agentTurnMs: 1234 }) },
+		hubState: { getSessionDir: () => dir }, budget: { currentBudget: () => ({ silenceMs: 1234 }) },
 		artifacts: { appendInputArtifacts: (prompt: string, artifacts: any[]) => artifacts.length ? `${prompt}\nARTIFACT:${artifacts[0].preview}` : prompt },
 		executionHistory: {
 			start: (kind: string, name: string) => { const entry = { kind, name, status: "running" }; history.push(entry); return entry; },
@@ -99,7 +99,9 @@ test("spawn streams timeline and evicts the live helper without deleting session
 	assert.equal(options.tools, RESEARCH_TOOLS);
 	assert.equal(options.resume, false);
 	assert.deepEqual(options.env, { SHARED: "yes" });
-	assert.equal(options.turnDeadlineMs, 1234);
+	assert.equal(options.turnDeadlineMs, undefined, "no turn deadline");
+	assert.equal(options.silence.ms, 1234);
+	assert.deepEqual(options.silence.keys, [`research-r${state.id}`, state.dispatchId], "approvals by agent id and D6 by owner id both hold the clock");
 	assert.equal(state.status, "done");
 	assert.equal(state.toolCount, 1);
 	assert.equal(state.contextTokens, 150);

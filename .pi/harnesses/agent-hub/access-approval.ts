@@ -17,6 +17,7 @@ import {
 } from "../lib/damage-control-shared.ts";
 
 import {approvalTarget} from '../damage-control-continue/approval-target.ts';
+import { holdForHuman } from './silence-clock.ts';
 
 function dialog(request: AccessRequest) {
  const a=request.exactAction;
@@ -115,6 +116,8 @@ export function createAccessApprovalRouter(deps: AccessApprovalDeps) {
 		const controller = new AbortController();
 
 		const finishQueue=beginRuntimeTrace(deps.traceBus,{kind:'queue',id:request.msg_id,parentId:request.toolCallId,owner:request.traceOwner,source:'access-escalation',reason:'approval_queue'});
+		// A human deciding for this child is not silence (silence-clock.ts): the queue and the dialog both count.
+		const releaseSilence = holdForHuman(agent);
 		const ask = askQueue.run(async (waitSignal): Promise<AccessDecisionChoice> => {
 			finishQueue({status:'completed'});
 			if (requestGeneration !== generation) return "deny";
@@ -155,7 +158,7 @@ export function createAccessApprovalRouter(deps: AccessApprovalDeps) {
 		}, controller.signal).then(value=>value??'deny' as AccessDecisionChoice, ():AccessDecisionChoice=>'deny').finally(()=>finishQueue({status:'cancelled'}));
 		const entry: PendingApproval = { controller, waiters: 0, promise: ask };
 		pending.set(pendingKey, entry);
-		void ask.finally(() => { if (pending.get(pendingKey) === entry) pending.delete(pendingKey); });
+		void ask.finally(() => { releaseSilence(); if (pending.get(pendingKey) === entry) pending.delete(pendingKey); });
 		return subscribe(entry, signal);
 	};
 

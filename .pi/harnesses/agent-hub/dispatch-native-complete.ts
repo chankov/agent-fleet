@@ -1,4 +1,5 @@
 import type { NativeDispatchResult, NativeExecutionDiagnostics, NativeSpawnOutcome, PreparedNativeRun } from "./dispatch-native-types.ts";
+import { silenceMinutes } from "./silence-clock.ts";
 import { explicitProcessLifecycle } from "./recovery-contract.ts";
 import { boundOutput } from "./deterministic-fs.ts";
 import { safePathWithin } from "./helpers.ts";
@@ -68,8 +69,8 @@ export async function completeNativeRun(run: PreparedNativeRun, outcome: NativeS
 		state.status = "error";
 		state.lastWork = reason === "tool_timeout"
 			? `tool_timeout: ${tool?.toolName || "tool"} (${tool?.toolCallId || "unknown"})`
-			: reason === "turn_timeout"
-				? `turn_timeout after ${Math.round(state.elapsed / 1000)}s`
+			: reason === "silence_timeout"
+				? `silence_timeout: no activity for ${silenceMinutes(res.termination.silence?.quietMs ?? 0)} min`
 				: reason === "drift_stop"
 					? `drift_stop: ${driftStop?.verdict || "watchdog"} (${driftStop?.rule || "rule"})`
 					: "cancelled by caller";
@@ -85,9 +86,11 @@ export async function completeNativeRun(run: PreparedNativeRun, outcome: NativeS
 		}
 		const explanation = reason === "tool_timeout"
 			? `exceeded its per-tool watchdog on ${tool?.toolName || "tool"} (${tool?.toolCallId || "unknown"})`
-			: reason === "turn_timeout"
-				? `exceeded the per-run deadline (${Math.round(state.elapsed / 1000)}s; agent-turn-timeout-s / mode budget). ` +
-					`Do NOT re-dispatch the same task unchanged — split it into smaller pieces, or ask the user to raise the deadline`
+			: reason === "silence_timeout"
+				? `was stopped by the watchdog: nothing was observed for ${silenceMinutes(res.termination.silence?.quietMs ?? 0)} min ` +
+					`(threshold ${silenceMinutes(res.termination.silence?.thresholdMs ?? 0)} min, watchdog-silence-min in ## agent-hub): no output, ` +
+					`no tool progress and no delegated-helper activity; a human approval wait does not count. It ran ${Math.round(state.elapsed / 1000)}s in all. ` +
+					`Do NOT re-dispatch the same task unchanged — find what hung (a silent command, a stuck tool) and dispatch a narrowed task, or tell the user`
 				: reason === "drift_stop"
 					? `was stopped by the drift watchdog. Rule "${driftStop?.rule || "unknown"}" fired (${driftStop?.detail || "no detail"}); ` +
 						`judge verdict ${(driftStop?.verdict || "drifting").toUpperCase()}: ${driftStop?.reason || "(no reason given)"}. ` +

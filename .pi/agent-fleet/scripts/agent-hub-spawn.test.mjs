@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { spawnPiAgent, spawnPiAgentWithModelFallback } from '../../../.pi/harnesses/agent-hub/spawn.ts';
+import { holdForHuman, noteActivity } from '../../../.pi/harnesses/agent-hub/silence-clock.ts';
 
 function withoutContextAdapter(args) {return args.filter((arg,index)=>!arg.endsWith('/context-continuity-child.ts') && !(arg==='-e' && args[index+1]?.endsWith('/context-continuity-child.ts')));}
 function createFakePi(tmp, capturePath) {
@@ -51,6 +52,9 @@ if (mode === 'normal') {
 } else if (mode === 'hang-no-tool') {
   emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'partial ' } });
   setInterval(() => {}, 1000);
+} else if (mode === 'ticking') {
+  // A run that keeps writing (tool progress), then finishes.
+  let n = 0; const tick = setInterval(() => { emit({ type: 'tool_execution_update', toolCallId: 't', toolName: 'bash', partialResult: { content: [] } }); if (++n === 8) { clearInterval(tick); done(); } }, 100);
 } else if (mode === 'tool-errors') {
   start('e1', 'bash'); emit({ type: 'tool_execution_end', toolCallId: 'e1', toolName: 'bash', isError: true, result: { content: [{ type: 'text', text: 'stderr one' }] } });
   start('e2', 'bash'); emit({ type: 'tool_execution_end', toolCallId: 'e2', toolName: 'bash', result: { isError: false, content: [{ type: 'text', text: 'stdout two' }] } });
@@ -423,6 +427,74 @@ test('tool timeout wins classification when it fires before the turn deadline', 
       turnDeadlineMs: 2_000,
     });
     assert.equal(result.termination?.reason, 'tool_timeout');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+// ── The watchdog's silence rule (PHILOSOPHY.md, 2026-11-30) ─────────────────
+
+test('the silence rule stops a run that writes nothing for the threshold, and says how long it was quiet', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'agent-hub-silence-'));
+  try {
+    createFakePi(tmp);
+    const result = await spawnPiAgent({
+      ...options(tmp, { FAKE_PI_MODE: 'hang-no-tool' }),
+      silence: { ms: 300, keys: ['silent-agent'] },
+      toolWatchdog: { timeoutMs: null, termGraceMs: 20, settleGraceMs: 20 },
+    });
+    assert.equal(result.termination?.reason, 'silence_timeout');
+    assert.ok(result.termination.silence.quietMs >= 300, JSON.stringify(result.termination));
+    assert.equal(result.termination.silence.thresholdMs, 300);
+    assert.equal(result.output, 'partial ');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('a run that keeps writing is never stopped for time, however long it runs', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'agent-hub-silence-ticking-'));
+  try {
+    createFakePi(tmp);
+    // 800 ms of work against a 300 ms threshold: every line is activity.
+    const result = await spawnPiAgent({ ...options(tmp, { FAKE_PI_MODE: 'ticking' }), silence: { ms: 300, keys: ['ticking-agent'] } });
+    assert.equal(result.termination, undefined);
+    assert.equal(result.output, 'FAKE OK');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('a human approval wait stops the clock; it restarts when the human answers', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'agent-hub-silence-human-'));
+  try {
+    createFakePi(tmp);
+    const release = holdForHuman('waiting-agent');
+    let releasedAt = 0;
+    setTimeout(() => { releasedAt = Date.now(); release(); }, 900);
+    const result = await spawnPiAgent({
+      ...options(tmp, { FAKE_PI_MODE: 'hang-no-tool' }),
+      silence: { ms: 300, keys: ['waiting-agent', 'dispatch-x'] },
+      toolWatchdog: { timeoutMs: null, termGraceMs: 20, settleGraceMs: 20 },
+    });
+    const stoppedAt = Date.now();
+    assert.equal(result.termination?.reason, 'silence_timeout');
+    assert.ok(releasedAt > 0 && stoppedAt - releasedAt >= 300, `stopped ${stoppedAt - releasedAt} ms after the answer`);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("a delegated helper's activity keeps its silent parent alive", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'agent-hub-silence-helper-'));
+  try {
+    createFakePi(tmp);
+    const started = Date.now();
+    let lastNote = 0;
+    const helper = setInterval(() => { lastNote = Date.now(); noteActivity('dispatch-helper'); }, 100);
+    setTimeout(() => clearInterval(helper), 800);
+    const result = await spawnPiAgent({
+      ...options(tmp, { FAKE_PI_MODE: 'hang-no-tool' }),
+      silence: { ms: 300, keys: ['parent-agent', 'dispatch-helper'] },
+      toolWatchdog: { timeoutMs: null, termGraceMs: 20, settleGraceMs: 20 },
+    });
+    clearInterval(helper);
+    assert.equal(result.termination?.reason, 'silence_timeout');
+    const stoppedAt = Date.now();
+    assert.ok(stoppedAt - started >= 2 * 300, `alive past the threshold while the helper worked: ${stoppedAt - started} ms`);
+    assert.ok(stoppedAt - lastNote >= 300 - 20, `stopped a threshold after the helper's last activity: ${stoppedAt - lastNote} ms`);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 

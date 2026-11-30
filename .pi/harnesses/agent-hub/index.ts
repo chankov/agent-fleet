@@ -474,8 +474,8 @@ export default function (pi: ExtensionAPI) {
 	// Resolved once at session_start: the delegate extension injected into
 	// specialists that declare `subagents:` (null → delegation disabled).
 	let delegateExtPath: string | null = null;
-	// Per-tool deadline for read/grep/find/ls in research helpers/delegates. The
-	// whole-run bound is separate: the turn budget's agentTurnMs (run-budget.js).
+	// Per-tool deadline for read/grep/find/ls in research helpers/delegates. There is no
+	// whole-run bound: the watchdog's silence rule stops a silent child (silence-clock.ts).
 	let reconSearchTimeoutMs: number | null = 120_000;
 	// ── Usage accounting and tier (run-budget.js) ──
 	// Dispatch/research counts and active time are visible accounting, never

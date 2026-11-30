@@ -41,7 +41,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopRea
   getResearchStates: () => states, setResearchStates: (s: any) => states = s,
   getNextResearchId: () => next, setNextResearchId: (n: number) => next = n,
   hubState: { getSessionDir: () => sessionDir }, launchIdentity: () => launch, researchAdmission: () => allowed,
-  budget: { currentBudget: () => ({ agentTurnMs: 20000 }) },
+  budget: { currentBudget: () => ({ silenceMs: 20000 }) },
   artifacts: { appendInputArtifacts: (p: string) => p + '\nINPUT_ARTIFACT original evidence' },
   executionHistory: { start: () => ({}), end() {} },
   providerSemaphore: { run: async (_m: string, fn: any) => fn() },
@@ -210,12 +210,12 @@ test('F6 implicit research caps remain read-only and throwing admission checks r
  }
 });
 
-test('F6 production turn timeout retains termination and finalization without effect leases', async t => {
+test('F6 production silence stop retains termination and finalization without effect leases', async t => {
  let f: any;
- f = fixture(t, { budget: { currentBudget: () => ({ agentTurnMs: 500 }) }, prepareDamageGuard: (i: any) => f.prepare(i) });
+ f = fixture(t, { budget: { currentBudget: () => ({ silenceMs: 500 }) }, prepareDamageGuard: (i: any) => f.prepare(i) });
  f.env.MODE = 'timeout';
  const result = await f.spawn();
- assert.equal(result.termination?.reason, 'turn_timeout'); assert.notEqual(result.exitCode, 0);
+ assert.equal(result.termination?.reason, 'silence_timeout'); assert.notEqual(result.exitCode, 0);
  assert.equal(f.rows().length, 1); assert.equal(f.state.status, 'error'); assert.equal(f.state.timer, undefined);
  assert.equal(f.runtime.states().size, 0); assert.equal(f.counts().opens, 0); assert.equal(f.counts().inference, 0);
 });

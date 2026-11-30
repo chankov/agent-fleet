@@ -183,7 +183,7 @@ function overridesRows(snapshot: FleetConfigSnapshot, expanded: Set<string>): Co
 				["watchdog", `${hub.watchdogSetting}${hub.watchdogJudgeModel ? ` · judge ${hub.watchdogJudgeModel}` : ""}`],
 				["run-history-keep", hub.runHistoryKeep === null ? "off" : String(hub.runHistoryKeep)],
 				["recon-search-timeout-s", hub.reconSearchTimeoutMs === null ? "off" : String(hub.reconSearchTimeoutMs / 1000)],
-				["agent-turn-timeout-s", hub.budgetOverrides.agentTurnMs === undefined ? "task-tier default" : hub.budgetOverrides.agentTurnMs === null ? "off" : String(hub.budgetOverrides.agentTurnMs / 1000)],
+				["watchdog-silence-min", hub.budgetOverrides.watchdogSilenceMs === undefined ? "default 15" : String(hub.budgetOverrides.watchdogSilenceMs / 60_000)],
 				["session-recycle-runs", hub.budgetOverrides.recycleRuns === undefined ? "default 5" : hub.budgetOverrides.recycleRuns === null ? "off" : String(hub.budgetOverrides.recycleRuns)],
 				["poll-panel", hub.pollPanel ?? "—"],
 			];

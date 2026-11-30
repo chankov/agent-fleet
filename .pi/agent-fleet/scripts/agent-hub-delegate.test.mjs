@@ -150,16 +150,19 @@ test('nested delegate retries an overridden role on its original persona model',
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test('nested delegate enforces the whole-run deadline even when the tool watchdog is off', async () => {
+test('a hung nested delegate has no deadline of its own: stopping its parent stops it', async () => {
+  // The Hub's silence rule stops the silent specialist; the specialist's abort reaches the delegate's child.
   const tmp = mkdtempSync(join(tmpdir(), 'agent-hub-delegate-turn-'));
   try {
     createFakePi(tmp);
     await withEnv({ PATH: `${tmp}:${process.env.PATH ?? ''}`, FAKE_PI_MODE: 'hang' }, async () => {
       const tool = delegateTool(tmp, null, { turnDeadlineMs: 400 });
-      const result = await tool.execute('call-turn', { role: 'recon', instruction: 'search' }, undefined, () => {});
-      assert.equal(result.details.status, 'turn_timeout');
-      assert.equal(result.details.termination.reason, 'turn_timeout');
-      assert.match(result.content[0].text, /turn_timeout/);
+      const parent = new AbortController();
+      const started = Date.now();
+      setTimeout(() => parent.abort(), 600);
+      const result = await tool.execute('call-turn', { role: 'recon', instruction: 'search' }, parent.signal, () => {});
+      assert.ok(Date.now() - started >= 600, 'a legacy turnDeadlineMs in the config is ignored');
+      assert.equal(result.details.termination.reason, 'cancelled');
     });
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });

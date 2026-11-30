@@ -898,8 +898,8 @@ files and `/af-agents-history` records remain.
 
 Every `read`, `grep`, `find`, and `ls` call made by a native research helper or a nested
 `delegate` child has a **parent-side** watchdog. The default is **120 seconds per tool call**;
-it is a per-tool bound, not a whole-run deadline — the whole-run bound is the execution
-mode's per-run deadline below. Configure it in the repository-standard overrides file:
+it is a per-tool bound, not a whole-run deadline — there is none; the watchdog's silence rule
+(`watchdog-silence-min`) stops a child that shows no activity. Configure it in the repository-standard overrides file:
 
 ```markdown
 ## agent-hub
@@ -952,12 +952,15 @@ Dispatch, research and review-round counts and active time remain visible for ea
 turn/task. No tier imposes a continuation quota, and authorized work does not ask
 periodically whether to continue. Legacy `max-dispatches-per-turn`,
 `max-research-per-turn` and `turn-wall-time-s` keys are ignored with warnings.
-Auto-research is still counted. Cancellation and individual child deadlines remain.
+Auto-research is still counted. Cancellation remains. Specialists, research helpers and delegates
+have no turn deadline: the watchdog stops one after `watchdog-silence-min` minutes (default 15)
+without observed activity — any line it writes, or its delegated helper's events. A human
+approval wait for it does not count, and `/af-watchdog off` does not turn this rule off.
 
 ```markdown
 ## agent-hub
 watchdog: auto               # default; root operator and native specialists
-agent-turn-timeout-s: 1800    # tightens the individual run deadline
+watchdog-silence-min: 15     # stop a child after this many minutes without activity (1..1440)
 session-recycle-runs: 5      # tightens the recycle threshold
 run-history-keep: 10         # previous artifact archives to retain
 ```
@@ -1000,9 +1003,10 @@ permit, so a child can never wait on its own ancestor. The drift judge and the r
 extractor are deliberately ungated: both run while a specialist holds a permit, so queueing
 them behind it would stall the watchdog meant to stop it.
 
-The per-run deadline lands as `turn_timeout` (exit 124) with partial output preserved, for
-dispatched specialists, research helpers, and nested delegate children alike — a hung child
-can no longer hold its parent for hours.
+The silence rule lands as `silence_timeout` (exit 124) with partial output preserved, for
+dispatched specialists and research helpers; a nested delegate is covered by its parent's clock,
+which also sees the delegate's events. A hung child can no longer hold its parent for hours,
+and a child that keeps working is never stopped for time.
 
 ### Task triage (complexity tiers)
 

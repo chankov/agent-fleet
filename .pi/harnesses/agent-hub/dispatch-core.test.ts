@@ -46,6 +46,24 @@ function comsDeps(overrides: Record<string, unknown> = {}) {
 
 const extensionContext = { ui: { notify() {} }, model: null } as any;
 
+test("a coms peer that does not answer in time stays pending: it is not stopped, and its reply can be awaited by msg_id", async () => {
+	let kept: any, deleted = false;
+	const coms = createDispatchComs(comsDeps({
+		send: async () => { kept = { promise: new Promise(() => {}), timer: null, resolve() {}, reject() {}, created_at: "now" }; return { msg_id: "m-late", target: "builder", target_session: "peer", hops: 0, promise: kept.promise }; },
+		getPendingReply: () => kept,
+		deletePendingReply: () => { deleted = true; },
+	}));
+	const state: ComsDispatchState = { def: { name: "builder" }, runCount: 1, contextPct: 0, lastWork: "" };
+	const run = coms.dispatchViaComs(state, "task", "builder", 50, false, extensionContext, [], []);
+	// Keep the process alive for the production unref'ed timer.
+	const alive = setTimeout(() => {}, 5000);
+	const result: any = await run;
+	clearTimeout(alive);
+	assert.equal(result.pending, true);
+	assert.match(result.output, /coms dispatch pending after 0s \(msg_id m-late\)\. The peer may still complete; use coms_get\/coms_await with this msg_id instead of re-dispatching/);
+	assert.equal(deleted, false, "the pending reply stays registered for coms_await");
+});
+
 test("coms dispatch preserves fallback refusal and successful reply mapping", async () => {
 	const missing = createDispatchComs(comsDeps({ getIdentity: () => null, resolveTarget: () => null }));
 	const missingState: ComsDispatchState = { def: { name: "builder" }, runCount: 1, contextPct: 0, lastWork: "" };

@@ -78,8 +78,6 @@ export interface DelegateConfig {
 	delegateExt: string;
 	/** Parent-side per-tool deadline inherited by every terminal child. */
 	reconSearchTimeoutMs?: number | null;
-	/** Whole-run deadline per delegate child (hub mode budget); null/absent = off. */
-	turnDeadlineMs?: number | null;
 	boundedOutput?: boolean;
 	boundedOutputDir?: string;
 	deterministicTools?: boolean;
@@ -374,9 +372,8 @@ export default function (pi: ExtensionAPI) {
 					// `null` is the explicit `off` override; preserve it rather than
 					// silently restoring the default for terminal children.
 					toolWatchdog: { timeoutMs: config.reconSearchTimeoutMs === undefined ? 120_000 : config.reconSearchTimeoutMs },
-					// Whole-run bound from the hub's mode budget: a hung delegate (the
-					// 92-minute conventions scout) must not hold its parent hostage.
-					turnDeadlineMs: config.turnDeadlineMs === undefined ? null : config.turnDeadlineMs,
+					// No deadline of its own: a hung delegate (the 92-minute conventions scout) leaves the whole
+					// specialist silent, and the Hub's silence rule stops the specialist with its children.
 				}, roleDef.fallbackModel, {
 					onProcess: (p) => {
 						if (childProc) liveChildren.delete(childProc);
@@ -445,7 +442,7 @@ export default function (pi: ExtensionAPI) {
 				const explanation = reason === "tool_timeout"
 					? `exceeded its per-tool watchdog on ${tool?.toolName || "tool"} (${tool?.toolCallId || "unknown"})`
 					: reason === "turn_timeout"
-						? "exceeded the per-run deadline (mode budget / agent-turn-timeout-s)"
+						? "exceeded its deadline"
 						: reason === "drift_stop"
 							? "was stopped by the drift watchdog"
 							: "was cancelled by its caller";

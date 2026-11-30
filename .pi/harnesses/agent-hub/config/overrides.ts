@@ -5,6 +5,7 @@ import { resolvePolicyRoots, type PolicyRootTable } from "../../lib/policy-roots
 import { clampDelegateDepth, MAX_DELEGATE_DEPTH } from "../helpers.ts";
 import { DEFAULT_RUN_HISTORY_KEEP, normalizeRunHistoryKeep } from "../run-namespace.js";
 import { DEFAULT_WATCHDOG_SETTING, WATCHDOG_SETTINGS, normalizeWatchdogSetting } from "../drift-watchdog.js";
+import { DEFAULT_WATCHDOG_SILENCE_MS, SPECIALIST_RECYCLE_RUNS } from "../run-budget.js";
 import { DEFAULT_WATCHDOG_SYSTEM1_MODE, type WatchdogSystem1Mode } from "../system1-runtime.ts";
 import type { SubagentRole } from "../types.ts";
 import { isPracticeId, PRACTICE_IDS } from "./practices.ts";
@@ -32,7 +33,7 @@ export interface AgentTeamOverrides {
 	docsPaths: string[];
 	policyRoots?: PolicyRootTable;
 	reconSearchTimeoutMs: number | null;
-	budgetOverrides: { maxDispatches?: number | null; maxResearch?: number | null; wallMs?: number | null; agentTurnMs?: number | null; recycleRuns?: number | null };
+	budgetOverrides: { maxDispatches?: number | null; maxResearch?: number | null; wallMs?: number | null; recycleRuns?: number | null; watchdogSilenceMs?: number };
 	watchdogSetting: string;
 	watchdogSystem1Mode: WatchdogSystem1Mode;
 	watchdogJudgeModel: string | null;
@@ -119,14 +120,16 @@ export function parseAgentTeamOverrides(cwd: string): AgentTeamOverrides {
 		if (key === "watchdog-judge-model" && value) result.watchdogJudgeModel = value;
 		if (key === "poll-panel" && value) result.pollPanel = value;
 		if (["max-dispatches-per-turn", "max-research-per-turn", "turn-wall-time-s"].includes(key)) result.warnings.push(`${key} is ignored: continuation quotas were removed; usage remains visible and watchdog supervises progress.`);
-		const budgetKeys: Record<string, { field: keyof AgentTeamOverrides["budgetOverrides"]; scaleMs: boolean }> = {
-			"agent-turn-timeout-s": { field: "agentTurnMs", scaleMs: true }, "session-recycle-runs": { field: "recycleRuns", scaleMs: false },
-		};
-		if (budgetKeys[key] && value) {
-			const { field, scaleMs } = budgetKeys[key];
-			if (value.toLowerCase() === "off") result.budgetOverrides[field] = null;
-			else if (/^\d+$/.test(value) && Number(value) >= 1) result.budgetOverrides[field] = Number(value) * (scaleMs ? 1000 : 1);
-			else result.warnings.push(`${key} "${value}" is not a positive integer or "off" — using the task-tier default`);
+		if (key === "agent-turn-timeout-s" && value) result.warnings.push(`agent-turn-timeout-s is ignored: specialists have no turn deadline; the watchdog stops one after watchdog-silence-min minutes without observed activity (default ${DEFAULT_WATCHDOG_SILENCE_MS / 60_000}). Remove this key.`);
+		if (key === "watchdog-silence-min" && value) {
+			// The silence rule cannot be switched off; only its threshold changes (PHILOSOPHY.md, 2026-11-30).
+			if (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 1440) result.budgetOverrides.watchdogSilenceMs = Number(value) * 60_000;
+			else result.warnings.push(`watchdog-silence-min "${value}" is not an integer from 1 to 1440 — using the default (${DEFAULT_WATCHDOG_SILENCE_MS / 60_000})`);
+		}
+		if (key === "session-recycle-runs" && value) {
+			if (value.toLowerCase() === "off") result.budgetOverrides.recycleRuns = null;
+			else if (/^\d+$/.test(value) && Number(value) >= 1) result.budgetOverrides.recycleRuns = Number(value);
+			else result.warnings.push(`session-recycle-runs "${value}" is not a positive integer or "off" — using the default (${SPECIALIST_RECYCLE_RUNS})`);
 		}
 		const slug = "[a-z0-9]+(?:-[a-z0-9]+)*";
 		const model = key.match(new RegExp(`^model\\.(${slug})$`));
