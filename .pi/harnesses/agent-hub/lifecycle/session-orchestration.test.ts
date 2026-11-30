@@ -48,7 +48,7 @@ test("overrides-file practice models reach the model policy after its reset; ent
 import { registerSessionOrchestration, treeMoveRefusal } from "./session-orchestration.ts";
 import { SESSION_START_STEP_ORDER, type SessionStartDependencies } from "../session-start.ts";
 
-const quiet = { settling: false, compaction: false, ownsAttempts: false, runningAgents: 0, runningResearch: 0, panels: 0, goalConfirmation: false, awaitingDecision: false };
+const quiet = { settling: false, compaction: false, ownsAttempts: false, runningAgents: 0, runningResearch: 0, panels: 0, goalConfirmation: false, awaitingDecision: false, retainedInputs: 0, goalFollowUp: false };
 
 test("a tree move is refused while Hub work is in flight or an interrupted operation is undecided", () => {
 	assert.equal(treeMoveRefusal(quiet), null);
@@ -60,6 +60,8 @@ test("a tree move is refused while Hub work is in flight or an interrupted opera
 	assert.match(treeMoveRefusal({ ...quiet, panels: 1 })!, /poll or debate panel is still running/);
 	assert.match(treeMoveRefusal({ ...quiet, goalConfirmation: true })!, /goal confirmation waits for your answer/);
 	assert.match(treeMoveRefusal({ ...quiet, awaitingDecision: true })!, /\/af-recover/);
+	assert.match(treeMoveRefusal({ ...quiet, retainedInputs: 1 })!, /input you typed is retained/);
+	assert.match(treeMoveRefusal({ ...quiet, goalFollowUp: true })!, /follow-up turn is about to start.*\/af-goal pause/);
 });
 
 function treeHarness(restore: () => Promise<void>) {
@@ -102,5 +104,7 @@ test("every Hub restore reads the current branch, not the whole session file", (
 	// A tree move reads the branch once, first, and takes the loadout Pi restored from it.
 	assert.match(source, /async function restoreBranch\(ctx: ExtensionContext\): Promise<void> \{\n\t\tconst entries = journalEntries\(ctx\);\n\t\tjournalGeneration\+\+; treeRestoreFailure = null; capabilityPersistenceHeld = true;/);
 	assert.match(source, /\/\/ Pi restored the destination's tool loadout before session_tree, as it does on a resume\.\n\t\tbaselineTools = pi\.getActiveTools\(\);/);
-	assert.match(source, /await restoreJournalState\(ctx, entries, "tree"\);\n\t\trestoreCapabilityState\(entries\);/);
+	assert.match(source, /const \{ recoveryRestored \} = await restoreJournalState\(ctx, entries, "tree"\);\n[^\n]*\n\t\tif \(!recoveryRestored\) throw new Error\([^\n]*\n\t\trestoreCapabilityState\(entries\);/);
+	// Session start releases its hold and snapshot even when a step throws.
+	assert.match(source, /\}, \(\) => \{\n[^\n]*\n\t\trestoreEntries = null; capabilityPersistenceHeld = false;\n\t\}\);/);
 });

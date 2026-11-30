@@ -710,6 +710,22 @@ test("a follow-up that never starts a run pauses the goal; one that starts does 
 	assert.equal(busy.s.current()?.pause?.reason, "blocked");
 });
 
+test("a pending follow-up of the active goal is reported until its own run starts", () => {
+	// /tree refuses meanwhile: the deferred prompt would otherwise run on the branch moved to.
+	const h = watchedLoop();
+	assert.equal(h.loop.followUpPending(), false);
+	h.loop.settle(h.ctx, false);
+	assert.equal(h.loop.followUpPending(), true, "sent");
+	h.loop.onInput(h.sent[0], "extension", "continue", h.ctx);
+	assert.equal(h.loop.followUpPending(), true, "admitted, its run not started");
+	h.loop.agentStart(); h.loop.messageStart({ role: "user", content: h.sent[0] });
+	assert.equal(h.loop.followUpPending(), false, "started");
+	const paused = watchedLoop();
+	paused.loop.settle(paused.ctx, false);
+	paused.s.commit(pausedGoal(paused.s.current()!, "human", "paused", 2));
+	assert.equal(paused.loop.followUpPending(), false, "a paused goal's lost follow-up never blocks a move");
+});
+
 test("activating or resuming a goal stops waiting for a follow-up that never arrived", () => {
 	const h = watchedLoop();
 	h.loop.settle(h.ctx, false);

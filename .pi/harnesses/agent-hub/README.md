@@ -1572,13 +1572,15 @@ Each peer starts on its own; its settings are the flags of `just fleet peer <nam
     not branch, and they also survive `/new` and a resume in the same process. `/af-allowed` lists
     them; `/af-revoke` removes one.
   - Pi refuses the move while a run or compaction is active. The Hub also refuses it while it is
-    still settling a turn, a compaction it scheduled or its recovery turn is pending, a dispatch,
-    research, `/af-poll` or `/af-debate` is running, a goal confirmation waits for your answer, or
-    an interrupted operation awaits a continue or retry decision in `/af-recover`. Running work
-    would settle into the wrong branch, and an undecided operation would drop out of view.
-  - If the restore fails after Pi moved the leaf, the Hub says so and refuses dispatch, process
-    changes, ledger changes and the goal until a restore succeeds: move in the tree again, or
-    resume the session.
+    still settling a turn, a compaction it scheduled or its recovery turn is pending, input you
+    typed after a failed compaction is retained, the active goal's follow-up turn has not started,
+    a dispatch, research, `/af-poll` or `/af-debate` is running, a goal confirmation waits for your
+    answer, or an interrupted operation awaits a continue or retry decision in `/af-recover`.
+    Running work would settle into the wrong branch, and retained input or an undecided operation
+    would drop out of view.
+  - If the restore fails after Pi moved the leaf (including a recovery history the branch cannot
+    restore), the Hub says so and refuses dispatch, process changes, ledger changes and the goal
+    until a restore succeeds: move in the tree again, or resume the session.
   - Files in the workspace do not branch: moving in the tree changes the conversation and the
     recorded state, not the working tree.
 - **Dispatcher is also a peer.** `setActiveTools` lists `coms_*` alongside `dispatch_agent` +

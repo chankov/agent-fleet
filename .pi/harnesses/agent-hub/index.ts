@@ -2323,7 +2323,7 @@ export default function (pi: ExtensionAPI) {
 	 * process state, recovery history, tier, accepted input, ledger, goal, damage guard,
 	 * tool catalog. `sessionEntries` is the branch as it stood when the restore began.
 	 */
-	async function restoreJournalState(_ctx: ExtensionContext, sessionEntries: unknown[], cause: "start" | "tree"): Promise<void> {
+	async function restoreJournalState(_ctx: ExtensionContext, sessionEntries: unknown[], cause: "start" | "tree"): Promise<{ recoveryRestored: boolean }> {
 		// Every installed dispatchable role is on the roster from session start; there
 		// are no teams to restore (D7). Parallel instances join on demand. The rest of
 		// this phase restores process state, recovery, the ledger and the tool catalog.
@@ -2369,11 +2369,13 @@ export default function (pi: ExtensionAPI) {
 		const legacyWorkModeFlag = pi.getFlag("work-mode");
 		// The orchestrator mode was removed (2026-11-11). Tell the human once, then
 		// record the operator so a resumed session does not repeat the notice.
-		const legacyFlag = typeof legacyWorkModeFlag === "string" ? legacyWorkModeFlag.trim() : "";
+		// The flag belongs to the process: a tree move does not repeat its notice.
+		const legacyFlag = cause === "start" && typeof legacyWorkModeFlag === "string" ? legacyWorkModeFlag.trim() : "";
 		if (legacyFlag || sessionSavedInRetiredWorkMode(sessionEntries)) {
 			_ctx.ui.notify(legacyFlag ? `--work-mode ${legacyFlag} is ignored. ${RETIRED_WORK_MODE_NOTICE}` : RETIRED_WORK_MODE_NOTICE, "warning");
 			if (sessionSavedInRetiredWorkMode(sessionEntries)) { try { pi.appendEntry(WORK_MODE_ENTRY_TYPE, { workMode: "operator" }); } catch { /* the notice repeats next resume */ } }
 		}
+		return { recoveryRestored };
 	}
 	/** The saved capability packs of the branch, then the tool loadout they imply. */
 	function restoreCapabilityState(entries: unknown[]): void {
@@ -2403,7 +2405,9 @@ export default function (pi: ExtensionAPI) {
 		turnDispatchCount = 0; turnResearchCount = 0;
 		resetTaskWindow(null, Date.now(), false);
 		configureAdvisoryHubs(ctx);
-		await restoreJournalState(ctx, entries, "tree");
+		const { recoveryRestored } = await restoreJournalState(ctx, entries, "tree");
+		// A rejected history leaves the previous branch's recovery guard installed: not a restore.
+		if (!recoveryRestored) throw new Error("this branch's recovery history could not be restored");
 		restoreCapabilityState(entries);
 		workModePolicy.updateStatus(ctx);
 		updateWidget();
@@ -2651,7 +2655,10 @@ export default function (pi: ExtensionAPI) {
 		state: () => ({
 			settling: turnHandlers.settling(),
 			compaction: pressureRootState.automaticPending || pressureRootState.automaticRunning || pressureLifecycle.recoveryTurnPending(),
-			ownsAttempts: noProgress.ownsAttempts(), awaitingDecision: noProgress.awaitsDecision(),
+			// After a failed restore the guard may still hold the previous branch's operations;
+			// moving again is the way out, so they do not block it.
+			ownsAttempts: noProgress.ownsAttempts(), awaitingDecision: !treeRestoreFailure && noProgress.awaitsDecision(),
+			retainedInputs: pressureRootState.deferredInputs.length, goalFollowUp: goalLoop.followUpPending(),
 			runningAgents: [...agentStates.values()].filter(state => state.status === "running").length,
 			runningResearch: [...researchStates.values()].filter(state => state.status === "running").length,
 			panels: profileWorkInFlight(), goalConfirmation: goalController.pending(),
@@ -2664,6 +2671,9 @@ export default function (pi: ExtensionAPI) {
 			ledgerPersistenceFence = `the move in the session tree did not finish restoring (${reason})`;
 			try { ctx.ui.notify(`The Hub could not finish restoring its state from this branch (${reason}). Dispatch, process changes and the goal stay refused: move in the tree again, or resume the session.`, "error"); } catch { /* print mode */ }
 		},
+	}, () => {
+		// Also when a step threw: Pi keeps the session, so capability changes must be journaled again.
+		restoreEntries = null; capabilityPersistenceHeld = false;
 	});
 
 	// Ledger and process tools change the goal rows; file edits show at turn end.

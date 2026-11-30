@@ -498,6 +498,8 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 			return action;
 		},
 		outstanding: () => outstanding,
+		/** The active goal's follow-up was sent or admitted and its own run has not started. */
+		followUpPending: (): boolean => (outstanding || awaitingStart > 0) && ports.store.current()?.status === "active",
 	};
 }
 export type GoalLoop = ReturnType<typeof createGoalLoop>;

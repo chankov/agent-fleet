@@ -139,8 +139,9 @@ test("wiring contract: the single work mode has no switching command, shortcut o
 test("wiring contract: an old orchestrator session is told once and continues as the operator", () => {
 	assert.doesNotMatch(workModePolicySource, /WORK_MODE_ENTRY_TYPE|setRestoredWorkMode|commit\(/);
 	assert.match(indexSource, /createWorkModePolicy\(\{/);
-	assert.match(indexSource, /async function restoreJournalState\(_ctx: ExtensionContext, sessionEntries: unknown\[\], cause: "start" \| "tree"\): Promise<void> \{/);
+	assert.match(indexSource, /async function restoreJournalState\(_ctx: ExtensionContext, sessionEntries: unknown\[\], cause: "start" \| "tree"\): Promise<\{ recoveryRestored: boolean \}> \{/);
 	assert.match(indexSource, /restoreRoster: async \(_ctx\) => \{ await restoreJournalState\(_ctx, restoreEntries \?\? journalEntries\(_ctx\), "start"\); \},/);
+	assert.match(indexSource, /const legacyFlag = cause === "start" && typeof legacyWorkModeFlag === "string" \? legacyWorkModeFlag\.trim\(\) : "";/, "a tree move does not repeat the flag notice");
 	assert.match(indexSource, /if \(legacyFlag \|\| sessionSavedInRetiredWorkMode\(sessionEntries\)\)[\s\S]*?RETIRED_WORK_MODE_NOTICE[\s\S]*?pi\.appendEntry\(WORK_MODE_ENTRY_TYPE, \{ workMode: "operator" \}\)/);
 });
 test("wiring contract: the Hub has no teams; every installed role is on the roster from session start (D7)", () => {
@@ -153,7 +154,7 @@ test("wiring contract: the Hub has no teams; every installed role is on the rost
 	assert.doesNotMatch(rosterPolicySource, /activateTeam|persistActiveRoster|ports\.persist|function drop|getTeams|TeamName/);
 	assert.match(sessionStartSource, /"restoreRoster"[\s\S]*?"resolveCapabilities"/);
 	// restoreRoster keeps its non-roster duties: process state, recovery, the ledger and the tool catalog.
-	assert.match(indexSource, /async function restoreJournalState\([^)]*\): Promise<void> \{\s*(?:\/\/[^\n]*\n\s*)*rosterPolicy\.populate\(\);[\s\S]*?latestProcessState\(sessionEntries\)[\s\S]*?noProgress\.restore\([\s\S]*?restoreAssertionLedgerForSession\([\s\S]*?latestPersistedToolCatalog\(sessionEntries\)/);
+	assert.match(indexSource, /async function restoreJournalState\([^)]*\): Promise<\{ recoveryRestored: boolean \}> \{\s*(?:\/\/[^\n]*\n\s*)*rosterPolicy\.populate\(\);[\s\S]*?latestProcessState\(sessionEntries\)[\s\S]*?noProgress\.restore\([\s\S]*?restoreAssertionLedgerForSession\([\s\S]*?latestPersistedToolCatalog\(sessionEntries\)/);
 	assert.match(indexSource, /addInstalledAgent: name => \{[\s\S]*?rosterPolicy\.add\(def\.name\)/, "dispatch auto-add stays");
 	assert.match(indexSource, /function addParallelAgentInstance\([\s\S]*?rosterPolicy\.addInstance\(clone\)/);
 	assert.match(indexSource, /handleCompound: async[\s\S]*?agentStates\.has\("editor"\)[\s\S]*?Dispatch agent "editor" with practices \["documentation"\]/);

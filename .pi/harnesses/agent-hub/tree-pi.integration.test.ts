@@ -26,7 +26,7 @@ import { registerSessionOrchestration } from ${JSON.stringify(orchestration)};
 import { SESSION_START_STEP_ORDER } from ${JSON.stringify(sessionStart)};
 const record = (x: any) => appendFileSync(process.env.TREE_EVENTS!, JSON.stringify(x) + "\n");
 const scenario = process.env.TREE_SCENARIO!;
-const quiet = { settling: false, compaction: false, ownsAttempts: false, runningAgents: 0, runningResearch: 0, panels: 0, goalConfirmation: false, awaitingDecision: false };
+const quiet = { settling: false, compaction: false, ownsAttempts: false, runningAgents: 0, runningResearch: 0, panels: 0, goalConfirmation: false, awaitingDecision: false, retainedInputs: 0, goalFollowUp: false };
 export default function (pi: any) {
   const steps = Object.fromEntries(SESSION_START_STEP_ORDER.map((name: string) => [name, async () => {}]));
   registerSessionOrchestration(pi, steps as any, { finishEvidence() {}, shutdownComs: async () => {}, shutdownMonitor: async () => {}, removeExemptions() {}, terminateChildren() {}, clearPoolWidget() {} }, {

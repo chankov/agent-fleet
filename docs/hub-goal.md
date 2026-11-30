@@ -153,7 +153,7 @@ The operator cannot activate, resume, clear or complete a goal.
 - Every goal change is appended as an `agent-hub-goal` journal entry before it takes effect. A step that only removes authority (pause, supersede, clear) is held in memory if the journal refuses it.
 - On resume of a session, only the latest entry for the same task is restored. A goal that was active comes back paused (`session resumed`), so a resumed session starts no turn on its own.
 - Moving in the session tree (`/tree`) rebuilds the Hub's state from the branch you moved to, as a resume does (see the Hub README, "Session tree"). A goal confirmed only on the other branch is not carried over, and an active one comes back paused.
-- The Hub refuses `/tree` while a goal confirmation waits for your answer. An answer to a confirmation asked before a resume or a tree move does not activate anything.
+- The Hub refuses `/tree` while a goal confirmation waits for your answer, or while an active goal's follow-up turn has not started yet. An answer to a confirmation asked before a resume or a tree move does not activate anything.
 - If a tree restore fails, the failure is a hold: `/af-goal resume` refuses, and a settling goal pauses as `blocked`, until a restore succeeds.
 
 ## Modules

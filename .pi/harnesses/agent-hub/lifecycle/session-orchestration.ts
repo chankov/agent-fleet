@@ -148,6 +148,10 @@ export interface TreeMoveState {
 	goalConfirmation: boolean;
 	/** An interrupted operation awaits a recovery decision: continue or retry. */
 	awaitingDecision: boolean;
+	/** Input typed while context recovery failed is retained for replay on this branch. */
+	retainedInputs: number;
+	/** The active goal's follow-up was sent and its run has not started yet. */
+	goalFollowUp: boolean;
 }
 
 /**
@@ -159,6 +163,8 @@ export interface TreeMoveState {
 export function treeMoveRefusal(state: TreeMoveState): string | null {
 	if (state.settling) return "the Hub is still settling the last turn. Wait a moment, then move in the tree.";
 	if (state.compaction) return "a context compaction is pending or its turn has not started yet. Wait for it, then move in the tree.";
+	if (state.retainedInputs > 0) return "input you typed is retained until the context recovers, and it belongs to this branch. Run /compact or switch to a larger-context model, then move in the tree.";
+	if (state.goalFollowUp) return "the goal's follow-up turn is about to start. Wait for it, or pause the goal (/af-goal pause), then move in the tree.";
 	if (state.ownsAttempts || state.runningAgents > 0) return "Hub dispatches are still running. Wait for them or stop them (/af-agents-kill), then move in the tree.";
 	if (state.runningResearch > 0) return "research is still running. Wait for it or stop it, then move in the tree.";
 	if (state.panels > 0) return "a poll or debate panel is still running. Wait for its result, then move in the tree.";
@@ -189,8 +195,8 @@ export interface ShutdownPorts {
 	clearPoolWidget(): void;
 }
 
-export function registerSessionOrchestration(pi: ExtensionAPI, steps: SessionStartDependencies, shutdown: ShutdownPorts, tree?: TreeMovePorts): void {
-	registerSessionStart(pi, steps);
+export function registerSessionOrchestration(pi: ExtensionAPI, steps: SessionStartDependencies, shutdown: ShutdownPorts, tree?: TreeMovePorts, startSettled?: (ctx: ExtensionContext) => void): void {
+	registerSessionStart(pi, steps, startSettled);
 	if (tree) {
 		pi.on("session_before_tree", async (_event, ctx) => {
 			const refusal = treeMoveRefusal(tree.state(ctx));

@@ -40,3 +40,12 @@ test("registered session_start delegates to the typed runner", async () => {
 	await handler({}, {});
 	assert.deepEqual(calls, SESSION_START_STEP_ORDER);
 });
+
+test("the settled hook runs after the steps, also when a step throws", async () => {
+	let handler: ((event: unknown, ctx: unknown) => Promise<void>) | undefined;
+	const calls: string[] = [];
+	const deps = { ...dependencies(calls), loadAgents: async () => { calls.push("loadAgents"); throw new Error("overrides unreadable"); } };
+	registerSessionStart({ on(_name: string, callback: typeof handler) { handler = callback; } } as never, deps, () => calls.push("settled"));
+	await assert.rejects(() => handler!({}, {}), /overrides unreadable/);
+	assert.deepEqual(calls.slice(-2), ["loadAgents", "settled"]);
+});

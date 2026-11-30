@@ -24,8 +24,8 @@ const { default: register } = await import(${JSON.stringify(indexUrl)});
 const { createGoalRecord } = await import(${JSON.stringify(goalUrl)});
 
 // A session file holds a tree: every entry hangs under the leaf it was appended at.
-const handlers = new Map(), commands = new Map(), tools = new Map(), entries = [], notes = [];
-let leaf = null, seq = 0, running = false, navigating = false;
+const handlers = new Map(), commands = new Map(), tools = new Map(), entries = [], notes = [], followUps = [];
+let leaf = null, seq = 0, running = false, navigating = false, failBranch = false;
 const append = (customType, data) => { const id = "e" + (++seq); entries.push({ type: "custom", id, parentId: leaf, customType, data, timestamp: new Date(seq * 1000).toISOString() }); leaf = id; };
 const branch = () => { const byId = new Map(entries.map(e => [e.id, e])); const out = []; for (let id = leaf; id;) { const e = byId.get(id); if (!e) break; out.unshift(e); id = e.parentId; } return out; };
 const pi = new Proxy({
@@ -33,12 +33,12 @@ const pi = new Proxy({
 	on(name, fn) { if (!handlers.has(name)) handlers.set(name, []); handlers.get(name).push(fn); },
 	registerCommand(name, value) { commands.set(name, value); }, registerTool(value) { tools.set(value.name, value); },
 	appendEntry: append, getFlag(name) { return name === "solo" ? true : undefined; }, getActiveTools() { return ["read", "bash", "edit", "write"]; }, getAllTools() { return []; },
-	setActiveTools() {}, getThinkingLevel() { return "off"; }, sendUserMessage() {}, sendMessage() {},
+	setActiveTools() {}, getThinkingLevel() { return "off"; }, sendUserMessage(text) { followUps.push(text); }, sendMessage() {},
 }, { get(target, key) { return key in target ? target[key] : () => {}; } });
 // Like Pi 1.1.0: navigating the tree counts as compaction, so isIdle() is false inside both tree events.
 const ctx = {
 	cwd: process.cwd(), model: { provider: "fake", id: "worker", contextWindow: 100000 }, hasUI: false, isIdle: () => !running && !navigating, abort() {}, getContextUsage: () => undefined,
-	sessionManager: { getEntries: () => entries.slice(), getBranch: () => branch(), getSessionId: () => "tree-fixture", getSessionFile: () => undefined, getLeafId: () => leaf },
+	sessionManager: { getEntries: () => entries.slice(), getBranch: () => { if (failBranch) { failBranch = false; throw new Error("branch unreadable"); } return branch(); }, getSessionId: () => "tree-fixture", getSessionFile: () => undefined, getLeafId: () => leaf },
 	ui: { notify(message) { notes.push(String(message)); }, select: async () => undefined, setStatus() {}, setWidget() {}, setFooter() {}, setEditorText() {}, getEditorText: () => "", setWorkingMessage() {}, setTitle() {} },
 };
 register(pi);
@@ -102,6 +102,15 @@ ctx.hasUI = false; ctx.ui.select = async () => undefined;
 assert.match(await goalStatus(), /ship the exporter[\\s\\S]*active|active[\\s\\S]*ship the exporter/);
 const leafB = leaf;
 
+// The active goal sent its follow-up: until that run starts, the move would carry it to another branch.
+assert.equal(followUps.length, 1);
+assert.equal(await moveTo(leafA), false);
+assert.match(notes.at(-1), /The Hub stays on this branch: the goal's follow-up turn is about to start/);
+// Pi delivers it: input, then its run shows the follow-up as its prompt. (No model runs here, so the run is not settled.)
+await emit("input", { text: followUps[0], source: "extension" });
+await emit("agent_start", { type: "agent_start" });
+await emit("message_start", { type: "message_start", message: { role: "user", content: [{ type: "text", text: followUps[0] }] } });
+
 // Pi refuses a move during a run before any event; the Hub is not asked.
 running = true;
 await assert.rejects(moveTo(leafA), /Wait for the current response/);
@@ -118,6 +127,19 @@ assert.doesNotMatch(state, /goal \\(human-confirmed/);
 assert.match(await goalStatus(), /No Hub goal is set/);
 await call("set_assertions", { assertions: [{ id: "A-1", tag: "test", text: "the importer parses CSV", source: "user request" }, { id: "A-2", tag: "test", text: "bad rows are reported", source: "user request" }] });
 assert.equal(ledgerTask(), taskA, "work on this branch continues under task A");
+const leafA2 = leaf;
+
+// A restore that fails after Pi moved the leaf is reported and fences dependent work.
+failBranch = true;
+assert.equal(await moveTo(leafB), true, notes.at(-1));
+assert.match(notes.at(-1), /could not finish restoring its state from this branch \\(branch unreadable\\)/);
+const fenced = await tools.get("set_assertions").execute("fenced", { assertions: [{ id: "B-9", tag: "test", text: "never saved", source: "user request" }] }, undefined, undefined, ctx);
+assert.match(JSON.stringify(fenced.content), /did not finish restoring/);
+assert.match(await prompt(), /BLOCKED: The Hub did not finish restoring its state from this branch/);
+// Moving again is the way out: the next restore lifts the fence.
+assert.equal(await moveTo(leafA2), true, notes.at(-1));
+assert.doesNotMatch(await prompt(), /did not finish restoring/);
+await call("set_assertions", { assertions: [{ id: "A-1", tag: "test", text: "the importer parses CSV", source: "user request" }, { id: "A-2", tag: "test", text: "bad rows are reported", source: "user request" }] });
 
 // Back to branch B: its task, ledger, capability decision and goal, paused with the reason.
 assert.equal(await moveTo(leafB), true);
