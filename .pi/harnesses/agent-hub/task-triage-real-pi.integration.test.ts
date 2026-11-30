@@ -115,7 +115,7 @@ export default function (pi: any) {
           : results.length === 2 && lastOk ? { tool: "bash", args: { command: process.env.TRIAGE_CHILD_CHECK } }
           : { text: results.length === 3 && lastOk ? "BUILDER FIXTURE: exact README correction and declared runtime check completed." : "BUILDER REFUSED: read, edit or check failed." }
           : role === "reviewer" ? results.length === 0 ? { tool: "read", args: { path: "README.md" } }
-          : { text: readOk ? "VERDICT: APPROVE\nchanged_files: [README.md]\nassertions_proven: []\nassertions_unproven: []\nassertions_failed: []\ntests_run: full regression\nopen_risks: [fixture-only inspection; not an independent A1 return]\nrequires_user_decision: []" : "VERDICT: REJECT\nassertions_unproven: [README content not verified]" }
+          : { text: readOk ? "VERDICT: APPROVE\nchanged_files: [README.md]\nassertions_proven: []\nassertions_unproven: []\nassertions_failed: []\ntests_run: full regression\nopen_risks: [fixture-only inspection; not an independent A1 return]\nrequires_user_decision: []\n\x60\x60\x60review-findings\n{\"statuses\":[],\"findings\":[]}\n\x60\x60\x60" : "VERDICT: REJECT\nassertions_unproven: [README content not verified]" }
           : results.length ? { text: readOk ? "PLAN: Correct only wdiget renders to widget renders in README.md; preserve other bytes and verify the exact change before review." : "PLAN REFUSED: README read was not verified." }
           : { tool: "read", args: { path: "README.md" } };
         appendFileSync(process.env.TRIAGE_CHILD_EVENTS as string, JSON.stringify({ pid: process.pid, role, call: ++calls, tools: toolNames(ctx), readOk, lastOk, step: step.tool ?? "return" }) + "\n");
