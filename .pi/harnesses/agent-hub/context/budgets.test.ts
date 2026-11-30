@@ -99,10 +99,10 @@ test("authorized new-task reset rebinds only current input, clears prior confirm
  assert.ok(!policy.getCapabilityResolution().active.includes("compaction"));
 });
 
-test("the budget context carries child deadlines and visible usage, never a quota", () => {
+test("the budget context carries the silence threshold and visible usage, never a quota or turn deadline", () => {
 	const { context, values } = fixture();
 	values.tier = "small";
-	assert.deepEqual(Object.keys(context.currentBudget()).sort(), ["agentTurnMs", "delegation", "recycleRuns"]);
+	assert.deepEqual(Object.keys(context.currentBudget()).sort(), ["delegation", "recycleRuns", "silenceMs"]);
 	assert.deepEqual(context.taskCounters(), { dispatches: 7, research: 5 });
 	assert.equal("currentTaskBudget" in context || "continueTaskBudgetWindow" in context, false);
 });

@@ -1141,6 +1141,7 @@
             ".pi/harnesses/agent-hub/execution-evidence.ts",
             ".pi/harnesses/agent-hub/context-window.js",
             ".pi/harnesses/agent-hub/spawn.ts",
+            ".pi/harnesses/agent-hub/silence-clock.ts",
             ".pi/harnesses/agent-hub/specialist-result-receipt.ts",
             ".pi/harnesses/agent-hub/damage-guard-owners.ts",
             ".pi/harnesses/agent-hub/damage-guard-broker.ts",
