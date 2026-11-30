@@ -1,7 +1,8 @@
-// How a real Pi CLI runs /tree against the Hub's tree handlers (Pi 1.1.0, fake inference).
+// How a real Pi CLI runs /tree against the Hub's tree handlers (Pi 1.1.0 and 1.7.0, fake inference).
 // Findings this file pins:
-//  - inside session_before_tree and session_tree, ctx.isIdle() is false: Pi counts its own
-//    branch navigation as compaction, so the Hub must not refuse a move on isIdle();
+//  - inside session_before_tree ctx.isIdle() is false: Pi counts its own branch navigation
+//    as compaction, so the Hub must not refuse a move on isIdle(). (In session_tree it is
+//    still false on 1.1.0 and true on 1.7.0; the Hub reads it in neither.)
 //  - with nothing in flight the Hub lets the move happen and restores from the new leaf;
 //  - a refusal cancels the move and the leaf stays;
 //  - a restore that throws comes after Pi moved the leaf, and is reported as failed.
@@ -85,7 +86,7 @@ test("with nothing in flight the move happens, although Pi reports the session a
 	const events = run(t, "free"), trace = JSON.stringify(events);
 	assert.deepEqual(pick(events, "state").map(e => e.idle), [false], trace);
 	assert.deepEqual(pick(events, "navigated").map(e => [e.cancelled, e.moved, e.atTarget]), [[false, true, true]], trace);
-	assert.deepEqual(pick(events, "restore").map(e => [e.leaf === pick(events, "navigated")[0].target, e.idle]), [[true, false]], trace);
+	assert.deepEqual(pick(events, "restore").map(e => e.leaf === pick(events, "navigated")[0].target), [true], trace);
 	assert.equal(pick(events, "restored").length, 1, trace);
 });
 

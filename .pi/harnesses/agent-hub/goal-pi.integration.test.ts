@@ -4,8 +4,9 @@
 //  - each request from agent_settled starts exactly one extra run;
 //  - Pi defers that run until every settle handler returns, so isIdle() stays true
 //    and hasPendingMessages() stays false: the queue API cannot see it;
-//  - a custom-message run skips before_agent_start, so the system prompt a Hub
-//    returns there is absent for that run; a sendUserMessage run keeps it;
+//  - on Pi 1.1.0 a custom-message run skips before_agent_start, so the system prompt
+//    a Hub returns there is absent for that run (a later Pi, 1.7.0 checked, announces
+//    it); a sendUserMessage run keeps it on both;
 //  - an aborted run settles with aborted: true;
 //  - two requests in one settle both run, and a request from a later settle can run
 //    before an earlier one. A shared "turn already requested" flag prevents both;
@@ -22,6 +23,8 @@ import { resolvePiTestRuntime } from "../../../bin/test/helpers/pi-runtime.js";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const runtime = resolvePiTestRuntime({ root });
+// Pi 1.1.0 announces only prompt() runs; a later contract also announces custom-message runs.
+const piSkipsCustomRunStart = runtime.version === "1.1.0";
 
 const fixture = String.raw`
 import { appendFileSync } from "node:fs";
@@ -117,10 +120,10 @@ test("each request from agent_settled starts exactly one run, invisible to Pi's 
 	}
 });
 
-test("a custom-message run skips before_agent_start and loses the forced system prompt", t => {
+test("a custom-message run skips before_agent_start on Pi 1.1.0; a later Pi announces it", t => {
 	const events = run(t, "custom", "plain"), trace = JSON.stringify(events);
-	assert.equal(pick(events, "before_agent_start").length, 1, trace);
-	assert.deepEqual(pick(events, "turn_start").map(e => e.forcedPrompt), [true, false, false], trace);
+	assert.equal(pick(events, "before_agent_start").length, piSkipsCustomRunStart ? 1 : 3, `Pi ${runtime.version}: ${trace}`);
+	assert.deepEqual(pick(events, "turn_start").map(e => e.forcedPrompt), piSkipsCustomRunStart ? [true, false, false] : [true, true, true], `Pi ${runtime.version}: ${trace}`);
 	assert.deepEqual(pick(events, "input").map(e => e.source), ["interactive"], "a custom message is not input");
 });
 
