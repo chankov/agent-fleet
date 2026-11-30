@@ -7,6 +7,7 @@ import { GOAL_ENTRY, parseGoalRecord } from "./goal-runtime.ts";
 import type { GoalRecord } from "./goal.ts";
 import { normalizeProcessState, PROCESS_OBLIGATIONS_SCHEMA, TASK_TRANSITION_ENTRY_TYPE } from "./process-obligations.ts";
 import { RECOVER_ENTRY } from "./no-progress.ts";
+import { TASK_INPUT_ENTRY_TYPE, TASK_INPUT_MAX_CHARS } from "./task-continuation.ts";
 
 export const GOAL_TRANSITION_ENTRY = "agent-hub-goal-transition";
 export const GOAL_TRANSITION_SCHEMA = "agent-fleet.goal-transition/v1";
@@ -35,6 +36,8 @@ export interface GoalTransition {
 	ledger: AssertionLedgerSnapshot;
 	/** The new task's process-state journal record (processAuditRecord), triage additions included. */
 	process: { schema: typeof PROCESS_OBLIGATIONS_SCHEMA; state: unknown; [key: string]: unknown };
+	/** The human's accepted request the new task carries on (bounded like the task-input entry); restore gives it back. */
+	acceptedInput?: string;
 	at: number;
 }
 
@@ -45,7 +48,8 @@ const words = (value: unknown, max: number): value is string[] => Array.isArray(
 export function parseGoalTransition(data: any): GoalTransition | null {
 	if (!data || typeof data !== "object" || data.schema !== GOAL_TRANSITION_SCHEMA || data.reason !== "new_goal") return null;
 	if (!id(data.oldTaskId) || !id(data.newTaskId) || data.oldTaskId === data.newTaskId) return null;
-	if (!words(data.closedObligations, 16) || !words(data.carried, 256)) return null;
+	if (!words(data.closedObligations, 16) || !Array.isArray(data.carried) || !data.carried.every((item: unknown) => typeof item === "string")) return null;
+	if (data.acceptedInput !== undefined && (typeof data.acceptedInput !== "string" || !data.acceptedInput.trim() || data.acceptedInput.length > TASK_INPUT_MAX_CHARS)) return null;
 	if (data.replacedGoalId !== null && !id(data.replacedGoalId)) return null;
 	if (typeof data.at !== "number" || !Number.isFinite(data.at) || data.at < 0) return null;
 	const goal = parseGoalRecord(data.goal);
@@ -54,6 +58,9 @@ export function parseGoalTransition(data: any): GoalTransition | null {
 	if (!ledger || ledger.schema !== ASSERTION_LEDGER_SCHEMA || ledger.taskId !== data.newTaskId || !Array.isArray(ledger.assertions)) return null;
 	let snapshot: AssertionLedgerSnapshot;
 	try { snapshot = assertionLedgerSnapshot(data.newTaskId, ledger.assertions); } catch { return null; }
+	// The rows that kept their proof are rows of this ledger: the same bound as the ledger, nothing separate.
+	const rows = new Set(snapshot.assertions.map(row => row.id));
+	if (new Set(data.carried).size !== data.carried.length || !data.carried.every((id: string) => rows.has(id))) return null;
 	const process = data.process;
 	if (!process || process.schema !== PROCESS_OBLIGATIONS_SCHEMA) return null;
 	try { normalizeProcessState(process.state); } catch { return null; }
@@ -61,6 +68,7 @@ export function parseGoalTransition(data: any): GoalTransition | null {
 		schema: GOAL_TRANSITION_SCHEMA, oldTaskId: data.oldTaskId, newTaskId: data.newTaskId, reason: "new_goal",
 		closedObligations: [...data.closedObligations], carried: [...data.carried], replacedGoalId: data.replacedGoalId,
 		goal, ledger: snapshot, process: structuredClone(process), at: data.at,
+		...(typeof data.acceptedInput === "string" ? { acceptedInput: data.acceptedInput } : {}),
 	};
 }
 
@@ -96,6 +104,7 @@ export function projectTaskTransition(entries: readonly unknown[]): TransitionVi
 		custom(TASK_TRANSITION_ENTRY_TYPE, { pending: false }),
 		custom(ASSERTION_LEDGER_ENTRY, transition.ledger),
 		custom(GOAL_ENTRY, transition.goal),
+		...(transition.acceptedInput ? [custom(TASK_INPUT_ENTRY_TYPE, { text: transition.acceptedInput })] : []),
 	];
 	return { entries: [...before, ...implied, ...entries.slice(at + 1)], transition, corrupt: false };
 }

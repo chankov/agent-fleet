@@ -37,7 +37,7 @@ import { fileURLToPath } from "node:url";
 import { BOUNDED_OUTPUT_DIR_ENV } from "./bounded-output.ts";
 import { FILESYSTEM_SESSION_DIR_ENV } from "./filesystem-tool.ts";
 import { Type } from "@sinclair/typebox";
-import { appendFileSync, mkdirSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "fs";
 import type { ChildProcess } from "child_process";
 import { killPiTree } from "./spawn.ts";
 import { spawnDamageDescendant } from "./damage-guard-descendant.ts";
@@ -79,6 +79,8 @@ export interface DelegateConfig {
 	delegateExt: string;
 	/** Parent-side per-tool deadline inherited by every terminal child. */
 	reconSearchTimeoutMs?: number | null;
+	/** The watchdog's silence threshold: each child is stopped after this long without activity (spawn.ts). */
+	silenceMs?: number;
 	boundedOutput?: boolean;
 	boundedOutputDir?: string;
 	deterministicTools?: boolean;
@@ -178,11 +180,14 @@ export default function (pi: ExtensionAPI) {
 		if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, nested]) => [key, redactValue(nested)]));
 		return value;
 	};
-	const emit = (event: Record<string, unknown>) => {
+	const emit = (event: Record<string, unknown>): boolean => {
 		try {
 			appendFileSync(safePathWithin(config.eventDir, "events.jsonl"), JSON.stringify(redactValue(event)) + "\n", { encoding: "utf-8", mode: 0o600 });
-		} catch {}
+			return true;
+		} catch { return false; }
 	};
+	/** The Hub mirrors a human approval wait for this specialist here; it stops the children's silence clocks too. */
+	const humanHold = () => existsSync(safePathWithin(config.eventDir, "human-hold"));
 
 	const roleNames = Object.keys(config.roles).filter((name) => {
 		try { safeAgentKey(name); return true; } catch { return false; }
@@ -299,10 +304,11 @@ export default function (pi: ExtensionAPI) {
 			try { mkdirSync(sessionsDir, { recursive: true }); } catch {}
 			try { mkdirSync(resultsDir, { recursive: true }); } catch {}
 
-			emit({
+			// The launch record is what tells the Hub a child may still be running (delegate-liveness.ts): without it, no launch.
+			if (!emit({
 				t: "spawn", id: childId, parent: config.tag, role: roleKey,
 				model: roleDef.model, tools: effectiveTools, remainingSpawns: childRemainingSpawns, ts: Date.now(),
-			});
+			})) return { content: [{ type: "text" as const, text: "Delegation refused: the delegation record could not be written, so the child was not started. Do this task yourself." }], details: { status: "refused", reason: "launch_record_unwritable" } };
 			onUpdate?.({
 				content: [{ type: "text", text: `Delegating to ${roleKey} (${roleDef.model})...` }],
 				details: { id: childId, role: roleKey, model: roleDef.model, status: "running" },
@@ -331,6 +337,7 @@ export default function (pi: ExtensionAPI) {
 			// measured from the spawn, not from here).
 			let queuedMs = 0;
 			let childProc: ChildProcess | null = null;
+			let lastActivityEvent = 0;
 			const mode = context?.trim().toLowerCase();
 			const brief = context && mode !== "summary" && mode !== "fork" ? context : undefined;
 			const prompt = brief
@@ -373,15 +380,25 @@ export default function (pi: ExtensionAPI) {
 					// `null` is the explicit `off` override; preserve it rather than
 					// silently restoring the default for terminal children.
 					toolWatchdog: { timeoutMs: config.reconSearchTimeoutMs === undefined ? 120_000 : config.reconSearchTimeoutMs },
-					// No deadline of its own: a hung delegate (the 92-minute conventions scout) leaves the whole
-					// specialist silent, and the Hub's silence rule stops the specialist with its children.
+					// The watchdog's silence rule, per child: a hung delegate (the 92-minute conventions scout) is
+					// stopped even while a sibling keeps the specialist busy. A human approval wait for the
+					// specialist, mirrored by the Hub, stops this clock too.
+					silence: config.silenceMs && config.silenceMs > 0 ? { ms: config.silenceMs, keys: [], held: humanHold } : null,
 				}, roleDef.fallbackModel, {
 					onProcess: (p) => {
 						if (childProc) liveChildren.delete(childProc);
 						childProc = p;
 						liveChildren.add(p);
 						// The Hub checks this child's own process group before it calls the tree ended (delegate-liveness.ts).
-						if (p.pid != null) emit({ t: "process", id: childId, pid: p.pid, ts: Date.now() });
+						// A child whose pid cannot be recorded is stopped: unrecorded, it could outlive the tree unseen.
+						if (p.pid != null && !emit({ t: "process", id: childId, pid: p.pid, ts: Date.now() })) killPiTree(p, "SIGKILL");
+					},
+					// Child activity, tool progress included, reaches the Hub's clock for the specialist (dispatch-observability.ts).
+					onActivity: () => {
+						const now = Date.now();
+						if (now - lastActivityEvent < 5_000) return;
+						lastActivityEvent = now;
+						emit({ t: "activity", id: childId, ts: now });
 					},
 					onModelFallback: (notice) => {
 						emit({ t: "model_fallback", id: childId, ...notice, ts: Date.now() });

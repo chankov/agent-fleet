@@ -202,7 +202,7 @@ import { createBudgetContext, createSessionTotals, freshTurnReport, type TurnRep
 import { createAssertionsArtifactsContext, type Assertion, type InputArtifactPreview } from "./context/assertions-artifacts.ts";
 import { ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot, bootstrapLegacyAssertionLedger, restoreAssertionLedger } from "./context/assertion-journal.ts";
 import { createGoalController, createGoalLoop, createGoalStore, goalAfterLedgerChange, goalProposalSource, isLiveGoal, operatorPause, type GoalLoopState, type GoalTaskBegin, type GoalTaskBegun } from "./goal-runtime.ts";
-import { GOAL_TRANSITION_ENTRY, GOAL_TRANSITION_SCHEMA, projectTaskTransition, type GoalTransition } from "./goal-transition.ts";
+import { GOAL_TRANSITION_ENTRY, GOAL_TRANSITION_SCHEMA, parseGoalTransition, projectTaskTransition, type GoalTransition } from "./goal-transition.ts";
 import { registerGoalTools } from "./tools/goal.ts";
 import { goalRequestText, registerGoalCommand } from "./commands/goal.ts";
 import { evaluateGoal, goalFingerprint, type GoalEvaluation, type GoalRecord } from "./goal.ts";
@@ -1365,7 +1365,14 @@ export default function (pi: ExtensionAPI) {
 			goal: input.goal, ledger: assertionLedgerSnapshot(newTaskId, input.assertions),
 			process: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() })),
 			at,
+			// A restart right after the switch keeps the request the human confirmed the goal for.
+			...(hubTaskText?.trim() && hubTaskText.length <= TASK_INPUT_MAX_CHARS ? { acceptedInput: hubTaskText } : {}),
 		};
+		// Never write a record restore would refuse: the reader's checks run on it first.
+		if (!parseGoalTransition(structuredClone(transition))) {
+			if (bound) taskTriage?.restore(journalEntries(ctx));
+			return { ok: false, reason: "goal_transition_invalid", message: "The new goal's task record would not read back (its checklist or carried rows are outside what a resume accepts); nothing changed. Propose a smaller checklist." };
+		}
 		try { pi.appendEntry(GOAL_TRANSITION_ENTRY, transition); }
 		catch (error) {
 			if (bound) taskTriage?.restore(journalEntries(ctx));

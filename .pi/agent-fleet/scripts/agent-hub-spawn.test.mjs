@@ -495,6 +495,24 @@ test('a run that keeps writing is never stopped for time, however long it runs',
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
+test('a hold held by another process (a delegate parent mirrors it) stops the clock; every chunk reports activity', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'agent-hub-silence-held-'));
+  try {
+    createFakePi(tmp);
+    let held = true, activity = 0;
+    setTimeout(() => { held = false; }, 900);
+    const startedAt = Date.now();
+    const result = await spawnPiAgent({
+      ...options(tmp, { FAKE_PI_MODE: 'hang-no-tool' }),
+      silence: { ms: 300, keys: [], held: () => held },
+      toolWatchdog: { timeoutMs: null, termGraceMs: 20, settleGraceMs: 20 },
+    }, { onActivity: () => { activity++; } });
+    assert.equal(result.termination?.reason, 'silence_timeout');
+    assert.ok(Date.now() - startedAt >= 1_100, 'not stopped while held');
+    assert.ok(activity > 0, 'the partial output counted as activity');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test('a human approval wait stops the clock; it restarts when the human answers', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'agent-hub-silence-human-'));
   try {

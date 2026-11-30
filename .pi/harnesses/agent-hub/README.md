@@ -1014,8 +1014,10 @@ extractor are deliberately ungated: both run while a specialist holds a permit, 
 them behind it would stall the watchdog meant to stop it.
 
 The silence rule lands as `silence_timeout` (exit 124) with partial output preserved, for
-dispatched specialists and research helpers; a nested delegate is covered by its parent's clock,
-which also sees the delegate's events. A hung child can no longer hold its parent for hours,
+dispatched specialists, research helpers and each nested delegate. A delegate's activity, tool
+progress included, also reaches its parent's clock, and a human approval wait for the parent holds
+the delegates' clocks too. The goal's automatic retry treats the tree as ended only when every
+recorded delegate's own process group is gone; a delegation record it cannot read is not proof. A hung child can no longer hold its parent for hours,
 and a child that keeps working is never stopped for time.
 
 ### Risk and scope (`set_risk_scope`)

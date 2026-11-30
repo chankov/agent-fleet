@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { holdForHuman, humanWaitOpen, noteActivity, silenceMinutes, watchActivity } from "./silence-clock.ts";
+import { holdForHuman, humanWaitOpen, noteActivity, silenceMinutes, watchActivity, watchHolds } from "./silence-clock.ts";
 
 const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -29,6 +29,17 @@ test("a human wait is open until each of its releases ran once; a release counts
 	stop();
 	assert.equal(humanWaitOpen([]), false);
 	holdForHuman(undefined)();
+});
+
+test("a hold watcher sees each wait open and end for its keys, so a delegate's clock can be held too", () => {
+	const seen: boolean[] = [];
+	const stop = watchHolds(["spec-a", "dispatch-a"], open => seen.push(open));
+	const one = holdForHuman("spec-a"), two = holdForHuman("dispatch-a");
+	holdForHuman("someone-else")();
+	one(); two();
+	stop();
+	holdForHuman("spec-a")();
+	assert.deepEqual(seen, [true, true, true, false], "open, open, still open after the first release, closed after the second; nothing after unsubscribe");
 });
 
 test("the stop message names whole minutes plainly", () => {

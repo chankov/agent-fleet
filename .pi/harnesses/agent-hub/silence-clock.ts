@@ -9,6 +9,8 @@
 
 const holds = new Map<string, number>();
 const watchers = new Map<string, Set<() => void>>();
+const holdWatchers = new Map<string, Set<() => void>>();
+const notifyHolds = (key: string) => { for (const fn of holdWatchers.get(key) ?? []) { try { fn(); } catch { /* a watcher never breaks the caller */ } } };
 
 /** Something happened on behalf of the child with this key. */
 export function noteActivity(key: string | undefined | null): void {
@@ -20,6 +22,7 @@ export function noteActivity(key: string | undefined | null): void {
 export function holdForHuman(key: string | undefined | null): () => void {
 	if (!key) return () => {};
 	holds.set(key, (holds.get(key) ?? 0) + 1);
+	notifyHolds(key);
 	let released = false;
 	return () => {
 		if (released) return;
@@ -27,6 +30,7 @@ export function holdForHuman(key: string | undefined | null): () => void {
 		const left = (holds.get(key) ?? 1) - 1;
 		if (left > 0) holds.set(key, left); else holds.delete(key);
 		noteActivity(key);
+		notifyHolds(key);
 	};
 }
 
@@ -49,6 +53,29 @@ export function watchActivity(keys: readonly string[], fn: () => void): () => vo
 			if (!set) continue;
 			set.delete(fn);
 			if (!set.size) watchers.delete(key);
+		}
+	};
+}
+
+/**
+ * Call `fn(open)` whenever a human approval wait for one of these keys opens or ends, with whether
+ * any is open now. A specialist's delegates run their own clocks in the specialist's process; the
+ * Hub mirrors the specialist's holds to them through this (dispatch-native-spawn.ts). Returns the unsubscribe.
+ */
+export function watchHolds(keys: readonly string[], fn: (open: boolean) => void): () => void {
+	const unique = [...new Set(keys.filter(Boolean))];
+	const notify = () => fn(humanWaitOpen(unique));
+	for (const key of unique) {
+		const set = holdWatchers.get(key) ?? new Set();
+		set.add(notify);
+		holdWatchers.set(key, set);
+	}
+	return () => {
+		for (const key of unique) {
+			const set = holdWatchers.get(key);
+			if (!set) continue;
+			set.delete(notify);
+			if (!set.size) holdWatchers.delete(key);
 		}
 	};
 }

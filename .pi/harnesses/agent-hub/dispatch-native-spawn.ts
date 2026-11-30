@@ -3,7 +3,8 @@ import { relative } from "node:path";
 import { PRIVATE_CONFIG_ENV } from './private-config-current-state.ts';
 import { RUNTIME_TEST_SCOPE_ENV } from "./runtime-test-check.ts";
 import { TRACE_OWNER_ENV } from "../lib/execution-trace.ts";
-import { mkdirSync, watch } from "node:fs";
+import { mkdirSync, rmSync, watch, writeFileSync } from "node:fs";
+import { watchHolds } from "./silence-clock.ts";
 import { ingestObserverManifests } from "./proactive-runtime.ts";
 import { contextPct, overWindowDiagnostic } from "./context-window.js";
 import { createShadowCoordinator } from "./drift-judge.ts";
@@ -166,6 +167,11 @@ export async function runPreparedNative(run: PreparedNativeRun): Promise<NativeS
 		} catch { observerUnavailable = true; }
 	}
 	state.driftFence = drift.fence;
+	// The specialist's delegates run their own silence clocks in its process: mirror a human approval
+	// wait for this specialist to them as a marker file in its delegation directory (delegate.ts).
+	const holdMarker = safePathWithin(run.evidenceDir, "delegations", "human-hold");
+	const mirrorHold = (open: boolean) => { try { if (open) writeFileSync(holdMarker, ""); else rmSync(holdMarker, { force: true }); } catch { /* no delegation directory: no delegates */ } };
+	const stopMirroringHolds = watchHolds([run.agentKey, run.dispatchId], mirrorHold);
 	const spawnOptions: SpawnPiAgentOptions = {
   damageRegistration:run.damageRegistration?{
    tools:run.damageRegistration.tools,
@@ -261,6 +267,8 @@ export async function runPreparedNative(run: PreparedNativeRun): Promise<NativeS
 		driftAdvisories: reconciled.driftAdvisories,
 	};
 	} finally {
+		stopMirroringHolds();
+		mirrorHold(false);
 		observerWatch?.close();
 		if (proactive && assignment && (state.killedByOperator || state.restarting)) proactive.abort(assignment.owner, assignment.attempt);
 		drift.dispose();

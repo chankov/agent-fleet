@@ -6,7 +6,7 @@ Specialists, research helpers and delegates no longer have a turn deadline. Befo
 
 - Observed activity is any line the child writes (model output, tool progress, a tool start or end) and its delegated helpers' events. A child that keeps working is never stopped for time.
 - A human approval wait for the child (Damage-Control access escalation or a System 1 damage-guard hold) stops the clock; it restarts when you answer.
-- A nested delegate has no clock of its own: a delegate that hangs leaves its parent silent, and stopping the parent stops it.
+- Each nested delegate has its own clock with the same threshold, so a hung delegate is stopped even while a sibling keeps the parent busy. Its activity, tool progress included, also counts for its parent, and a human approval wait for the parent holds the delegates' clocks too.
 - `/af-watchdog off` does not disable this rule; only the threshold can change.
 - A stopped run reports `silence_timeout` with how long nothing was observed, the threshold and the setting that changes it.
 - `agent-turn-timeout-s` is retired: the Hub ignores it with a warning and `doctor` flags it. Remove the key and use `watchdog-silence-min` if 15 minutes does not fit.

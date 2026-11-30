@@ -7,6 +7,7 @@ import { GOAL_ENTRY, restoreGoal } from "./goal-runtime.ts";
 import { GOAL_TRANSITION_ENTRY, GOAL_TRANSITION_SCHEMA, parseGoalTransition, projectTaskTransition, TASK_SCOPED_ENTRY_TYPES, type GoalTransition } from "./goal-transition.ts";
 import { createProcessState, evaluateProcessObligations, latestPendingTaskTransition, latestProcessState, processAuditRecord, TASK_TRANSITION_ENTRY_TYPE } from "./process-obligations.ts";
 import { createNoProgressGuard, RECOVER_ENTRY } from "./no-progress.ts";
+import { latestAcceptedTaskInput, TASK_INPUT_ENTRY_TYPE } from "./task-continuation.ts";
 
 const OLD = "task-old", NEW = "task-new";
 const rows: Assertion[] = [{ id: "G-1", tag: "test", text: "the API returns 200", source: "/af-goal", testCommand: "npm run api", status: "open" }];
@@ -141,3 +142,21 @@ test("with triage on and a pending input, a crash after the transition record re
 	again.restore(view.entries);
 	assert.equal(again.calls, 2);
 });
+
+test("the accepted request travels with the transition: a restart right after it gives the new task its input, not a bare continue", () => {
+	const t = transition({ acceptedInput: "Make the API return 200 for /health" });
+	const branch = [custom(TASK_INPUT_ENTRY_TYPE, { text: "the previous task's request" }), custom(GOAL_TRANSITION_ENTRY, t)];
+	assert.equal(latestAcceptedTaskInput(projectTaskTransition(branch).entries), "Make the API return 200 for /health");
+	assert.equal(latestAcceptedTaskInput(projectTaskTransition([custom(TASK_INPUT_ENTRY_TYPE, { text: "old" }), custom(GOAL_TRANSITION_ENTRY, transition())]).entries), undefined, "without it, the previous task's input is not carried over");
+	for (const bad of ["", "  ", "x".repeat(32_001), 7]) assert.equal(parseGoalTransition({ ...t, acceptedInput: bad }), null, String(bad).slice(0, 10));
+});
+
+test("carried rows are bounded by the ledger, not by a separate cap: 257 proven rows read back", () => {
+	const many: Assertion[] = Array.from({ length: 257 }, (_, i) => ({ ...rows[0], id: `G-${i + 1}`, status: "proven" as const }));
+	const big = transition({ ledger: assertionLedgerSnapshot(NEW, many), carried: many.map(row => row.id),
+		goal: createGoalRecord({ goalId: "goal-big", taskId: NEW, condition: "ship it all", source: { kind: "command", label: "/af-goal" }, assertions: many, now: 10 }) });
+	assert.deepEqual(parseGoalTransition(structuredClone(big))?.carried.length, 257);
+	assert.equal(parseGoalTransition({ ...big, carried: ["NOT-A-ROW"] }), null, "a carried id must be a row of the ledger");
+	assert.equal(parseGoalTransition({ ...big, carried: ["G-1", "G-1"] }), null, "no duplicates");
+});
+

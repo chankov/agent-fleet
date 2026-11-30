@@ -214,6 +214,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 				damageControl: safetyHarnessPath || undefined,
 				delegateExt: delegateExtPath,
 				reconSearchTimeoutMs: deps.getReconSearchTimeoutMs(),
+				silenceMs: turnBudget.silenceMs,
 				boundedOutput,
 				boundedOutputDir: safePathWithin(base.evidenceDir, "delegations", "bounded-output"),
 				deterministicTools,

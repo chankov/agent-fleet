@@ -123,7 +123,7 @@ export interface SpawnPiAgentOptions {
 	 * approval wait for one of `keys` stops the clock; it restarts when the wait ends. Same
 	 * SIGTERM→SIGKILL→settle cascade as the other terminations. null/undefined disables it.
 	 */
-	silence?: { ms: number; keys: readonly string[] } | null;
+	silence?: { ms: number; keys: readonly string[]; /** Another process's human approval wait for this child (a delegate's parent mirrors it); true stops the clock. */ held?: () => boolean } | null;
 	/** Opt-in T5 transport bound; complete original output is retained under this directory. */
 	boundedOutputDir?: string;
 }
@@ -145,6 +145,8 @@ export interface SpawnPiAgentCallbacks {
 	/** Result text is the complete textual tool payload; duration is measured in the parent process. */
 	onToolEnd?(toolName: string, toolCallId?: string, isError?: boolean, resultText?: string, durationMs?: number): void;
 	onUsage?(usage: PiUsage, source: "message_end" | "agent_end"): void;
+	/** Every chunk the child writes (its silence clock's activity, tool progress included). */
+	onActivity?(): void;
 }
 
 export interface SpawnPiAgentResult {
@@ -415,6 +417,7 @@ async function spawnPiAgentUnchecked(
 		let silenceTimer: ReturnType<typeof setTimeout> | undefined;
 		let stopWatchingActivity = () => {};
 		let lastActivity = Date.now();
+		let wasHeld = false;
 		const calls = new Map<string, ToolTimeout & { timer: ReturnType<typeof setTimeout> }>();
 
 		const clearCalls = () => {
@@ -530,7 +533,11 @@ async function spawnPiAgentUnchecked(
 				if (settled || termination) return;
 				const now = Date.now();
 				// A human deciding for this child is not silence; the clock restarts when they answer.
-				if (humanWaitOpen(silence.keys)) { lastActivity = now; arm(silence.ms); return; }
+				let held = false;
+				try { held = silence.held?.() === true; } catch { held = false; }
+				// While held, look again often; the end of a hold restarts the clock, as an answered approval does.
+				if (held || humanWaitOpen(silence.keys)) { wasHeld = true; lastActivity = now; arm(Math.min(silence.ms, 1_000)); return; }
+				if (wasHeld) { wasHeld = false; lastActivity = now; arm(silence.ms); return; }
 				const quietMs = now - lastActivity;
 				if (quietMs < silence.ms) { arm(silence.ms - quietMs); return; }
 				terminate("silence_timeout");
@@ -656,6 +663,7 @@ async function spawnPiAgentUnchecked(
 		proc.stdout!.on("data", (chunk: string) => {
 			// Any line the child writes is observed activity (watchdog-silence-pi.integration.test.ts).
 			lastActivity = Date.now();
+			try { cbs.onActivity?.(); } catch { /* a listener never breaks the stream */ }
 			buffer += chunk;
 			const lines = buffer.split("\n");
 			buffer = lines.pop() || "";
