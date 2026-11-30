@@ -191,3 +191,13 @@ test("resume after a checklist change works once the confirmed checklist is back
 	await handleGoalCommand("resume", ctx, ports);
 	assert.equal(store.current()?.status, "active", "restored rows plus an added one resume");
 });
+
+test("/af-goal status writes every dynamic field as one line", () => {
+	const rows: Assertion[] = [{ id: "AF-1\u001b[2K", tag: "test", text: "first\nAF-9  forged row", source: "s", status: "open" }];
+	const paused = pausedGoal(goal({ condition: "ship it" }), "needs_human", "waiting on AF-1\nforged: line", 1);
+	const text = goalStatusText(paused, evaluateGoal({ assertions: rows, verdict, taskId: TASK, revision: REV }), 2);
+	assert.doesNotMatch(text, /\u001b/);
+	assert.ok(!text.split("\n").some(line => line.startsWith("forged") || /^\s*\S\s+AF-9/.test(line)), "no forged lines");
+	assert.match(text, /AF-1 {2}first AF-9 forged row/);
+	assert.match(text, /^Why: waiting on AF-1 forged: line$/m);
+});

@@ -26,7 +26,8 @@ export function parseGoalRecord(data: any): GoalRecord | null {
 	if (!data || typeof data !== "object" || Array.isArray(data) || data.schema !== GOAL_SCHEMA) return null;
 	if (!text(data.goalId, 128) || !text(data.taskId, 128) || !text(data.condition, GOAL_CONDITION_MAX_CHARS)) return null;
 	if (!data.source || !SOURCES.includes(data.source.kind) || typeof data.source.label !== "string" || data.source.label.length > 512) return null;
-	if (!Array.isArray(data.confirmedIds) || !data.confirmedIds.every((id: unknown) => text(id, 256)) || new Set(data.confirmedIds).size !== data.confirmedIds.length) return null;
+	// Ids are unique the way the ledger resolves them: update_assertion and the ledger restore ignore case.
+	if (!Array.isArray(data.confirmedIds) || !data.confirmedIds.every((id: unknown) => text(id, 256)) || new Set(data.confirmedIds.map((id: string) => id.toLowerCase())).size !== data.confirmedIds.length) return null;
 	if (typeof data.checklistDigest !== "string" || !HEX64.test(data.checklistDigest) || !STATUSES.includes(data.status)) return null;
 	if (data.pause !== undefined && (!data.pause || !PAUSES.includes(data.pause.reason) || typeof data.pause.detail !== "string" || data.pause.detail.length > 2048)) return null;
 	if ((data.status === "paused") !== (data.pause !== undefined)) return null;
@@ -48,7 +49,7 @@ const isGoalEntry = (row: any) => row?.type === "custom" && row.customType === G
  * A goal that was active comes back paused: a resumed session starts no turn
  * on its own.
  */
-export function restoreGoal(branch: readonly unknown[], taskId: string, now: number): GoalRestore {
+export function restoreGoal(branch: readonly unknown[], taskId: string, now: number, why = "The session was resumed; run /af-goal resume to continue."): GoalRestore {
 	let latest: unknown, found = false;
 	for (let i = branch.length - 1; i >= 0; i--) if (isGoalEntry(branch[i])) { latest = (branch[i] as any).data; found = true; break; }
 	if (!found) return { status: "none", goal: null };
@@ -56,7 +57,7 @@ export function restoreGoal(branch: readonly unknown[], taskId: string, now: num
 	if (!goal) return { status: "corrupt", goal: null, diagnostic: "The latest saved Hub goal is unreadable or has an unknown schema; no goal was restored and no older one is used. Set the goal again with /af-goal." };
 	if (goal.taskId !== taskId) return { status: "foreign_task", goal: null };
 	if (goal.status !== "active") return { status: "restored", goal };
-	return { status: "restored", goal: pausedGoal(goal, "session_resumed", "The session was resumed; run /af-goal resume to continue.", now), pausedOnResume: true };
+	return { status: "restored", goal: pausedGoal(goal, "session_resumed", why, now), pausedOnResume: true };
 }
 
 export interface GoalStorePorts {
@@ -87,8 +88,8 @@ export function createGoalStore(ports: GoalStorePorts) {
 		return { ok: true, goal: copy };
 	}
 	/** Session start, after the task identity is established. Returns a diagnostic for the human, if any. */
-	function restore(branch: readonly unknown[], taskId: string): string | null {
-		const restored = restoreGoal(branch, taskId, ports.now());
+	function restore(branch: readonly unknown[], taskId: string, why?: string): string | null {
+		const restored = restoreGoal(branch, taskId, ports.now(), why);
 		if (!restored.goal) { adopt(null); return restored.diagnostic ?? null; }
 		// Pausing is the safe direction: adopt it even if the journal refuses the record.
 		if (!restored.pausedOnResume) adopt(restored.goal); else commit(restored.goal, { adoptOnFailure: true });
@@ -208,8 +209,8 @@ export function goalQuestion(input: { condition: string; source: GoalSource; ass
 		bg ? "Checklist (от assertion ledger-а):" : "Checklist (from the assertion ledger):",
 		...shown,
 		bg ? "Плюс процесните изисквания: acceptance и review." : "Plus the process obligations: acceptance and review.",
-		bg ? "Goal-ът е изпълнен, когато всеки ред е доказан за текущия revision и процесът е приет. Решава записаното състояние, не модел. Само ти можеш да го паузираш, възобновиш или изчистиш (/af-goal)."
-			: "The goal is met when every row is proven for the current revision and the process is accepted. Recorded state decides, not a model. Only you can pause, resume or clear it (/af-goal).",
+		bg ? "Goal-ът е изпълнен, когато всеки ред е доказан за текущия revision и процесът е приет. Решава записаното състояние, не модел. Hub-ът го паузира, когато не може да продължи, а operator-ът може да го паузира; само ти можеш да го възобновиш или изчистиш (/af-goal)."
+			: "The goal is met when every row is proven for the current revision and the process is accepted. Recorded state decides, not a model. The Hub pauses it when it cannot go on and the operator may pause it; only you can resume or clear it (/af-goal).",
 		...(input.replaces ? [bg ? `Това заменя текущия goal: "${clip(goalConditionText(input.replaces.condition), 200)}".` : `This replaces the current goal: "${clip(goalConditionText(input.replaces.condition), 200)}".`] : []),
 		`goal-request:${input.requestId}`,
 	].join("\n");
@@ -250,7 +251,7 @@ export function createGoalController(ports: GoalControllerPorts) {
 		const taskId = ports.taskId(), digest = checklistDigest(assertions), requestId = ports.newId();
 		// The record must be storable before the human is asked, or their Yes is wasted.
 		if (!parseGoalRecord(createGoalRecord({ goalId: requestId, taskId, condition, source: input.source, assertions, now: ports.now() })))
-			return { status: "refused", reason: "invalid_checklist", message: `No goal was proposed: the checklist cannot be stored as a goal (assertion ids must be unique and at most 256 characters). Fix the ledger with set_assertions, then propose again.` };
+			return { status: "refused", reason: "invalid_checklist", message: `No goal was proposed: the checklist cannot be stored as a goal (assertion ids must be unique, ignoring case, and at most 256 characters). Fix the ledger with set_assertions, then propose again.` };
 		const replaces = isLiveGoal(ports.store.current()) ? ports.store.current() : null;
 		const question = goalQuestion({ condition, source: input.source, assertions, replaces, requestId, language: ports.language() });
 		const controller = new AbortController(), abort = () => controller.abort();
@@ -306,39 +307,69 @@ export interface GoalLoopPorts {
  * turn requested from agent_settled and its queue API cannot see it, so the loop
  * keeps its own flag and clears it only when its message reaches input.
  */
+/** The loop numbers each follow-up on its first line, so input can tell the current one from a stale one. */
+const FOLLOW_UP_TAG = new RegExp(`^${GOAL_CONTINUATION_MARKER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(follow-up (\\d+)\\)`);
+const tagFollowUp = (message: string, seq: number): string => message.replace(GOAL_CONTINUATION_MARKER, `${GOAL_CONTINUATION_MARKER} (follow-up ${seq})`);
+
 export function createGoalLoop(ports: GoalLoopPorts) {
 	let outstanding = false, goalTurn = false;
 	// settling: inside the Hub's agent_settled, whose goal step evaluates anyway.
 	// ownAbort: the settling run was aborted by the Hub itself, for compaction.
 	// carried: the goal's own turn ended in a wait (compaction); the turn that
 	// continues it settles as that goal turn, so the no-progress count sees it.
-	// runs: agent_start count, so a follow-up that never started can be told apart.
-	let settling = false, ownAbort = false, recheckQueued = false, carried = false, runs = 0;
+	// runs: agent_start count; running: a run is active (agent_start until its settle ends).
+	// pendingGoalId/pendingSeq: the outstanding follow-up belongs to this goal and send;
+	// admittedSeq/startedSeq: that send reached input / started its own run.
+	let settling = false, ownAbort = false, recheckQueued = false, waitRecheckQueued = false, carried = false, runs = 0, running = false;
+	let pendingGoalId: string | null = null, sendSeq = 0, pendingSeq = 0, admittedSeq = 0, startedSeq = 0;
 	// Unref'd: a pending check never keeps a print-mode Pi process alive.
 	const schedule = ports.schedule ?? ((fn: () => void, ms: number) => { const timer = setTimeout(fn, ms); (timer as { unref?: () => void }).unref?.(); return timer; });
 	const startCheckMs = ports.startCheckMs ?? 30_000;
 	/**
 	 * Pi starts the follow-up asynchronously and reports a failure only to its own error
-	 * log, so a follow-up that never starts a run (it was dropped, or it failed after
-	 * input) would leave the goal active with nothing running. Once Pi is idle and no run
-	 * has started since the send, the goal pauses.
+	 * log, so a follow-up that never starts its own run (it was dropped, or it failed after
+	 * input) would leave the goal active with nothing running. Another run starting first
+	 * (a queued peer turn) does not count. Once Pi is idle, the goal pauses.
 	 */
-	function watchStart(ctx: ExtensionContext, goalId: string): void {
-		const since = runs;
+	function watchStart(ctx: ExtensionContext, goalId: string, seq: number): void {
 		const check = (): void => {
 			const goal = ports.store.current();
-			if (runs !== since || goal?.goalId !== goalId || goal.status !== "active" || (!outstanding && !goalTurn)) return;
+			if (startedSeq >= seq || sendSeq !== seq || goal?.goalId !== goalId || goal.status !== "active" || (!outstanding && !goalTurn)) return;
 			if (settling || !ctx.isIdle() || ports.compacting?.(ctx)) { schedule(check, startCheckMs); return; }
-			outstanding = false; goalTurn = false;
+			outstanding = false; goalTurn = false; pendingGoalId = null;
 			ports.store.commit(pausedGoal(goal, "blocked", "The follow-up turn did not start (Pi reported an error or dropped it). Fix the cause, then /af-goal resume.", ports.now()), { adoptOnFailure: true });
 			ports.notify(ctx, "Hub goal paused: its follow-up turn did not start.", "warning");
 		};
 		schedule(check, startCheckMs);
 	}
+	/** Evaluate again once the current event is done (outside agent_settled, whose own step evaluates). */
+	function queueRecheck(ctx: ExtensionContext): void {
+		if (settling || recheckQueued) return;
+		recheckQueued = true;
+		schedule(() => { recheckQueued = false; if (!settling) kick(ctx); }, 0);
+	}
+	/**
+	 * A wait for compaction or its recovery turn ends with an event, but a recovery turn
+	 * that fails before it starts sends none. If no run has started by then, look again.
+	 */
+	function recheckAfterWait(ctx: ExtensionContext): void {
+		if (waitRecheckQueued) return;
+		waitRecheckQueued = true;
+		const since = runs;
+		schedule(() => { waitRecheckQueued = false; if (runs === since && !settling) kick(ctx); }, startCheckMs);
+	}
 	function apply(decision: GoalSettleDecision, ctx: ExtensionContext): void {
 		if (decision.kind === "commit") {
-			const saved = ports.store.commit(decision.goal, { adoptOnFailure: true });
-			ports.notify(ctx, saved.ok ? decision.notice : `${decision.notice} ${saved.message}`, decision.goal.status === "achieved" ? "info" : "warning");
+			// Pausing or ending a goal only removes authority and holds in memory; an
+			// achievement is a result and counts only once it is journaled.
+			const achieved = decision.goal.status === "achieved";
+			const saved = ports.store.commit(decision.goal, { adoptOnFailure: !achieved });
+			if (achieved && !saved.ok) {
+				ports.store.commit(pausedGoal(decision.goal, "blocked", `The goal is met, but the achievement could not be journaled (${saved.message}). Fix the session journal, then /af-goal resume.`, ports.now()), { adoptOnFailure: true });
+				ports.notify(ctx, `Hub goal paused: the achievement could not be journaled. ${saved.message}`, "error");
+				return;
+			}
+			ports.notify(ctx, saved.ok ? decision.notice : `${decision.notice} ${saved.message}`, achieved ? "info" : "warning");
 			return;
 		}
 		if (decision.kind !== "continue") return;
@@ -349,10 +380,10 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 			ports.notify(ctx, `Hub goal paused: ${saved.message}`, "error");
 			return;
 		}
-		outstanding = true;
-		try { ports.send(decision.message, ctx); watchStart(ctx, saved.goal.goalId); }
+		outstanding = true; pendingGoalId = saved.goal.goalId; pendingSeq = ++sendSeq;
+		try { ports.send(tagFollowUp(decision.message, pendingSeq), ctx); watchStart(ctx, saved.goal.goalId, pendingSeq); }
 		catch (error) {
-			outstanding = false;
+			outstanding = false; pendingGoalId = null;
 			ports.store.commit(pausedGoal(saved.goal, "blocked", `The follow-up turn could not start (${error instanceof Error ? error.message : String(error)}).`, ports.now()), { adoptOnFailure: true });
 			ports.notify(ctx, "Hub goal paused: the follow-up turn could not start.", "error");
 		}
@@ -366,7 +397,7 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 		const decision = decideGoalSettle({ goal, taskId: ports.taskId(), assertions: ports.assertions(), evaluation: state.evaluation, verdict: state.verdict,
 			fingerprint: state.fingerprint, aborted: aborted && !ownAbort, goalTurn: wasGoalTurn, outstanding, compacting: ports.compacting?.(ctx) === true,
 			revisionObservable: state.revisionObservable, block: ports.block(), now: ports.now() });
-		if (decision.kind === "wait") carried = wasGoalTurn;
+		if (decision.kind === "wait") { carried = wasGoalTurn; if (!outstanding) recheckAfterWait(ctx); }
 		apply(decision, ctx);
 	}
 	const kick = (ctx: ExtensionContext): void => { if (ctx.isIdle()) settle(ctx, false); };
@@ -375,41 +406,73 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 		/** A goal that became active while the Hub is idle is evaluated now. */
 		kick,
 		/** The human activated or resumed the goal: a follow-up that never arrived is not waited for. */
-		activated(ctx: ExtensionContext): void { outstanding = false; kick(ctx); },
-		/** Every run emits agent_start. */
-		agentStart(): void { runs++; },
+		activated(ctx: ExtensionContext): void { outstanding = false; pendingGoalId = null; kick(ctx); },
+		/** Every run emits agent_start; the first one after the follow-up reached input is its own. */
+		agentStart(): void { runs++; running = true; if (goalTurn && admittedSeq > startedSeq) startedSeq = admittedSeq; },
+		/** A run is active: agent_start happened and its settlement has not ended. */
+		runActive: (): boolean => running,
+		/**
+		 * A settlement step before the goal's own threw, so the goal step never ran. The goal
+		 * would stay active with nothing running: pause it and name the failure.
+		 */
+		settleFailed(ctx: ExtensionContext, error: unknown): void {
+			goalTurn = false; carried = false;
+			const goal = ports.store.current();
+			if (!isLiveGoal(goal) || goal.status !== "active") return;
+			const reason = error instanceof Error ? error.message : String(error);
+			ports.store.commit(pausedGoal(goal, "blocked", `Turn settlement failed (${reason}). Look at the Hub's error, then /af-goal resume.`, ports.now()), { adoptOnFailure: true });
+			ports.notify(ctx, "Hub goal paused: the turn's settlement failed.", "error");
+		},
 		/** The Hub's agent_settled starts; `ownInterrupt` is the Hub's own compaction abort. */
 		beginSettle(ownInterrupt: boolean): void { settling = true; ownAbort = ownInterrupt; },
-		endSettle(): void { settling = false; ownAbort = false; },
+		endSettle(): void { settling = false; ownAbort = false; running = false; },
 		/**
 		 * A compaction finished or failed. Pi refuses a prompt submitted during compaction
 		 * before any input handler runs, so a continuation sent then never reaches onInput.
 		 * A compaction outside agent_settled has no settle after it, so the goal is
 		 * evaluated once the event is done, unless Pi retries the prompt itself.
 		 */
+		/**
+		 * A compaction failed for a real error (not cancelled, not retried by Pi). The
+		 * context is still full, so an active goal pauses instead of sending again.
+		 */
+		compactionFailed(ctx: ExtensionContext, error: string): void {
+			outstanding = false; pendingGoalId = null;
+			const goal = ports.store.current();
+			if (!isLiveGoal(goal) || goal.status !== "active") return;
+			ports.store.commit(pausedGoal(goal, "blocked", `Context compaction failed (${clean(error, 300)}); run /compact or switch to a larger-context model, then /af-goal resume.`, ports.now()), { adoptOnFailure: true });
+			ports.notify(ctx, "Hub goal paused: context compaction failed.", "warning");
+		},
+		/** The session moved to another leaf: a follow-up sent on the old branch is not this branch's. */
+		branchChanged(): void { outstanding = false; pendingGoalId = null; goalTurn = false; carried = false; },
 		compacted(ctx?: ExtensionContext, willRetry = false): void {
-			outstanding = false;
-			if (!ctx || willRetry || settling || recheckQueued) return;
-			recheckQueued = true;
-			schedule(() => { recheckQueued = false; if (!settling) kick(ctx); }, 0);
+			outstanding = false; pendingGoalId = null;
+			if (ctx && !willRetry) queueRecheck(ctx);
 		},
 		/**
 		 * Called from the Hub input handler with the action it chose. Returns the action
 		 * to use: a continuation whose goal is no longer active is dropped here.
 		 */
-		onInput(text: string, source: string, action: "continue" | "handled"): "continue" | "handled" {
+		onInput(text: string, source: string, action: "continue" | "handled", ctx?: ExtensionContext): "continue" | "handled" {
 			if (source === "extension" && text.startsWith(GOAL_CONTINUATION_MARKER)) {
-				outstanding = false;
+				// Only the outstanding follow-up, of the goal that is active now, is admitted. A
+				// deferred one from a goal that was replaced, or paused and resumed, is dropped;
+				// an older one never clears the wait for the newer.
+				const seq = Number(FOLLOW_UP_TAG.exec(text)?.[1] ?? 0);
+				if (seq === 0 || seq !== pendingSeq || pendingGoalId === null) return "handled";
+				const current = ports.store.current();
+				const mine = current?.goalId === pendingGoalId && current.status === "active";
+				outstanding = false; pendingGoalId = null;
 				if (action === "handled") return action;
-				if (ports.store.current()?.status !== "active") return "handled";
-				goalTurn = true;
+				if (!mine) { if (ctx && current?.status === "active") queueRecheck(ctx); return "handled"; }
+				admittedSeq = pendingSeq; goalTurn = true;
 				return "continue";
 			}
 			if (source !== "extension") {
 				// The human spoke: what follows is not the goal's own turn, the no-progress
 				// count starts over, and a continuation that never arrived is not waited for.
 				if (action === "continue") goalTurn = false;
-				outstanding = false; carried = false;
+				outstanding = false; carried = false; pendingGoalId = null;
 				const goal = ports.store.current();
 				if (isLiveGoal(goal) && goal.unchangedTurns > 0) ports.store.commit({ ...goal, unchangedTurns: 0, updatedAt: ports.now() }, { adoptOnFailure: goal.status === "paused" });
 				ports.humanInput?.();

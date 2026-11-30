@@ -178,7 +178,7 @@ test("one question with two options shows condition, source and checklist", asyn
 	const { id, question } = h.asked[0];
 	assert.deepEqual(question.options, ["Yes — pursue this goal", "No"]);
 	assert.deepEqual([question.allowMultiple, question.allowFreeform, question.allowComment], [false, false, false]);
-	for (const part of ['Condition: "all tests pass"', "Source: your message in the Hub", "- AF-1 (test) npm test passes", "acceptance and review", "Only you can pause, resume or clear it", `goal-request:${id}`]) assert.ok(question.context.includes(part), part);
+	for (const part of ['Condition: "all tests pass"', "Source: your message in the Hub", "- AF-1 (test) npm test passes", "acceptance and review", "The Hub pauses it when it cannot go on and the operator may pause it; only you can resume or clear it", `goal-request:${id}`]) assert.ok(question.context.includes(part), part);
 	assert.deepEqual(h.waits, [`start:${id}`, `end:${id}:true`]);
 	const bg = goalQuestion({ condition: "x", source: { kind: "command", label: "/af-goal" }, assertions: ledger, replaces: null, requestId: "r", language: "Bulgarian" });
 	assert.deepEqual(bg.options, ["Да — преследвай този goal", "Не"]);
@@ -435,7 +435,7 @@ test("an automatic turn never lifts a no-progress fence: only human input reache
 	const early = accepted.indexOf('if ((source === "extension" && !replayed) || !text.trim()) return;');
 	const release = accepted.indexOf("noProgress.releaseUserInterrupts()");
 	assert.ok(early > 0 && release > early, "extension input returns before the interrupt release");
-	assert.match(source, /return \{ action: goalLoop\.onInput\(event\.text \?\? "", event\.source, outcome\.action\) \};/);
+	assert.match(source, /return \{ action: goalLoop\.onInput\(event\.text \?\? "", event\.source, outcome\.action, ctx\) \};/);
 });
 
 // ── Provenance (PLAN-af-goal task 11) ────────────────────────────────────────
@@ -552,10 +552,10 @@ test("session start does not refresh capabilities before the session's own resto
 	const ready = source.indexOf("goalSessionReady = true;");
 	assert.ok(restore > 0 && ready > restore, "ready only after the capability restore and apply");
 	assert.match(source, /resetBudgets: \(\) => \{ hubCapture\.reset\(\); goalSessionReady = false; goalStore\.reset\(\);/);
-	assert.match(source, /if \(pressureRootState\.automaticPending \|\| pressureRootState\.automaticRunning\) return "Context compaction is running, so the request was not sent\./);
+	assert.match(source, /if \(pressureRootState\.automaticPending \|\| pressureRootState\.automaticRunning \|\| \(!ctx\.isIdle\(\) && !goalLoop\.runActive\(\)\)\) return "Context compaction is running, so the request was not sent\./);
 });
 
-import { createContextPressureLifecycle, createContextPressureRootState } from "./lifecycle/context-pressure.ts";
+import { createContextPressureLifecycle, createContextPressureRootState, RECOVERY_TURN_START_MS } from "./lifecycle/context-pressure.ts";
 
 function compactionLoop(over: { compacting?: () => boolean; idle?: () => boolean } = {}) {
 	const { s } = store();
@@ -644,7 +644,7 @@ test("the Hub wires the goal around compaction and shows only a goal it achieved
 	assert.match(source, /beginGoalTurn: \(\) => goalLoop\.beginSettle\(pressureLifecycle\.ownInterrupt\(\)\),/);
 	assert.match(source, /endGoalTurn: \(\) => \{ goalWatchdogTurn = false; goalLoop\.endSettle\(\); \},/);
 	assert.match(source, /pi\.on\("session_compact", async \(event, ctx\) => \{\n(?:\t\t\/\/ [^\n]+\n)+\t\tgoalLoop\.compacted\(ctx, event\.willRetry === true\);/);
-	assert.match(source, /pi\.on\("session_compact_failed", async \(event, ctx\) => \{ goalLoop\.compacted\(ctx, event\.willRetry === true\); \}\);/);
+	assert.match(source, /if \(!event\.aborted && !event\.willRetry && event\.errorMessage\) goalLoop\.compactionFailed\(ctx, event\.errorMessage\);\n\t\telse goalLoop\.compacted\(ctx, event\.willRetry === true\);/);
 	assert.match(source, /if \(pressureRootState\.pressure\.phase === "failed"\) return \{ reason: "compaction_failed",/);
 	assert.match(source, /if \(goal\?\.status === "achieved" && lastAdoptedGoal\?\.goalId === goal\.goalId && lastAdoptedGoal\.status !== "achieved"\) achievedGoalShown = goal\.goalId;/);
 });
@@ -762,4 +762,168 @@ test("the Hub counts runs for the goal and lets activation clear a missing follo
 	assert.match(source, /beforeAgentPresence: \(\) => \{ pressureLifecycle\.agentStart\(\); goalLoop\.agentStart\(\); turnHandlers\.beforeAgentPresence\(\); \},/);
 	assert.match(source, /afterActivation: ctx => goalLoop\.activated\(ctx\),/);
 	assert.match(source, /assertions: \(\) => assertions,\n\t\tafterActivation:/);
+});
+
+// ── External review fixes ────────────────────────────────────────────────────
+
+test("a deferred follow-up is admitted only as the outstanding one of the goal it was sent for", () => {
+	const h = watchedLoop();
+	h.loop.settle(h.ctx, false);
+	assert.match(h.sent[0], /^\[Hub goal — not met\] \(follow-up 1\) Human-confirmed condition:/);
+	assert.equal(h.loop.onInput("[Hub goal — not met] untagged", "extension", "continue", h.ctx), "handled", "untagged text is never the goal's own");
+	assert.equal(h.loop.outstanding(), true, "and it does not clear the wait");
+	// The human confirmed another goal while the follow-up was deferred.
+	h.s.commit(goal({ goalId: "g-2" }));
+	assert.equal(h.loop.onInput(h.sent[0], "extension", "continue", h.ctx), "handled");
+	const recheck = h.scheduled.find(entry => entry.ms === 0);
+	assert.ok(recheck, "the goal that is active now is evaluated instead");
+	recheck.fn();
+	assert.match(h.sent[1], /\(follow-up 2\)/);
+	assert.equal(h.loop.onInput(h.sent[0], "extension", "continue", h.ctx), "handled", "an older follow-up never clears the newer one's wait");
+	assert.equal(h.loop.outstanding(), true);
+	assert.equal(h.loop.onInput(h.sent[1], "extension", "continue", h.ctx), "continue");
+	// Paused and resumed: activation forgets the old follow-up.
+	const r = watchedLoop();
+	r.loop.settle(r.ctx, false);
+	r.loop.activated(r.ctx);
+	assert.equal(r.loop.onInput(r.sent[0], "extension", "continue", r.ctx), "handled");
+	assert.equal(r.loop.onInput(r.sent[1], "extension", "continue", r.ctx), "continue");
+});
+
+test("another run starting first does not disarm the follow-up watchdog", () => {
+	const h = watchedLoop();
+	h.loop.settle(h.ctx, false);
+	// A queued peer turn runs and settles before the goal's follow-up is processed.
+	h.loop.agentStart();
+	h.loop.beginSettle(false); h.loop.settle(h.ctx, false); h.loop.endSettle();
+	assert.equal(h.sent.length, 1, "the goal still waits for its own follow-up");
+	// The follow-up reaches input, then fails before its run starts.
+	h.loop.onInput(h.sent[0], "extension", "continue", h.ctx);
+	h.scheduled.find(entry => entry.ms === 30_000)!.fn();
+	assert.deepEqual([h.s.current()?.status, h.s.current()?.pause?.reason], ["paused", "blocked"]);
+	// Its own run starting does disarm it.
+	const ok = watchedLoop();
+	ok.loop.settle(ok.ctx, false);
+	ok.loop.agentStart();
+	ok.loop.onInput(ok.sent[0], "extension", "continue", ok.ctx);
+	ok.loop.agentStart();
+	ok.scheduled.find(entry => entry.ms === 30_000)!.fn();
+	assert.equal(ok.s.current()?.status, "active");
+});
+
+test("a wait for a recovery turn that never starts is looked at again", () => {
+	let compacting = true;
+	const h = watchedLoop({ compacting: () => compacting });
+	h.loop.settle(h.ctx, false);
+	assert.equal(h.sent.length, 0);
+	const later = h.scheduled.find(entry => entry.ms === 30_000);
+	assert.ok(later, "a bounded re-check after the wait");
+	compacting = false;
+	later.fn();
+	assert.equal(h.sent.length, 1);
+	// A run that starts meanwhile settles the goal itself.
+	const busy = watchedLoop({ compacting: () => true });
+	busy.loop.settle(busy.ctx, false);
+	busy.loop.agentStart();
+	busy.scheduled.find(entry => entry.ms === 30_000)!.fn();
+	assert.equal(busy.sent.length, 0);
+});
+
+test("context pressure stops reporting a recovery turn that has not started after its bound", () => {
+	const root = createContextPressureRootState();
+	const lifecycle = createContextPressureLifecycle({ getState: () => root, setPressure: value => { root.pressure = value; }, getCurrentContext: () => undefined as never, appendEntry() {},
+		sendUserMessage() {}, resolveCapabilities() {}, applyWorkMode() {}, modelWorkBlocked: () => false });
+	root.deferredInputs.push({ text: "later" } as never);
+	const realNow = Date.now;
+	let now = 1_000_000;
+	Date.now = () => now;
+	try {
+		lifecycle.replayDeferred();
+		assert.equal(lifecycle.recoveryTurnPending(), true);
+		now += RECOVERY_TURN_START_MS;
+		assert.equal(lifecycle.recoveryTurnPending(), false, "a replay that never started does not hold the goal forever");
+	} finally { Date.now = realNow; }
+});
+
+test("an achievement counts only once it is journaled", () => {
+	let fail = false;
+	const s = createGoalStore({ append: () => { if (fail) throw new Error("disk full"); }, now: () => 1 });
+	const proven: Assertion[] = [{ ...ledger[0], status: "proven", evidence: "npm test: 1/1 pass", evidenceTaskId: TASK, evidenceRevision: "r" }];
+	const accepted = { accepted: true, currentStage: "review" as const, admissibleNextAction: "none", obligations: { risk: { status: "satisfied" as const }, acceptance: { status: "satisfied" as const }, review: { status: "satisfied" as const }, plan: { status: "satisfied" as const } } };
+	const notes: Array<[string, string]> = [];
+	const loop = createGoalLoop({ store: s, taskId: () => TASK, assertions: () => proven, block: () => null,
+		evaluate: () => { const evaluation = evaluateGoal({ assertions: proven, verdict: accepted, taskId: TASK, revision: "r" }); return { evaluation, verdict: accepted, fingerprint: "f".repeat(64), revisionObservable: true }; },
+		send() {}, notify: (_ctx, message, level) => notes.push([level, message]), now: () => 2, schedule() {} });
+	s.commit(createGoalRecord({ goalId: "g-1", taskId: TASK, condition: "c", source: { kind: "command", label: "/af-goal" }, assertions: proven, now: 1 }));
+	fail = true;
+	loop.settle({ isIdle: () => true } as never, false);
+	assert.deepEqual([s.current()?.status, s.current()?.pause?.reason], ["paused", "blocked"]);
+	assert.match(s.current()!.pause!.detail, /achievement could not be journaled/);
+	assert.equal(notes.at(-1)![0], "error");
+});
+
+test("a failed settlement step pauses an active goal instead of leaving it idle", async () => {
+	const h = watchedLoop();
+	h.loop.settleFailed(h.ctx, new Error("pressure exploded"));
+	assert.deepEqual([h.s.current()?.status, h.s.current()?.pause?.reason], ["paused", "blocked"]);
+	assert.match(h.s.current()!.pause!.detail, /Turn settlement failed \(pressure exploded\)/);
+	const order: string[] = [];
+	const handlers = createTurnLifecycleHandlers({
+		finishMonitorTurn() {}, settlePeerTurn: async () => { throw new Error("peer failed"); }, settlePressure: async () => {}, dispatchQueuedPeerTurn: () => order.push("queued"),
+		goalSettleFailed: (_ctx: unknown, error: Error) => order.push(`failed:${error.message}`), settleGoal: () => { order.push("goal"); }, endGoalTurn: () => order.push("end"),
+	} as never);
+	await assert.rejects(() => handlers.agentSettled({} as never, false), /peer failed/);
+	assert.deepEqual(order, ["failed:peer failed", "end"]);
+});
+
+test("a real compaction failure pauses an active goal; a cancelled one only re-checks", () => {
+	const h = watchedLoop();
+	h.loop.compactionFailed(h.ctx, "context too large\u001b[31m");
+	assert.deepEqual([h.s.current()?.status, h.s.current()?.pause?.reason], ["paused", "blocked"]);
+	assert.match(h.s.current()!.pause!.detail, /^Context compaction failed \(context too large ?\[31m\);/);
+});
+
+test("/tree restores the goal from the branch it moved to", () => {
+	const branch = [entry(goal({ status: "active" }))];
+	const moved = restoreGoal(branch, TASK, 9, "You moved in the session tree; run /af-goal resume to continue on this branch.");
+	assert.deepEqual([moved.goal?.status, moved.goal?.pause?.detail], ["paused", "You moved in the session tree; run /af-goal resume to continue on this branch."]);
+	assert.equal(restoreGoal([], TASK, 9).goal, null, "a branch without the confirmation has no goal");
+	const h = watchedLoop();
+	h.loop.settle(h.ctx, false);
+	h.loop.branchChanged();
+	assert.equal(h.loop.outstanding(), false);
+	assert.equal(h.loop.onInput(h.sent[0], "extension", "continue", h.ctx), "handled", "a follow-up from the old branch is not this branch's");
+	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+	assert.match(source, /pi\.on\("session_tree", async \(_event, ctx\) => \{\n(?:\t\t\/\/ [^\n]+\n)*\t\tgoalLoop\.branchChanged\(\);\n\t\tconst notice = goalStore\.restore\(ctx\.sessionManager\.getBranch\?\.\(\) \?\? \[\], noProgress\.taskId\(\), "You moved in the session tree;/);
+});
+
+test("settlement observes the workspace afresh; the display may reuse its memo", () => {
+	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+	assert.match(source, /evaluate: \(\) => goalState\(true\), block: goalBlock,/);
+	assert.match(source, /if \(!fresh && goalStateMemo && now - goalStateMemo\.at < 1000/);
+	assert.match(source, /goalSettleFailed: \(ctx, error\) => goalLoop\.settleFailed\(ctx, error\),/);
+});
+
+test("confirmed ids are unique ignoring case, like the ledger", async () => {
+	assert.equal(parseGoalRecord({ ...goal(), confirmedIds: ["AF-1", "af-1"] }), null);
+	const h = harness({ ledger: [ledger[0], { ...ledger[0], id: "af-1", text: "other" }] });
+	const result = await h.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx);
+	assert.deepEqual([(result as any).reason, h.asked.length], ["invalid_checklist", 0]);
+});
+
+test("a failed accounting append sends nothing and pauses the goal", () => {
+	const { s } = store();
+	let fail = false;
+	const failing = createGoalStore({ append: () => { if (fail) throw new Error("disk full"); }, now: () => 1 });
+	void s;
+	const sent: string[] = [];
+	const verdictOpen = { accepted: false, currentStage: "review" as const, admissibleNextAction: "x", obligations: { risk: { status: "satisfied" as const }, acceptance: { status: "satisfied" as const }, review: { status: "open" as const }, plan: { status: "satisfied" as const } } };
+	const loop = createGoalLoop({ store: failing, taskId: () => TASK, assertions: () => ledger, block: () => null,
+		evaluate: () => { const evaluation = evaluateGoal({ assertions: ledger, verdict: verdictOpen, taskId: TASK, revision: "r" }); return { evaluation, verdict: verdictOpen, fingerprint: "f".repeat(64), revisionObservable: true }; },
+		send: message => { sent.push(message); }, notify() {}, now: () => 2, schedule() {} });
+	failing.commit(goal());
+	fail = true;
+	loop.settle({ isIdle: () => true } as never, false);
+	assert.deepEqual([sent.length, failing.current()?.status, failing.current()?.pause?.reason, loop.outstanding()], [0, "paused", "blocked", false]);
+	assert.match(failing.current()!.pause!.detail, /progress could not be journaled/);
 });

@@ -3,6 +3,7 @@ import { Type } from "@sinclair/typebox";
 import { Text } from "@mariozechner/pi-tui";
 import type { GoalProposal } from "../goal-runtime.ts";
 import { GOAL_CONDITION_MAX_CHARS } from "../goal.ts";
+import { safeTerminalText } from "../../lib/fleet-strip-view.ts";
 
 export interface GoalToolPorts {
 	propose(condition: string, ctx: ExtensionContext, signal?: AbortSignal): Promise<GoalProposal>;
@@ -35,7 +36,7 @@ export function registerGoalTools(pi: ExtensionAPI, ports: GoalToolPorts): void 
 			return { content: [{ type: "text", text: result.message }], details: { status: result.status, ...("reason" in result ? { reason: result.reason } : {}) } };
 		},
 		renderCall(args, theme) {
-			const condition = String((args as { condition?: unknown }).condition ?? "");
+			const condition = safeTerminalText((args as { condition?: unknown }).condition);
 			return new Text(theme.fg("toolTitle", theme.bold("propose_goal ")) + theme.fg("dim", condition.length > 70 ? `${condition.slice(0, 69)}…` : condition), 0, 0);
 		},
 	});
@@ -49,7 +50,7 @@ export function registerGoalTools(pi: ExtensionAPI, ports: GoalToolPorts): void 
 			return { content: [{ type: "text", text: result.message }], details: { status: result.status } };
 		},
 		renderCall(args, theme) {
-			const reason = String((args as { reason?: unknown }).reason ?? "");
+			const reason = safeTerminalText((args as { reason?: unknown }).reason);
 			return new Text(theme.fg("toolTitle", theme.bold("pause_goal ")) + theme.fg("dim", reason.length > 70 ? `${reason.slice(0, 69)}…` : reason), 0, 0);
 		},
 	});

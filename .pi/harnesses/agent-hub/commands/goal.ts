@@ -3,6 +3,7 @@ import type { Assertion } from "../context/assertions-artifacts.ts";
 import { checklistChange, pausedGoal, type GoalEvaluation, type GoalRecord, type GoalRow } from "../goal.ts";
 import { isLiveGoal, type GoalController, type GoalStore } from "../goal-runtime.ts";
 import { GOAL_PAUSE_WORDS } from "../../lib/goal-view.ts";
+import { safeTerminalText as safe } from "../../lib/fleet-strip-view.ts";
 
 // `/af-goal`: the human's controls over the Hub goal (docs/prds/PRD-af-goal.md, 4.1 and 4.3).
 // The model has no counterpart for clear, resume or activation.
@@ -41,16 +42,16 @@ function age(ms: number): string {
 	return minutes < 1 ? "just now" : minutes < 60 ? `${minutes}m ago` : `${Math.floor(minutes / 60)}h ${minutes % 60}m ago`;
 }
 function sourceText(goal: GoalRecord): string {
-	return goal.source.kind === "command" ? "/af-goal" : goal.source.kind === "prompt" ? "your message in the Hub" : goal.source.kind === "peer" ? `coms peer ${goal.source.label}` : `Codex instruction ${goal.source.label}`;
+	return goal.source.kind === "command" ? "/af-goal" : goal.source.kind === "prompt" ? "your message in the Hub" : goal.source.kind === "peer" ? `coms peer ${safe(goal.source.label)}` : `Codex instruction ${safe(goal.source.label)}`;
 }
 
 /** The status the human reads; rows come from the same evaluation the Hub decides with. */
 export function goalStatusText(goal: GoalRecord | null, evaluation: GoalEvaluation | null, now: number): string {
 	if (!goal) return "No Hub goal is set.\nSet one: /af-goal <condition>, or /af-goal --ledger to use the current assertion ledger as the checklist.";
-	const head = goal.status === "paused" ? `paused: ${PAUSE[goal.pause?.reason ?? ""] ?? goal.pause?.reason}` : goal.status;
-	const lines = [`◎ Hub goal · ${head}${evaluation ? ` · ${evaluation.done}/${evaluation.total}` : ""}`, `Condition: "${goal.condition}"`, `Source: ${sourceText(goal)} · confirmed ${age(now - goal.confirmedAt)}`];
-	if (goal.pause?.detail) lines.push(`Why: ${goal.pause.detail}`);
-	if (evaluation) for (const row of evaluation.rows) lines.push(`  ${GLYPH[row.status]} ${row.kind === "assertion" ? `${row.key}  ${row.label}` : row.label}${row.detail && DETAIL[row.detail] ? ` (${DETAIL[row.detail]})` : ""}`);
+	const head = goal.status === "paused" ? `paused: ${PAUSE[goal.pause?.reason ?? ""] ?? safe(goal.pause?.reason)}` : goal.status;
+	const lines = [`◎ Hub goal · ${head}${evaluation ? ` · ${evaluation.done}/${evaluation.total}` : ""}`, `Condition: "${safe(goal.condition)}"`, `Source: ${sourceText(goal)} · confirmed ${age(now - goal.confirmedAt)}`];
+	if (goal.pause?.detail) lines.push(`Why: ${safe(goal.pause.detail)}`);
+	if (evaluation) for (const row of evaluation.rows) lines.push(`  ${GLYPH[row.status]} ${row.kind === "assertion" ? `${safe(row.key)}  ${safe(row.label)}` : safe(row.label)}${row.detail && DETAIL[row.detail] ? ` (${DETAIL[row.detail]})` : ""}`);
 	lines.push(`Continuations: ${goal.continuations}`);
 	if (isLiveGoal(goal)) lines.push(goal.status === "paused" ? "Resume: /af-goal resume · Clear: /af-goal clear" : "Pause: /af-goal pause · Clear: /af-goal clear");
 	return lines.join("\n");

@@ -237,3 +237,11 @@ test("the checklist digest does not depend on the locale's collation", () => {
 	finally { String.prototype.localeCompare = original; }
 	assert.equal(checklistDigest([...rows].reverse()), digest, "row order still does not matter");
 });
+
+test("the progress fingerprint does not depend on the ledger's order", () => {
+	const a = assertion({ id: "AF-1" }), b = assertion({ id: "AF-2", text: "other" });
+	const forward = goalRows({ assertions: [a, b], verdict: verdict(), taskId: TASK, revision: REV });
+	const backward = goalRows({ assertions: [b, a], verdict: verdict(), taskId: TASK, revision: REV });
+	assert.equal(goalFingerprint(forward, verdict(), REV), goalFingerprint(backward, verdict(), REV));
+	assert.notEqual(goalFingerprint(forward, verdict(), REV), goalFingerprint(goalRows({ assertions: [proven({ id: "AF-1" }), b], verdict: verdict(), taskId: TASK, revision: REV }), verdict(), REV), "a status change still counts");
+});

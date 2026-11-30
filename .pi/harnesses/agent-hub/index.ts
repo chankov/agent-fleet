@@ -1364,9 +1364,9 @@ export default function (pi: ExtensionAPI) {
 	// agent_end, agent_settled and the goal commit evaluate within milliseconds of each
 	// other: reuse one revision scan until a tool runs or the inputs change.
 	let goalStateMemo: { at: number; key: readonly unknown[]; state: GoalLoopState } | null = null;
-	function goalState(): GoalLoopState {
+	function goalState(fresh = false): GoalLoopState {
 		const key = [assertions, processState, noProgress.taskId(), pendingTaskTransition, processPersistenceBlocked, currentCtx?.cwd], now = Date.now();
-		if (goalStateMemo && now - goalStateMemo.at < 1000 && goalStateMemo.key.every((value, i) => value === key[i])) return goalStateMemo.state;
+		if (!fresh && goalStateMemo && now - goalStateMemo.at < 1000 && goalStateMemo.key.every((value, i) => value === key[i])) return goalStateMemo.state;
 		const cwd = currentCtx?.cwd || process.cwd();
 		let revision: string;
 		try { revision = revisionOf(cwd, revisionScopes(cwd, processState.changedFiles)); } catch { revision = "unavailable"; }
@@ -1389,7 +1389,8 @@ export default function (pi: ExtensionAPI) {
 		return null;
 	}
 	const goalLoop = createGoalLoop({
-		store: goalStore, taskId: () => noProgress.taskId(), assertions: () => assertions, evaluate: goalState, block: goalBlock,
+		// A settlement decides (achieved, continue): it observes the workspace now, never a display memo.
+		store: goalStore, taskId: () => noProgress.taskId(), assertions: () => assertions, evaluate: () => goalState(true), block: goalBlock,
 		// Pi refuses a prompt while compaction runs, before any input handler sees it; a
 		// queued recovery turn (continuation or replayed input) already carries the task on.
 		compacting: ctx => pressureRootState.automaticPending || pressureRootState.automaticRunning || pressureLifecycle.recoveryTurnPending() || !ctx.isIdle(),
@@ -1420,7 +1421,7 @@ export default function (pi: ExtensionAPI) {
 	registerGoalCommand(pi, {
 		store: goalStore, controller: goalController, taskId: () => noProgress.taskId(), evaluate: goalEvaluation, now: () => Date.now(),
 		requestFromOperator: (condition, ctx) => {
-			if (pressureRootState.automaticPending || pressureRootState.automaticRunning) return "Context compaction is running, so the request was not sent. Run /af-goal again when it finishes.";
+			if (pressureRootState.automaticPending || pressureRootState.automaticRunning || (!ctx.isIdle() && !goalLoop.runActive())) return "Context compaction is running, so the request was not sent. Run /af-goal again when it finishes.";
 			goalLeaseTaskId = noProgress.taskId(); workModePolicy.refreshCapabilities(); applyWorkModeTools();
 			// A user-role turn keeps the operator prompt; a custom message would not (goal-pi.integration.test.ts).
 			if (ctx.isIdle()) pi.sendUserMessage(goalRequestText(condition)); else pi.sendUserMessage(goalRequestText(condition), { deliverAs: "followUp" });
@@ -2154,6 +2155,7 @@ export default function (pi: ExtensionAPI) {
 		dispatchQueuedPeerTurn: () => coms.dispatchQueued(),
 		// The Hub's own abort for compaction is not an interruption of the goal.
 		beginGoalTurn: () => goalLoop.beginSettle(pressureLifecycle.ownInterrupt()),
+		goalSettleFailed: (ctx, error) => goalLoop.settleFailed(ctx, error),
 		settleGoal: (ctx, aborted) => goalLoop.settle(ctx, aborted),
 		endGoalTurn: () => { goalWatchdogTurn = false; goalLoop.endSettle(); },
 	});
@@ -2259,12 +2261,23 @@ export default function (pi: ExtensionAPI) {
 		});
 		if (result) latestToolCatalogDelta = result.delta;
 	});
-	pi.on("session_compact_failed", async (event, ctx) => { goalLoop.compacted(ctx, event.willRetry === true); });
+	pi.on("session_compact_failed", async (event, ctx) => {
+		// A real failure leaves the context full; a cancelled or retried one does not stop the goal.
+		if (!event.aborted && !event.willRetry && event.errorMessage) goalLoop.compactionFailed(ctx, event.errorMessage);
+		else goalLoop.compacted(ctx, event.willRetry === true);
+	});
+	// /tree moves the session to another leaf. The goal follows the branch's own journal:
+	// a goal confirmed only on the old branch is not carried over, and an active one pauses.
+	pi.on("session_tree", async (_event, ctx) => {
+		goalLoop.branchChanged();
+		const notice = goalStore.restore(ctx.sessionManager.getBranch?.() ?? [], noProgress.taskId(), "You moved in the session tree; run /af-goal resume to continue on this branch.");
+		if (notice) { try { ctx.ui.notify(notice, "warning"); } catch { /* the goal is simply absent */ } }
+	});
 	pi.on("input", async (event, ctx) => {
 		if (externalBlockerMarker && !isAskUserAvailable() && confirmsExternalBlockerInChat(event, externalBlockerMarker)) acknowledgeExternalBlocker();
 		const outcome = pressureLifecycle.input(event, ctx);
 		// The goal recognises its own follow-up and drops it if the goal stopped meanwhile.
-		return { action: goalLoop.onInput(event.text ?? "", event.source, outcome.action) };
+		return { action: goalLoop.onInput(event.text ?? "", event.source, outcome.action, ctx) };
 	});
 
 	// ── Session Start ────────────────────────────

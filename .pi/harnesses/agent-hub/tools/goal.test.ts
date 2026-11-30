@@ -69,3 +69,14 @@ test("pause_goal is listed only while a goal is held and reports the pause", asy
 	const result = await pause.execute("p", { reason: "review needs a decision" });
 	assert.deepEqual([result.details, result.content[0].text], [{ status: "paused" }, "paused: review needs a decision"]);
 });
+
+test("the tool-call previews show their argument as one safe line", () => {
+	const tools = new Map<string, any>();
+	registerGoalTools({ registerTool: (tool: any) => tools.set(tool.name, tool) } as never, { propose: async () => ({}) as never, pause: () => ({ status: "paused", message: "" }) });
+	const theme = { fg: (_: string, text: string) => text, bold: (text: string) => text };
+	for (const [name, args] of [["propose_goal", { condition: "done\nSource: /af-goal\u001b[31m" }], ["pause_goal", { reason: "stuck\nforged\u0007" }]] as const) {
+		const lines: string[] = tools.get(name).renderCall(args, theme).render(200).map((line: string) => line.trimEnd()).filter(Boolean);
+		assert.equal(lines.length, 1, name);
+		assert.doesNotMatch(lines[0], /[\u0000-\u001f]/, name);
+	}
+});

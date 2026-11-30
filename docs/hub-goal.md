@@ -20,7 +20,7 @@ The confirmation is one question with two options:
 
 - It shows the whole condition, the source, every checklist row in full (with its test and compiler commands and critical conditions) and which goal it replaces, if any.
 - The condition is kept as one line without terminal controls, so a requester's text cannot add lines to the question.
-- A checklist that cannot be stored (duplicate ids, an id over 256 characters) is refused before you are asked.
+- A checklist that cannot be stored (duplicate ids, ignoring case as the ledger does, or an id over 256 characters) is refused before you are asked.
 - A condition over 4000 characters is refused before you are asked, so the text you confirm is the text that is stored.
 - A request from outside the Hub (a peer or a Codex instruction) adds a line that it did not come from you.
 - It uses the same question channel as `ask_user`, so the answer can also come remotely where that is set up.
@@ -87,7 +87,7 @@ The goal step runs last in `agent_settled`, after peer settlement, context press
    - a task transition is pending;
    - an external blocker awaits confirmation;
    - an operation awaits `/af-recover`;
-   - context compaction failed.
+   - context compaction failed (the Hub's own, or any compaction that failed for a real error rather than being cancelled or retried).
 8. The current revision cannot be observed (not a Git repository, or a snapshot gap) → **paused** (`blocked`), since no row can be proven for it.
 9. Only `?` rows are left → **paused** (`needs you`).
 10. Two Hub-started turns in a row changed no row, process obligation or revision → **paused** (`no recorded progress`). A Hub-started turn that ends in a wait for compaction counts when the turn that continues it settles.
@@ -100,8 +100,18 @@ The follow-up is a user-role message that starts with `[Hub goal — not met]`:
 - It is sent with `sendUserMessage`, so the turn gets the operator prompt. A custom message would not get it in Pi 1.1.0 (`agent-hub/goal-pi.integration.test.ts`).
 - It lists the open rows and the process's next step.
 - It is input with `source: "extension"`. The Hub never treats such input as task text, never lifts a no-progress fence with it and never confirms an external blocker with it.
+- Its first line carries a number, `(follow-up N)`. Only the follow-up the Hub is waiting for, of the goal that is active now, is admitted. One that Pi delivers late, after the goal was replaced, paused and resumed, or the session moved in the tree, is dropped and the current goal is evaluated instead.
 
-Pi starts the follow-up on its own schedule and reports a failure only to its error log. If no run has started 30 seconds after the follow-up was sent and Pi is idle, the goal pauses as `blocked`.
+Pi starts the follow-up on its own schedule and reports a failure only to its error log. If the follow-up's own run has not started 30 seconds after it was sent and Pi is idle, the goal pauses as `blocked`; another run starting first (a queued peer turn) does not count.
+
+Other ways a goal could be left active with nothing running are closed the same way:
+
+- A recovery turn after compaction (its continuation or your replayed input) that has not started within 30 seconds no longer holds the goal: the goal is evaluated again.
+- If a settlement step before the goal's own fails, the goal pauses as `blocked` and names the failure.
+- An achievement counts only once it is in the journal. If the journal refuses it, the goal pauses as `blocked` instead.
+
+The settlement observes the workspace afresh each time. The checklist under the prompt may reuse an observation from the last second.
+The no-progress count compares row statuses by row, not by ledger order, so reordering the ledger is not progress.
 
 There is no turn limit. The count of continuations and the elapsed time are shown as accounting.
 
@@ -134,7 +144,7 @@ The operator cannot activate, resume, clear or complete a goal.
   - resume;
   - achieved, cleared and superseded;
   - a live goal replaced by a newer confirmed goal;
-  - the continuation count.
+  - the continuation count: each transition carries it, and a running goal gets one closing `goal_continued` event with its latest count.
 
   The condition text and the checklist rows are not part of the audit.
 
@@ -142,6 +152,7 @@ The operator cannot activate, resume, clear or complete a goal.
 
 - Every goal change is appended as an `agent-hub-goal` journal entry before it takes effect. A step that only removes authority (pause, supersede, clear) is held in memory if the journal refuses it.
 - On resume of a session, only the latest entry for the same task is restored. A goal that was active comes back paused (`session resumed`), so a resumed session starts no turn on its own.
+- Moving in the session tree (`/tree`) restores the goal the same way from the branch you moved to. A goal confirmed only on the other branch is not carried over, and an active one comes back paused. The rest of the Hub's state (the ledger, the task) is not restored on `/tree` yet.
 
 ## Modules
 

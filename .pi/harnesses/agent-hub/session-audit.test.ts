@@ -389,3 +389,16 @@ test("goal audit keeps every pause of one goal with its own reason", async t => 
 	const replayed = buildSessionAudit({ entries: [...entries, entries[1]], sessionDir }).events.filter(event => event.kind === "goal");
 	assert.equal(replayed.length, 5, "a replayed copy of one journal entry is not a new transition");
 });
+
+test("goal audit shows a running goal's latest continuation count", async t => {
+	const { createGoalRecord } = await import("./goal.ts");
+	const sessionDir = fixture(t);
+	const rows = [{ id: "AF-1", tag: "test", text: "x", source: "s", status: "open" as const }];
+	const active = createGoalRecord({ goalId: "goal-a", taskId: "task-1", condition: "A", source: { kind: "prompt", label: "human prompt" }, assertions: rows, now: 1 });
+	const journal = [active, { ...active, continuations: 1, updatedAt: 2 }, { ...active, continuations: 2, updatedAt: 3 }, { ...active, continuations: 3, updatedAt: 4 }];
+	const goals = buildSessionAudit({ entries: journal.map(data => ({ type: "custom", customType: "agent-hub-goal", data })), sessionDir }).events.filter(event => event.kind === "goal");
+	assert.deepEqual(goals.map(event => [event.status, event.goal?.continuations]), [["goal_activated", 0], ["goal_continued", 3]]);
+	const ended = [active, { ...active, continuations: 2, updatedAt: 2 }, { ...active, status: "achieved" as const, continuations: 2, updatedAt: 3 }];
+	assert.deepEqual(buildSessionAudit({ entries: ended.map(data => ({ type: "custom", customType: "agent-hub-goal", data })), sessionDir }).events.filter(event => event.kind === "goal").map(event => event.status),
+		["goal_activated", "goal_achieved"], "a transition that already carries the count needs no closing event");
+});

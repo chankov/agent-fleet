@@ -146,7 +146,8 @@ export function checklistChange(goal: Pick<GoalRecord, "confirmedIds" | "checkli
 /** Recorded progress: changes when any row status, the process verdict or the revision changes. */
 export function goalFingerprint(rows: readonly GoalRow[], verdict: GoalVerdictInput, revision: string | null): string {
 	return sha256([
-		rows.map(row => [row.kind, row.key, row.status, row.detail ?? null]),
+		// Row order is not progress: reordering the ledger must not reset the no-progress count.
+		rows.map(row => [row.kind, row.key, row.status, row.detail ?? null]).sort((a, b) => { const x = `${a[0]}\u0000${a[1]}`, y = `${b[0]}\u0000${b[1]}`; return x < y ? -1 : x > y ? 1 : 0; }),
 		Object.entries(verdict.obligations).map(([key, value]) => [key, value?.status ?? null]).sort(),
 		verdict.accepted, verdict.currentStage, revision,
 	]);

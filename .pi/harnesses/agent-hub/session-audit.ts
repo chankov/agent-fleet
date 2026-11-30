@@ -89,6 +89,7 @@ const GOAL_EXPLANATION: Record<string, string> = {
 	goal_cleared: "Cleared by the human.",
 	goal_superseded: "The task changed.",
 	goal_replaced: "Replaced by a newer human-confirmed goal.",
+	goal_continued: "Hub-started continuation turns so far.",
 };
 const object = (value: unknown): Record<string, any> | null => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : null;
 function readJson(path: string): Record<string, any> | null { try { return object(JSON.parse(readFileSync(path, "utf8"))); } catch { return null; } }
@@ -303,6 +304,15 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
         const linked = dispatchId ? recoveryDispatch.get(dispatchId) : undefined;
         if (linked && acceptance?.status === 'accepted' && result.execution?.status === 'completed' && verification?.status === 'passed')
             add({ kind:'recovery', rootSessionId, childDispatchId:dispatchId, childSessionId, snapshotId:null, taskId:runtimeId(task?.id), operationId:linked.operationId, attemptId:linked.attemptId, status:'accepted', evidence:'available' });
+	}
+	// Continuation-only journal entries are not transitions, so a running goal's latest
+	// count would show nowhere: one closing event carries it when no transition did.
+	for (const [goalId, goal] of goals) {
+		const last = rawEvents.filter(event => event.kind === "goal" && event.goal?.goalId === goalId).at(-1);
+		if (!last || last.goal?.continuations === goal.continuations) continue;
+		add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(goal.taskId), requestId: runtimeId(goal.goalId),
+			status: "goal_continued", evidence: "available", goal: { goalId: goal.goalId, source: goal.source.kind, ...(goal.pause ? { pauseReason: goal.pause.reason } : {}), continuations: goal.continuations, updatedAt: goal.updatedAt },
+			explanation: GOAL_EXPLANATION.goal_continued });
 	}
 
 	// Trace-only, read-only projection: unknown/interrupted is not guessed into a verdict.

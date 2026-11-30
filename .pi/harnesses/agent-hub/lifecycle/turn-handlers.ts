@@ -25,6 +25,8 @@ export interface TurnLifecyclePorts {
 	dispatchQueuedPeerTurn(): void;
 	/** Settlement starts: the goal waits for its own step at the end. */
 	beginGoalTurn?(): void;
+	/** A step before the goal's own threw: the goal must not stay active with nothing running. */
+	goalSettleFailed?(ctx: ExtensionContext, error: unknown): void;
 	/** Last settlement step: the Hub goal may start one follow-up turn. */
 	settleGoal?(ctx: ExtensionContext, aborted: boolean): void | Promise<void>;
 	/** The run is over, whatever failed: forget what started it. */
@@ -79,11 +81,16 @@ export function createTurnLifecycleHandlers(ports: TurnLifecyclePorts): TurnLife
 			ports.finishMonitorTurn();
 			ports.beginGoalTurn?.();
 			try {
-				await ports.settlePeerTurn(ctx);
 				try {
-					await ports.settlePressure(ctx);
-				} finally {
-					ports.dispatchQueuedPeerTurn();
+					await ports.settlePeerTurn(ctx);
+					try {
+						await ports.settlePressure(ctx);
+					} finally {
+						ports.dispatchQueuedPeerTurn();
+					}
+				} catch (error) {
+					ports.goalSettleFailed?.(ctx, error);
+					throw error;
 				}
 				// After every other step, so a goal turn never jumps ahead of recovery or peer work.
 				await ports.settleGoal?.(ctx, aborted);
