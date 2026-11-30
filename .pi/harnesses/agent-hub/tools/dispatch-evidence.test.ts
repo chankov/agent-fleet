@@ -8,7 +8,7 @@ import { createDispatchExecutor,prepareDispatch } from "./dispatch-execution.ts"
 import { applyProcessClassification,createProcessState,noteProcessStage,evaluateProcessObligations,processAuditRecord,latestProcessState } from "../process-obligations.ts";
 import { worktreeRevision } from "../scope-gate.js";
 
-import { prepareDeps,gitDiagnosticsFixture,nativeCleanLifecycle,operatorStateFixture } from "./dispatch-execution.test-support.ts";
+import { prepareDeps,gitDiagnosticsFixture,nativeCleanLifecycle,operatorStateFixture,NO_FINDINGS } from "./dispatch-execution.test-support.ts";
 
 function compilerErrors(changedFiles: string[], overrides: Record<string, unknown> = {}) {
  return {
@@ -723,7 +723,7 @@ function composedEvents(kind, revision) {
  const end = (id, toolName, extra = {}) => ({ type: 'tool_execution_end', toolName, toolCallId: id, ...extra });
  const reads = (prefix) => [start(prefix + 'r', 'read', { path: 'a.ts' }), start(prefix + 'g', 'grep', { path: 'a.ts' }), start(prefix + 'l', 'ls'), end(prefix + 'r', 'read'), end(prefix + 'g', 'grep'), end(prefix + 'l', 'ls')];
  const ok = (id, command) => [start(id, 'bash', { command }), end(id, 'bash', { result: { details: { runtimeTest: { producer: 'agent-fleet.runtime-test/v1', command, exitCode: 0, beforeRevision: revision, afterRevision: revision } } } })];
- const text = { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '**Verdict:** APPROVE\ntests_run: full regression\n' } };
+ const text = { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '**Verdict:** APPROVE\ntests_run: full regression\n' + NO_FINDINGS + '\n' } };
  if (kind === 'compiler-prep') return [text, start('prep-read', 'read'), ...ok('prep-status', 'git status --porcelain'), end('prep-read', 'read'), ...ok('compiler', COMPOSED_COMPILER)];
  if (kind === 'compiler') return [text, ...reads('pre'), ...ok('compiler', COMPOSED_COMPILER), ...reads('post')];
  const tests = [COMPOSED_SHARED, COMPOSED_B2, COMPOSED_B3, COMPOSED_B4];
@@ -916,7 +916,7 @@ test('unrelated clean inspection preserves receipts without borrowing their evid
  const original = JSON.parse(JSON.stringify(f.state().runtimeReceipts.records));
  assert.equal(original.length, 4);
  const dispatch = f.d.dispatchAgent;
- f.d.dispatchAgent = async () => ({ output: '**Verdict:** APPROVE\nFull-regression marker: inspection only', exitCode: 0, elapsed: 1, dispatchId: 'unrelated-inspection', lifecycle: nativeCleanLifecycle, runtimeTests: [] });
+ f.d.dispatchAgent = async () => ({ output: '**Verdict:** APPROVE\nFull-regression marker: inspection only' + NO_FINDINGS, exitCode: 0, elapsed: 1, dispatchId: 'unrelated-inspection', lifecycle: nativeCleanLifecycle, runtimeTests: [] });
  f.ledger[1].text = 'Different inspection contract';
  const inspection: any = await f.run('preserve-inspection', f.params, undefined, undefined, { cwd: f.cwd } as any);
  assert.equal(inspection.details.verificationResult.checks.length, 0, 'unrelated contract cannot borrow checks');
