@@ -71,15 +71,15 @@ function refusalCategoryFor(status: string, reason?: string): "not_started" | "o
 }
 
 /** T7: authoritative state snapshot rendered into refusals. Prompt prose never changes
- *  state; setter/result/gate share one snapshot (task/tier/source). Refusals show the
- *  actual tier/catalog/revision so the operator can correct against reality. */
+ *  state; setter/result/gate share one snapshot. Refusals show the actual
+ *  risk/scope/catalog/revision so the operator can correct against reality. */
 function refusalSnapshot(d: DispatchExecutorDeps, ctx: ExtensionContext): string {
  try {
-  const tier = (d.state as any)?.getTaskTier?.() ?? "unknown";
+  const process = (d.state as any)?.getProcessState?.();
   const catalog = (d as any)?.getToolCatalogVersion?.() ?? "unknown";
   let revision = "unavailable";
   try { const cwd = ctx.cwd || process.cwd(); revision = revisionOf(cwd, revisionScopes(cwd, (d.state as any)?.getProcessState?.()?.changedFiles ?? [])); } catch {}
-  return `Snapshot: tier "${tier}", catalog "${catalog}", revision "${revision}". Prompt prose did not change state.`;
+  return `Snapshot: risk "${process?.risk ?? "unknown"}", scope "${process?.scope ?? "unknown"}", catalog "${catalog}", revision "${revision}". Prompt prose did not change state.`;
  } catch { return "Snapshot unavailable."; }
 }
 
@@ -232,7 +232,6 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
 	const writerRefusal = parallelWriterGate(d, agent, params, access.comsWriter);
 	if (writerRefusal) return writerRefusal;
 	if (s.getAgentStates().get(agent)?.status === "running") return { content: [{ type: "text", text: "Agent is busy; nothing started, queued or charged. Re-invoke explicitly after it is idle." }], details: { status: "busy", reason: "busy", recoveryCategory: "busy", started: false, exitCode: 1 } };
-	d.budget.ensureTaskTier();
 	const processGate = s.processBlock?.() ?? (s.getProcessState ? processPreEffectGate(s.getProcessState(), "child", agent) : { reason: "process_state_unavailable", message: "Process state is unavailable; child launch fails closed." });
 	const preflight = preflightGate(d, agent, assignmentPracticeIds(assignment)) ?? processGate ?? (s.getProcessState && processAllowsPersona(s.getProcessState(), agent) ? null : checkDocsLane(agent, scope || [], review_reason));
 	if (preflight) return refusal(d, agent, task, preflight.reason, `${preflight.message}\n\n${refusalSnapshot(d, ctx as any)}`, preflight.reason);
@@ -303,7 +302,7 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
  }
 	s.setTurnDispatchCount(s.getTurnDispatchCount() + 1); s.setTaskDispatchCount(s.getTaskDispatchCount() + 1);
 	if (isReviewPersona(agent)) s.setTaskReviewRounds(s.getTaskReviewRounds() + 1);
-	s.getSessionTotals().dispatches++; d.budget.updateModeStatus();
+	s.getSessionTotals().dispatches++;
 	try { s.recordDelegation?.({ agent, kind: "specialist", task, scope: scopeGlobs }); } catch { /* the brief is a record, never a gate */ }
  const privateConfig: PrivateConfigBinding | undefined = privateMode ? {files: [...params.private_config_files!].sort(), sources: [...params.verifier_sources!].sort(), taskId: d.noProgress.taskId(), sessionDir: s.getSessionDir(), declarationHash: receiptDeclarationHash(requirements, scopeGlobs, s.getAcceptedUserInput?.(), inputArtifacts), captureId: '', generation: '', epoch: 0} : undefined;
 	const acceptedTask = appendRuntimeAcceptanceContract(withAssignment(task, assignment), requirements) + (privateConfig ? '\n\n## Private configuration current-state review\nReview the declared verifier/helper sources for semantic adequacy and completeness of declared dependencies. Private bodies are NOT input artifacts: never attach, copy, quote or export them. Run each exact declared offline command through approved bash. No activation, notification runtime, sockets, grants, policy changes or journal replay. Return an explicit APPROVE/REJECT and full scoped regression evidence. This private proof cannot satisfy Git source obligations.\nVerifier/helper sources: ' + JSON.stringify(privateConfig.sources) : '') + (operatorCandidate ? '\n\n## Explicit operator-current-state verification\nInspect the exact current candidate; do not modify source or claim historical authorship. Use approved bash for the declared automated checks that lack current receipts, and report the coverage of the reviewed scope. Manual assertions remain unsupported by automation. Return an explicit APPROVE/REJECT; runtime verifies unchanged scope/revision and actual checks. This does not make your read-only task a changed-task success.' : '');
@@ -353,7 +352,7 @@ function startTracking(d: DispatchExecutorDeps, prepared: PreparedDispatch, ctx:
   const next = { ...processState, runtimeReceipts: started.state };
   if (prepared.privateConfig) { delete next.privateVerification; next.privateVerificationRequired = true; }
   s.setProcessState(next);
-  s.persistProcessVerdict(next, evaluateProcessObligations(next, { writable: true, currentRevision: scopes => revisionOf(ctx.cwd || process.cwd(), [...scopes]), budgetTier: s.getTaskTier() ?? "small" }));
+  s.persistProcessVerdict(next, evaluateProcessObligations(next, { writable: true, currentRevision: scopes => revisionOf(ctx.cwd || process.cwd(), [...scopes])}));
   if (s.processBlock?.()) throw Error("Runtime receipt capture could not be persisted");
   tracking.receiptCapture = started.capture;
   if (prepared.privateConfig) {
@@ -370,7 +369,7 @@ async function runWithAutoResearch(d: DispatchExecutorDeps, p: PreparedDispatch,
 	let billed = result.billed ?? 0; let out = result.out ?? 0; const researchRounds: RunData["researchRounds"] = [];
 	while (result.exitCode === 0 && !signal?.aborted && researchRounds.length < MAX_AUTO_RESEARCH_ROUNDS && p.taskToken === d.noProgress.taskToken() && p.sessionDir === d.state.getSessionDir()) {
 		const questions = d.extractNeedsResearch(result.output).slice(0, MAX_AUTO_RESEARCH_QUESTIONS); if (!questions.length) break;
-		d.state.setTaskResearchCount(d.state.getTaskResearchCount() + questions.length); d.budget.updateModeStatus();
+		d.state.setTaskResearchCount(d.state.getTaskResearchCount() + questions.length);
 		onUpdate?.({ content: [{ type: "text", text: `${p.agent} paused for research (${questions.length} question(s)) — spawning read-only helpers...` }], details: { agent: p.agent, task: p.task, status: "researching" } });
 		const findingsDir = safePathWithin(p.sessionDir, "findings"); mkdirSync(findingsDir, { recursive: true }); const key = safeAgentKey(d.state.getAgentStates().get(p.agent.toLowerCase())?.def.name ?? p.agent);
 		const answered = await Promise.all(questions.map(async question => {
@@ -713,7 +712,6 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		// a reviewer consulted with another practice gives advice and leaves the recorded review alone.
 		const independentReview = guardedPractices.includes("independent-review");
 		if (d.state.getAgentStates().get(agent)?.status === "running") return { content: [{ type: "text", text: "Agent is busy; nothing started, queued or charged. Re-invoke explicitly after it is idle." }], details: { status: "busy", reason: "busy", recoveryCategory: "busy", started: false, exitCode: 1 } };
-		d.budget.ensureTaskTier();
 		const processGate = d.state.processBlock?.() ?? (d.state.getProcessState ? processPreEffectGate(d.state.getProcessState(), "child", agent) : { reason: "process_state_unavailable", message: "Process state is unavailable; child launch fails closed." });
 		const preflight = preflightGate(d, agent, guardedPractices) ?? processGate ?? (d.state.getProcessState && processAllowsPersona(d.state.getProcessState(), agent) ? null : checkDocsLane(agent, params.scope || [], params.review_reason));
 		if (preflight) return refusal(d, agent, params.task, preflight.reason, `${preflight.message}\n\n${refusalSnapshot(d, ctx)}`);
@@ -736,7 +734,7 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
                 }
             } catch { cached = null; }
             if(cached){
-                const verdict=evaluateProcessObligations(state,{writable:true,budgetTier:d.state.getTaskTier()??"small",currentRevision:(scopes:readonly string[])=>revisionOf(ctx.cwd,[...scopes])});
+                const verdict=evaluateProcessObligations(state,{writable:true,currentRevision:(scopes:readonly string[])=>revisionOf(ctx.cwd,[...scopes])});
                 d.state.persistProcessVerdict?.(state,verdict);
                 if(d.state.processBlock?.())return refusal(d,agent,params.task,"process_state_corrupt","Review reuse could not persist current evidence.");
                 return {content:[{type:"text",text:`Independent ${agent} review already covers this unchanged scope and requirements. Reused evidence: ${cached.evidenceRef}. No child launched. New review focus requires review_reason.`}],details:{status:"review_reused",reused:true,started:false,notStarted:true,exitCode:0,elapsed:0,returnPath:cached.evidenceRef,processVerdict:verdict,accepted:verdict.accepted}};
@@ -746,7 +744,7 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
             const state=d.state.getProcessState();
             if(state.review.evidenceRef){
                 const next={...state,review:{...state.review,evidenceRef:null,revision:null},reviews:(state.reviews??[]).filter(r=>r.agent!==agent)};
-                d.state.setProcessState?.(next);d.state.persistProcessVerdict?.(next,evaluateProcessObligations(next,{writable:true,currentRevision:scopes=>revisionOf(ctx.cwd || process.cwd(),[...scopes]),budgetTier:d.state.getTaskTier()??"small"}));
+                d.state.setProcessState?.(next);d.state.persistProcessVerdict?.(next,evaluateProcessObligations(next,{writable:true,currentRevision:scopes=>revisionOf(ctx.cwd || process.cwd(),[...scopes])}));
                 if(d.state.processBlock?.())return refusal(d,agent,params.task,"process_state_corrupt","Fresh review invalidation could not be persisted.");
             }
         }
@@ -755,7 +753,7 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
             const state = d.state.getProcessState();
             const next = { ...state, independentRuntimeRequired: true as const, review: { ...state.review, required: true, evidenceRef: null, revision: null } };
             d.state.setProcessState?.(next);
-            d.state.persistProcessVerdict?.(next, evaluateProcessObligations(next, { writable: true, currentRevision: scopes => revisionOf(ctx.cwd || process.cwd(), [...scopes]), budgetTier: d.state.getTaskTier() ?? "small" }));
+            d.state.persistProcessVerdict?.(next, evaluateProcessObligations(next, { writable: true, currentRevision: scopes => revisionOf(ctx.cwd || process.cwd(), [...scopes])}));
             if (d.state.processBlock?.()) return refusal(d, agent, params.task, "process_state_corrupt", "Independent runtime review requirement could not be persisted.");
         }
         if (!prepared.privateConfig && isReviewPersona(agent) && d.state.getProcessState) {
@@ -799,7 +797,7 @@ export function createRecoveryResearchExecutor(d: DispatchExecutorDeps): ToolExe
 
 function researchExecution(d: DispatchExecutorDeps): ToolExecutor<SpawnResearchParams> {
 	return async (_id, params, signal, onUpdate, ctx) => {
-		const capability = d.provisionalCapabilityRefusal("fleet"); if (capability) return capability; const s = d.state; d.budget.ensureTaskTier();
+		const capability = d.provisionalCapabilityRefusal("fleet"); if (capability) return capability; const s = d.state;
 		const researchAssignment = resolveDispatchAssignment("researcher", params.practices, ctx.cwd || process.cwd());
 		if (!researchAssignment.ok) return refusal(d, "researcher", params.task, researchAssignment.reason, researchAssignment.message, researchAssignment.reason);
 		if (params.persona && !isResearcherRole(normalizeAgentInput(params.persona))) {
@@ -815,7 +813,7 @@ function researchExecution(d: DispatchExecutorDeps): ToolExecutor<SpawnResearchP
 		const explicitModel = persona ? undefined : params.model;
 		const model = d.research.resolveModel(def, explicitModel, ctx, researchPractices); const thinking = d.research.resolveThinking?.(def, explicitModel, researchPractices); let artifacts: InputArtifactPreview[];
 		try { artifacts = d.artifacts.loadInputArtifacts(params.artifacts, ctx); } catch (err: any) { return { content: [{ type: "text", text: `⚠ Research NOT spawned and NOT counted — input artifact could not be resolved:\n${err?.message || err}\n\nFix the path and try again.` }], details: { status: "artifact_preflight_failed", reason: "artifact_preflight_failed", recoveryCategory: "not_started" as const, started: false, notStarted: true, effects: "none", exitCode: 1 } }; }
-		s.setTurnResearchCount(s.getTurnResearchCount() + 1); s.setTaskResearchCount(s.getTaskResearchCount() + 1); s.getTurnReport().research++; s.getSessionTotals().research++; d.budget.updateModeStatus();
+		s.setTurnResearchCount(s.getTurnResearchCount() + 1); s.setTaskResearchCount(s.getTaskResearchCount() + 1); s.getTurnReport().research++; s.getSessionTotals().research++;
 		const taskToken=d.noProgress.taskToken(),sessionDir=s.getSessionDir();
   const admit=()=>taskToken===d.noProgress.taskToken()&&sessionDir===s.getSessionDir()&&!signal?.aborted&&!d.provisionalCapabilityRefusal('fleet')&&!preflightGate(d,"researcher",researchPractices);
   const state = d.research.createState(def, persona, model, thinking);

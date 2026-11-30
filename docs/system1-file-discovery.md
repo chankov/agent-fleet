@@ -41,8 +41,8 @@ Candidate limits bound matched candidates, **not visited filesystem entries**.
 ## Automatic surfaces and explicit A/B/C
 
 With a known task and at least two unambiguous files, production `tool_result`
-hooks rank before delivery to the next model step in the Hub operator and
-all task tiers:
+hooks rank before delivery to the next model step in the Hub operator for
+every task:
 
 - Parent `filesystem` inventory, typed `find`, `ls`, and parseable `grep`.
 - Native research and specialist workers: initial full ranked context after

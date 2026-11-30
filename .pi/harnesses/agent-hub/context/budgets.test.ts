@@ -11,7 +11,7 @@ import { createWorkModePolicy } from "../policy/work-mode.ts";
 function fixture(onReset?: (persistTaskIdentity?: boolean) => void, policy?: ReturnType<typeof createWorkModePolicy>) {
 	const values: any = {
 		turnDispatch: 3, turnResearch: 2, taskDispatch: 7, taskResearch: 5,
-		label: "task", clock: createTaskClock(), reviews: 2, tier: "large", assumed: false,
+		label: "task", clock: createTaskClock(), reviews: 2,
 		report: freshTurnReport(0),
 	};
 	const events: string[] = [];
@@ -28,15 +28,12 @@ function fixture(onReset?: (persistTaskIdentity?: boolean) => void, policy?: Ret
 		getTaskLabel: () => values.label, setTaskLabel: value => { values.label = value; events.push("label"); },
 		getTaskClock: () => values.clock, setTaskClock: value => { values.clock = value; events.push("clock"); },
 		getTaskReviewRounds: () => values.reviews, setTaskReviewRounds: value => { values.reviews = value; events.push("reviews"); },
-		getTaskTier: () => values.tier, setTaskTier: value => { values.tier = value; events.push("tier"); },
-		getTaskTierAssumed: () => values.assumed, setTaskTierAssumed: value => { values.assumed = value; events.push("assumed"); },
 		clearTurnDispatchFingerprints: () => events.push("fingerprints"),
 		clearTaskCapabilities: () => { events.push("capabilities"); policy?.resetCapabilities(); },
 		clearExternalBlockers: () => events.push("blockers"),
 		resolveIncomingCapabilities: (input = "") => { events.push("resolve-capabilities"); policy?.resolveIncomingCapabilities(input, true); },
 		applyWorkModeTools: () => events.push("work-mode-tools"),
 		getTurnReport: () => values.report,
-		setStatus: () => events.push("status"),
 		getAuditContext: () => ({ cwd: "/repo" }), appendEntry: () => {}, executionHistory,
 	});
 	return { context, values, events };
@@ -67,19 +64,19 @@ test("session setup resets budgets without appending a task identity over a comp
 	assert.equal(entries.filter(e => e.data?.kind === "guard" && e.data.event?.type === "task").length, 2);
 });
 
-test("new-task reset preserves the capability, blocker, and status side-effect order", () => {
+test("new-task reset preserves the capability and blocker side-effect order, and shows no status chip", () => {
 	const { context, values, events } = fixture();
 	context.resetTaskWindow("next", 300);
 	assert.equal(values.label, "next");
-	assert.equal(values.tier, null);
 	assert.equal(values.taskDispatch, 0);
 	assert.equal(values.taskResearch, 0);
 	assert.equal(values.reviews, 0);
 	assert.equal(events.filter(event => event === "progress-reset").length, 1);
 	assert.equal(events.filter(event => event === "unknown-tool-reset").length, 1);
 	assert.ok(events.indexOf("unknown-tool-reset") > events.indexOf("progress-reset"));
-	const ordered = ["capabilities", "blockers", "fingerprints", "resolve-capabilities", "work-mode-tools", "status"];
+	const ordered = ["capabilities", "blockers", "fingerprints", "resolve-capabilities", "work-mode-tools"];
 	assert.deepEqual(events.filter(event => ordered.includes(event)), ordered);
+	assert.equal("updateModeStatus" in context || "ensureTaskTier" in context, false, "no tier and no counters in the status line");
 });
 
 test("authorized new-task reset rebinds only current input, clears prior confirmations, and startup never replays it", () => {
@@ -101,7 +98,6 @@ test("authorized new-task reset rebinds only current input, clears prior confirm
 
 test("the budget context carries the silence threshold and visible usage, never a quota or turn deadline", () => {
 	const { context, values } = fixture();
-	values.tier = "small";
 	assert.deepEqual(Object.keys(context.currentBudget()).sort(), ["delegation", "recycleRuns", "silenceMs"]);
 	assert.deepEqual(context.taskCounters(), { dispatches: 7, research: 5 });
 	assert.equal("currentTaskBudget" in context || "continueTaskBudgetWindow" in context, false);

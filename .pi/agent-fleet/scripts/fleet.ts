@@ -70,7 +70,7 @@ UNIFIED HUB
       delegation to the three runtime roles (editor, researcher, reviewer) with
       practices. --work-mode is deprecated and ignored. --no-coms leaves
       direct/native work available while coms, peer dispatch, and handoff
-      refuse actionably. Budgets follow task tier.
+      refuse actionably. Usage is accounting only.
 
   Explicit dispatch backend examples (inside the Hub):
     dispatch_agent({ agent: "reviewer", task: "Review the diff", backend: "native" })

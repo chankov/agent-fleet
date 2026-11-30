@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyProcessClassification, createProcessState, evaluateProcessObligations, latestProcessState, noteProcessStage, processAuditRecord, processPreEffectGate, processActionGate, effectiveProcessStage, processTaskIdentityConflicts, activeAdditionRecoveryHints, missingProcessRoleRecoveryHints, taskTransitionRecoveryHint, taskTransitionPromptNotice, latestDeclaredBudgetTier, transitionDiversionDecision, transitionToolDecision, latestPendingTaskTransition, TASK_TRANSITION_ENTRY_TYPE } from "./process-obligations.ts";
+import { applyProcessClassification, createProcessState, evaluateProcessObligations, latestProcessState, noteProcessStage, processAuditRecord, processPreEffectGate, processActionGate, effectiveProcessStage, processTaskIdentityConflicts, activeAdditionRecoveryHints, missingProcessRoleRecoveryHints, taskTransitionRecoveryHint, taskTransitionPromptNotice, transitionDiversionDecision, transitionToolDecision, latestPendingTaskTransition, TASK_TRANSITION_ENTRY_TYPE } from "./process-obligations.ts";
 import { adoptTaskTriageState, applyTaskTriageAdditions, pendingActionConfirmation, recoverTaskTriageProcessState, waiveTaskTriageAddition } from "./task-triage-obligations.ts";
 import { createTaskTriageRuntime } from "./task-triage-runtime.ts";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -298,12 +298,10 @@ test("legacy booleans cannot drop checks on normalization or a S1 waiver", () =>
  assert.equal(s.acceptance.required, true); assert.equal(s.review.required, true); assert.equal(s.plan.required, false);
 });
 
-test("resume restores only an explicitly declared tier of the current task", () => {
- const entry = (budgetTier: string) => ({ type: "custom", customType: "agent-hub-process-state", data: processAuditRecord(createProcessState(), evaluateProcessObligations(createProcessState(), { writable: true, budgetTier })) });
- assert.equal(latestDeclaredBudgetTier([]), null);
- assert.equal(latestDeclaredBudgetTier([entry("small"), entry("feature")]), "feature");
- assert.equal(latestDeclaredBudgetTier([entry("project"), { type: "custom", customType: "other", data: {} }]), "project");
- assert.equal(latestDeclaredBudgetTier([entry("feature"), entry("small")]), null, "small is also what an undeclared tier records; it stays assumed");
- assert.equal(latestDeclaredBudgetTier([entry("feature"), { type: "custom", customType: "agent-hub-task-reset", data: {} }]), null, "a newer task reset means the entry describes the previous task");
- assert.equal(latestDeclaredBudgetTier([{ type: "custom", customType: "agent-hub-process-state", data: { budgetTier: "feature" } }]), null, "foreign schema is ignored");
+test("an old process record with a declared tier restores its process state and the tier is ignored", () => {
+ const record = { ...processAuditRecord(createProcessState(), evaluateProcessObligations(createProcessState(), { writable: true })), budgetTier: "feature" };
+ assert.equal("budgetTier" in processAuditRecord(createProcessState(), evaluateProcessObligations(createProcessState(), { writable: true })), false, "new records carry no tier");
+ const restored = latestProcessState([{ type: "custom", customType: "agent-hub-process-state", data: record }]);
+ assert.deepEqual(restored, latestProcessState([{ type: "custom", customType: "agent-hub-process-state", data: { ...record, budgetTier: undefined } }]));
+ assert.equal("budgetTier" in restored, false);
 });

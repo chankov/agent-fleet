@@ -12,7 +12,7 @@ import { resolveWorkModeTools } from "./work-mode.ts";
 
 function researchDeps(tierRef: { current: string }, scopeRef: { current: "small" | "wide" } = { current: "small" }) {
   const agents = new Map([["builder", { def: { name: "builder", tools: "read" }, runCount: 0, contextPct: 0, lastBackend: null }]]);
-  const turnReport: any = { refusals: 0, dispatches: [], research: 0, tier: tierRef.current };
+  const turnReport: any = { refusals: 0, dispatches: [], research: 0 };
   const sessionTotals: any = { refusals: 0, dispatches: 0, research: 0, billed: 0, out: 0 };
   let turnResearch = 0, taskResearch = 0;
   const processState = () => applyProcessClassification(createProcessState(), { risk: "low", scope: scopeRef.current, reason: "fixture" }).state;
@@ -24,7 +24,6 @@ function researchDeps(tierRef: { current: string }, scopeRef: { current: "small"
       getTaskDispatchCount: () => 0, setTaskDispatchCount() {},
       getTaskResearchCount: () => taskResearch, setTaskResearchCount: (v: number) => { taskResearch = v; },
       getTaskReviewRounds: () => 0, setTaskReviewRounds() {},
-      getTaskTier: () => tierRef.current,
       getProcessState: () => processState(), setProcessState() {}, persistProcessVerdict() {},
       getTurnReport: () => turnReport, getSessionTotals: () => sessionTotals,
       getTurnDispatchFingerprints: () => new Set<string>(),
@@ -37,7 +36,6 @@ function researchDeps(tierRef: { current: string }, scopeRef: { current: "small"
       getWritableOverlapCounter: () => 0, setWritableOverlapCounter() {},
     },
     budget: {
-      ensureTaskTier() {},
       taskCounters: () => ({ dispatches: 0, research: taskResearch, reviewRounds: 0 }),
       taskActiveElapsedMs: () => 0,
       currentBudget: () => ({ agentTurnMs: 600_000, recycleRuns: 3, delegation: false }),
@@ -76,7 +74,7 @@ test("T1/T7: a heavy practice refused below a wide scope is not_started with 0 l
   const ledgerOps = [guard.byDispatch("research-launch-1")].filter(Boolean);
   assert.equal(ledgerOps.length, 0);
   assert.match(refused.content[0].text, /needs a wide scope or a high risk; this task is declared scope small, risk low/);
-  assert.match(refused.content[0].text, /Snapshot: tier "small"/, "the refusal carries the authoritative snapshot");
+  assert.match(refused.content[0].text, /Snapshot: risk "low", scope "small"/, "the refusal carries the authoritative snapshot");
   assert.match(refused.content[0].text, /Prompt prose did not change state/);
   // Operator corrects the prerequisite (scope small -> wide, with a reason) in the same task; no reset. The tier no longer decides.
   scopeRef.current = "wide";

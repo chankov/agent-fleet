@@ -42,7 +42,6 @@ export interface SessionAuditEvent {
 	evidence: Availability;
 	risk?: "unknown" | "low" | "high";
 	scope?: "unknown" | "read-only" | "small" | "wide";
-	budgetTier?: string | null;
 	obligations?: Record<string, "satisfied" | "open" | "unverified" | "unsupported" | "waived">;
 	processAdditions?: TaskTriageSessionView["process"]["additions"];
 	appliedRuleIds?: string[];
@@ -275,13 +274,12 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
 				add({ kind: "process_obligation", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null,
 					status: projected.completion === "process_complete" ? "accepted" : "not_accepted",
 					risk: projected.declaration.risk as SessionAuditEvent["risk"], scope: projected.declaration.scope as SessionAuditEvent["scope"],
-					budgetTier: projected.declaration.budgetTier, obligations: projected.obligations ?? undefined, processAdditions: projected.additions,
+					obligations: projected.obligations ?? undefined, processAdditions: projected.additions,
 					currentStage: projected.currentStage, evidence: projected.availability === "available" ? "available" : "unavailable",
 					explanation: "Process status only; waivers remain waived and per-effect confirmation is independent of task acceptance." });
 				continue;
 			}
 			const data = record.data, risk = ["unknown", "low", "high"].includes(data?.risk) ? data!.risk as "unknown" | "low" | "high" : "unknown";
-			const budgetTier = ["trivial", "small", "feature", "project"].includes(data?.budgetTier) ? data!.budgetTier : null;
 			const scope = ["unknown", "read-only", "small", "wide"].includes(data?.scope) ? data!.scope : "unknown";
 			const appliedRuleIds = Array.isArray(data?.appliedRuleIds) ? data.appliedRuleIds.filter((v: unknown) => typeof v === "string").slice(0, 8) : [];
 			const currentStage = text(data?.currentStage, 64) ?? "unavailable", admissibleNextAction = text(data?.admissibleNextAction, 160) ?? "unavailable";
@@ -292,8 +290,8 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
 				obligations[name] = ["satisfied", "open", "unverified", "unsupported"].includes(value) ? value : "unsupported";
 			}
 			add({ kind: "process_obligation", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null,
-				status: Object.values(obligations).some(value => value !== "satisfied") ? "not_accepted" : "accepted", risk, scope, budgetTier,
-				obligations, appliedRuleIds, currentStage, admissibleNextAction, auditScope, explanation: `Risk ${risk}; scope ${scope}; budget tier ${budgetTier ?? "unavailable"} limits spend only. Open obligations: ${Object.entries(obligations).filter(([, value]) => value !== "satisfied").map(([name]) => name).join(", ") || "none"}.`, evidence: "available" });
+				status: Object.values(obligations).some(value => value !== "satisfied") ? "not_accepted" : "accepted", risk, scope,
+				obligations, appliedRuleIds, currentStage, admissibleNextAction, auditScope, explanation: `Risk ${risk}; scope ${scope}. Open obligations: ${Object.entries(obligations).filter(([, value]) => value !== "satisfied").map(([name]) => name).join(", ") || "none"}.`, evidence: "available" });
 			continue;
 		}
 		if (record.type === GOAL_TRANSITION_ENTRY) {
@@ -401,7 +399,7 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
 	if (taskTriage.metrics.observability.degraded) unavailable.add("task_triage_trace_integrity");
 	const deduped = new Map<string, SessionAuditEvent>();
 	for (const event of rawEvents) {
-		const key = JSON.stringify([event.kind, event.rootSessionId, event.childDispatchId, event.childSessionId, event.snapshotId, event.category ?? null, event.status, event.taskId ?? null, event.requestId ?? null, event.operation ?? null, event.risk ?? null, event.scope ?? null, event.budgetTier ?? null, event.obligations ?? null, event.processAdditions ?? null, event.appliedRuleIds ?? null, event.currentStage ?? null, event.admissibleNextAction ?? null, event.auditScope ?? null, event.watchdog ?? null, event.operationId ?? null, event.attemptId ?? null, event.technicalBlock ?? null, event.openRequirements ?? null, event.goal ?? null]);
+		const key = JSON.stringify([event.kind, event.rootSessionId, event.childDispatchId, event.childSessionId, event.snapshotId, event.category ?? null, event.status, event.taskId ?? null, event.requestId ?? null, event.operation ?? null, event.risk ?? null, event.scope ?? null, event.obligations ?? null, event.processAdditions ?? null, event.appliedRuleIds ?? null, event.currentStage ?? null, event.admissibleNextAction ?? null, event.auditScope ?? null, event.watchdog ?? null, event.operationId ?? null, event.attemptId ?? null, event.technicalBlock ?? null, event.openRequirements ?? null, event.goal ?? null]);
 		const prior = deduped.get(key);
 		if (prior) prior.repeatCount++;
 		else deduped.set(key, { ...event, repeatCount: 1 });

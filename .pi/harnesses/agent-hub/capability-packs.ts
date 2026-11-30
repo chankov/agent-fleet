@@ -2,7 +2,6 @@ import type { CapabilityConfirmationState } from "./capability-confirmation.ts";
 
 export const CAPABILITY_PACKS = ["core", "fleet", "verification", "peer", "workspace", "compaction"] as const;
 export type CapabilityPack = (typeof CAPABILITY_PACKS)[number];
-export type TaskTier = "trivial" | "small" | "feature" | "project";
 export type ContextState = "normal" | "approaching-compaction" | "imminent-compaction";
 
 export interface PendingOperation {

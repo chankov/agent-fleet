@@ -67,7 +67,7 @@ import {
 	exemptionsFilePath, type AccessRequest,
 } from "../lib/damage-control-shared.ts";
 import { applyModelOverride, clampDelegateDepth, fallbackModelFor, isReadOnlyToolList, MAX_DELEGATE_DEPTH, normalizeAgentInput, safeAgentKey, safePathWithin, taskFingerprint } from "./helpers.ts";
-import { DEFAULT_TASK_TIER, addTaskClockWait, applyTierChange, basePersonaName, checkScopePersonaGate, createTaskClock, isReviewPersona, openTaskClock } from "./run-budget.js";
+import { addTaskClockWait, basePersonaName, checkScopePersonaGate, createTaskClock, isReviewPersona, openTaskClock } from "./run-budget.js";
 import { checkDocsLane, docsLaneNotice } from "./docs-lane.js";
 import { confirmsExternalBlockerInChat } from "./external-blocker.js";
 import { DEFAULT_RUN_HISTORY_KEEP, normalizeRunHistoryKeep } from "./run-namespace.js";
@@ -101,7 +101,7 @@ import { showSessionAudit } from "./session-audit.ts";
 import { createExecutionTrace, createNativeExecutionTrace, registerExecutionTrace, EXECUTION_TRACE_ENTRY } from "./execution-trace.ts";
 import { beginRuntimeTrace } from "../lib/execution-trace.ts";
 import { buildWatchdogReport, buildProactiveReport, commandProactiveLabels, readProactiveReport, formatWatchdogStatus, readWatchdogEvents } from "./system1-report.ts";
-import { createProcessState, normalizeProcessState, processAllowsPersona, processOpenObligations, evaluateProcessObligations, latestProcessState, processAuditRecord, processTaskIdentityConflicts, processPreEffectGate, missingProcessRoleRecoveryHints, activeAdditionRecoveryHints, taskTransitionRecoveryHint, taskTransitionPromptNotice, latestDeclaredBudgetTier, transitionToolDecision, latestPendingTaskTransition, nestedRepositoriesInUse, TASK_TRANSITION_ENTRY_TYPE, type ProcessObligationState, type ProcessVerdict } from "./process-obligations.ts";
+import { createProcessState, normalizeProcessState, processAllowsPersona, processOpenObligations, evaluateProcessObligations, latestProcessState, processAuditRecord, processTaskIdentityConflicts, processPreEffectGate, missingProcessRoleRecoveryHints, activeAdditionRecoveryHints, taskTransitionRecoveryHint, taskTransitionPromptNotice, transitionToolDecision, latestPendingTaskTransition, nestedRepositoriesInUse, TASK_TRANSITION_ENTRY_TYPE, type ProcessObligationState, type ProcessVerdict } from "./process-obligations.ts";
 import { registerHubReport } from "./commands/hub-report.ts";
 import { registerZoom } from "./commands/zoom.ts";
 import { registerDispatchPolicy } from "./commands/dispatch-policy.ts";
@@ -477,9 +477,9 @@ export default function (pi: ExtensionAPI) {
 	// Per-tool deadline for read/grep/find/ls in research helpers/delegates. There is no
 	// whole-run bound: the watchdog's silence rule stops a silent child (silence-clock.ts).
 	let reconSearchTimeoutMs: number | null = 120_000;
-	// ── Usage accounting and tier (run-budget.js) ──
-	// Dispatch/research counts and active time are visible accounting, never
-	// continuation quotas. Overrides bound only the child deadline and recycling.
+	// ── Usage accounting (run-budget.js) ──
+	// Dispatch/research counts and active time are visible accounting in /af-hub-report
+	// and /af-audit, never continuation quotas or prompt/status-line content.
 	// Turn counters reset in before_agent_start; task counters span the whole TASK
 	// and are cleared only when a confirmed goal starts a new task, never by an
 	// ordinary user message.
@@ -491,26 +491,14 @@ export default function (pi: ExtensionAPI) {
 	let taskLabel: string | null = null;
 	// The task clock charges ACTIVE time only — turns that ran, minus the time the
 	// dispatcher spent blocked on ask_user. Raw wall clock would bill the human's
-	// lunch break, an overnight pause, and every long answer against the task, and
-	// at small tier's 45-minute envelope that hard-stops a task with two dispatches
-	// spent. A false stop is worse than no stop: it teaches people to reset the
-	// task window reflexively, which is the one thing that must stay deliberate.
+	// lunch break, an overnight pause, and every long answer against the task.
 	// The explicit clock state makes `active` authoritative: a stale timestamp can
 	// never turn inter-turn idle time into task work.
 	let taskClock = createTaskClock();
 	// Review dispatches spent on this task (review-round cap).
 	let taskReviewRounds = 0;
-	// Task tier: a legacy label, no longer declared by any tool (set_risk_scope declares risk and scope).
-	// TASK-scoped, not turn-scoped, and it moves by ratchet — down freely, up only
-	// with a stated reason (applyTierChange). Null until declared; the first
-	// dispatch assumes DEFAULT_TASK_TIER. Caps come from the tier envelope.
-	let taskTier: string | null = null;
-	// Was the tier ASSUMED by the hub rather than declared by the dispatcher? The
-	// distinction matters to the ratchet: an assumed tier must not turn the
-	// dispatcher's own first triage call into an "escalation" that needs a reason.
-	let taskTierAssumed = false;
-	// Correctness obligations are independent of the spend tier. They persist for
-	// the current task and reset only through the explicit new-task tool path.
+	// Correctness obligations persist for the current task and reset only when a
+	// confirmed goal starts a new task.
 	let processState = createProcessState();
 	let taskTriage: ReturnType<typeof createTaskTriageRuntime> | null = null;
 	let taskTriageTestTransportActive = false;
@@ -610,22 +598,18 @@ export default function (pi: ExtensionAPI) {
 		getTaskLabel: () => taskLabel, setTaskLabel: value => { taskLabel = value; },
 		getTaskClock: () => taskClock, setTaskClock: value => { taskClock = value; },
 		getTaskReviewRounds: () => taskReviewRounds, setTaskReviewRounds: value => { taskReviewRounds = value; },
-		getTaskTier: () => taskTier, setTaskTier: value => { taskTier = value; },
-		getTaskTierAssumed: () => taskTierAssumed, setTaskTierAssumed: value => { taskTierAssumed = value; },
 		clearTurnDispatchFingerprints: () => turnDispatchFingerprints.clear(),
 		clearTaskCapabilities: () => workModePolicy.resetCapabilities(),
 		clearExternalBlockers: () => { externalBlockers = []; externalBlockerAcknowledged = false; externalBlockerMarker = ""; },
 		resolveIncomingCapabilities: (acceptedUserInput = "") => { resolveIncomingCapabilities(acceptedUserInput, true); }, applyWorkModeTools: () => { applyWorkModeTools(); },
 		getTurnReport: () => turnReport,
-		setStatus: (key, value) => { widgetCtx?.ui?.setStatus(key, value); },
 		getAuditContext: () => ({ cwd: identity?.cwd ?? currentCtx?.cwd, sessionId: identity?.session_id, project: identity?.project }),
 		appendEntry: (type, data) => { pi.appendEntry(type, data); },
 		executionHistory,
 	});
 	const {
 		currentBudget, closeTurnActiveTime, resetTaskWindow,
-		hubAuditIdentity, hubLocationSuffix, taskResetSnapshot,
-		appendTaskResetEntry, updateModeStatus, ensureTaskTier,
+		hubAuditIdentity, hubLocationSuffix,
 	} = budgetCtx;
 	taskIdentityReset = createReservedTaskIdentityReset(noProgress);
 
@@ -728,7 +712,7 @@ export default function (pi: ExtensionAPI) {
 		if (!sessionDir) return null;
 		try {
 			return refreshTaskBrief(artifactsRoot(), {
-				taskId: noProgress.taskId(), tier: taskTier ?? DEFAULT_TASK_TIER, risk: processState.risk, scope: processState.scope,
+				taskId: noProgress.taskId(), risk: processState.risk, scope: processState.scope,
 				requirements: assertions.map(a => ({ id: a.id, status: a.status, text: a.text, source: a.source })),
 				delegations: briefEntries().map(entry => ({
 					...entry,
@@ -872,7 +856,7 @@ export default function (pi: ExtensionAPI) {
 		getTaskTriage: () => {
 			if (!taskTriageConfigured && !processState.additions?.length) return null;
 			// A UI repaint does not inspect the filesystem. Recorded evidence is shown as unverified.
-			try { return { ...taskTriageMetadata(), process: { schema: processState.schema, ...evaluateProcessObligations(processState, { writable: true, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() }) } }; }
+			try { return { ...taskTriageMetadata(), process: { schema: processState.schema, ...evaluateProcessObligations(processState, { writable: true, privateUse: privateProofUse() }) } }; }
 			catch { return { ...taskTriageMetadata(), process: { schema: "invalid" } }; }
 		},
 		getProactive: () => proactiveRuntime ? { records: proactiveRuntime.records, history: proactiveRuntime.findings.history, current: proactiveRuntime.findings.current, activity: proactiveRuntime.activity.live() } : null,
@@ -1168,7 +1152,7 @@ export default function (pi: ExtensionAPI) {
 				getTaskDispatchCount: () => taskDispatchCount, setTaskDispatchCount: value => { taskDispatchCount = value; },
 				getTaskResearchCount: () => taskResearchCount, setTaskResearchCount: value => { taskResearchCount = value; },
 				getTaskReviewRounds: () => taskReviewRounds, setTaskReviewRounds: value => { taskReviewRounds = value; },
-				getTaskTier: () => taskTier, getTurnReport: () => turnReport, getSessionTotals: () => sessionTotals,
+				getTurnReport: () => turnReport, getSessionTotals: () => sessionTotals,
 				getProcessState: () => processState, setProcessState: value => { processState = value; }, persistProcessVerdict, processBlock,
 				getTurnDispatchFingerprints: () => turnDispatchFingerprints,
 				getExternalBlockers: () => externalBlockers,
@@ -1230,14 +1214,12 @@ export default function (pi: ExtensionAPI) {
 			budget: budgetCtx, artifacts: assertionsArtifactsCtx, hubState: hubStateCtx,
    getAcceptedUserInput: () => hubTaskText,
 			provisionalCapabilityRefusal,
-			getTaskTier: () => taskTier, setTaskTier: value => { taskTier = value; },
-			getTaskTierAssumed: () => taskTierAssumed, setTaskTierAssumed: value => { taskTierAssumed = value; },
 			getProcessState: () => processState, setProcessState: value => { processState = value; },
 			processBlock, adoptTaskTriage: async (id, expandedScope) => {
 				if (processPersistenceBlocked) throw new Error("corrupt process state");
 				const next = await adoptTaskTriageState({ runtime: taskTriage, taskId: id,
 					expandedScope, pendingTransition: pendingTaskTransition, state: processState,
-					persist: state => pi.appendEntry("agent-hub-process-state", processAuditRecord(state, evaluateProcessObligations(state, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER }))),
+					persist: state => pi.appendEntry("agent-hub-process-state", processAuditRecord(state, evaluateProcessObligations(state, { writable: true, currentRevision: currentProcessRevision}))),
 					onPostCommitFailure: () => { processPersistenceBlocked = true; },
 				});
 				pendingTaskTransition = false;
@@ -1247,7 +1229,7 @@ export default function (pi: ExtensionAPI) {
 				try { pi.appendEntry(TASK_TRANSITION_ENTRY_TYPE, { pending: false }); } catch { processPersistenceBlocked = true; }
 				return next;
 			},
-			persistProcessState: value => persistProcessVerdict(value, evaluateProcessObligations(value, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() })),
+			persistProcessState: value => persistProcessVerdict(value, evaluateProcessObligations(value, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() })),
 			getTaskDispatchCount: () => taskDispatchCount, getTaskResearchCount: () => taskResearchCount,
 			getTurnReport: () => turnReport, getAssertions: () => assertions, setAssertions: value => { assertions = value; },
 			persistLedger: persistAssertionLedger, ledgerRestoreDiagnostic: () => ledgerRestoreDiagnostic,
@@ -1307,7 +1289,7 @@ export default function (pi: ExtensionAPI) {
    const gate = processBlock() ?? processPreEffectGate(processState, "child", name) ?? (processAllowsPersona(processState,name) ? null : checkScopePersonaGate(processState,name)) ?? checkDocsLane(name, scope, undefined);
    return { name, description: s.def.description, ...(research ? { excluded: "research_persona" } : s.status === "running" ? { excluded: "busy" } : gate ? { excluded: gate.reason } : {}) };
   });
-  return { taskId: noProgress.taskId(), task, scope, language, domain, candidates, constraints: JSON.stringify({ tier: taskTier, process: { risk: processState.risk, scope: processState.scope }, externalBlocked: externalBlockers.length > 0 && !externalBlockerAcknowledged }), complete: !(externalBlockers.length > 0 && !externalBlockerAcknowledged) };
+  return { taskId: noProgress.taskId(), task, scope, language, domain, candidates, constraints: JSON.stringify({ process: { risk: processState.risk, scope: processState.scope }, externalBlocked: externalBlockers.length > 0 && !externalBlockerAcknowledged }), complete: !(externalBlockers.length > 0 && !externalBlockerAcknowledged) };
  }
  registerDamageGuardHub(pi);
  registerAgenticHub(pi);
@@ -1320,7 +1302,7 @@ export default function (pi: ExtensionAPI) {
 	registerRunFlow(pi, {
 		sessionDir: () => sessionDir,
 		taskId: () => noProgress.taskId(),
-		processObligations: () => evaluateProcessObligations(processState, { writable: false, budgetTier: taskTier ?? DEFAULT_TASK_TIER }),
+		processObligations: () => evaluateProcessObligations(processState, { writable: false}),
 		nestedRepositories: () => nestedRepositoriesInUse(processState),
 		effectiveScoutConfig: cwd => {
 			const persona = resolveFlowPersona("researcher", cwd);
@@ -1329,9 +1311,8 @@ export default function (pi: ExtensionAPI) {
 			return { model, profile: readActiveProfile()?.name ?? null, tools: persona.tools.split(",").map(value => value.trim()).filter(Boolean), fallback: persona.fallbackModel ?? null, allowlisted: true };
 		},
 		reserveBudget: async (_params, _ctx, signal) => {
-			ensureTaskTier();
 			if (signal?.aborted) return { charged: false, operation: "research", owner: "hub", refusal: "Flow cancelled before budget charge." };
-			turnResearchCount++; taskResearchCount++; turnReport.research++; sessionTotals.research++; budgetCtx.updateModeStatus();
+			turnResearchCount++; taskResearchCount++; turnReport.research++; sessionTotals.research++;
 			return { charged: true, operation: "research", owner: "hub" };
 		},
 	});
@@ -1340,15 +1321,11 @@ export default function (pi: ExtensionAPI) {
 		return {
 			cwd: ctx.cwd || process.cwd(),
 			configuredPanel: workspace => readActiveProfile()?.name ?? parseAgentTeamOverrides(workspace).pollPanel,
-			checkBudget: async () => {
-				ensureTaskTier();
-				return null;
-			},
+			checkBudget: async () => null,
 			chargeBudget: () => {
 				turnDispatchCount += 1;
 				taskDispatchCount += 1;
 				sessionTotals.dispatches += 1;
-				updateModeStatus();
 			},
 		};
 	}
@@ -1388,7 +1365,7 @@ export default function (pi: ExtensionAPI) {
 			schema: GOAL_TRANSITION_SCHEMA, oldTaskId: input.oldTaskId, newTaskId, reason: "new_goal",
 			closedObligations: [...input.closedObligations], carried: [...input.carried], replacedGoalId: input.replaced?.goalId ?? null,
 			goal: input.goal, ledger: assertionLedgerSnapshot(newTaskId, input.assertions),
-			process: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, currentRevision: currentProcessRevision, budgetTier: DEFAULT_TASK_TIER, privateUse: privateProofUse() })),
+			process: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() })),
 			at,
 		};
 		try { pi.appendEntry(GOAL_TRANSITION_ENTRY, transition); }
@@ -1409,7 +1386,6 @@ export default function (pi: ExtensionAPI) {
 			// The window reset resolves packs as a new task, without a goal. The new task holds one now:
 			// resolve again so it keeps the ledger tools, also when a held goal was replaced (held stays true).
 			workModePolicy.refreshCapabilities(); applyWorkModeTools();
-			updateModeStatus();
 			return { ok: true, goal: goalStore.current()! };
 		} catch (error) {
 			const reason = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").slice(0, 300);
@@ -1448,7 +1424,7 @@ export default function (pi: ExtensionAPI) {
 		const cwd = currentCtx?.cwd || process.cwd();
 		let revision: string;
 		try { revision = revisionOf(cwd, revisionScopes(cwd, processState.changedFiles)); } catch { revision = "unavailable"; }
-		const verdict = evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() });
+		const verdict = evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() });
 		const evaluation = evaluateGoal({ assertions, verdict, taskId: noProgress.taskId(), revision,
 			runtimeBlocks: [...(processPersistenceBlocked || treeRestoreFailure || goalSwitchFailure ? ["process_persistence_blocked"] : []), ...(pendingTaskTransition ? ["task_transition_pending"] : [])] });
 		const state = { evaluation, verdict, fingerprint: goalFingerprint(evaluation.rows, verdict, revision), revisionObservable: !!revision && revision !== "unavailable" };
@@ -1637,7 +1613,7 @@ export default function (pi: ExtensionAPI) {
 			if (!processPersistenceBlocked) return false;
 			try {
 				const recovered = recoverTaskTriageProcessState({ state: processState, current: taskTriage?.current ? { taskId: taskTriage.current.taskId, evaluationId: taskTriage.current.evaluationId, inputRevision: taskTriage.current.revision, assessment: taskTriage.current.assessment } : null,
-					taskId: noProgress.taskId(), budgetTier: taskTier ?? DEFAULT_TASK_TIER,
+					taskId: noProgress.taskId(),
 					append: record => pi.appendEntry("agent-hub-process-state", record),
 					entries: () => currentCtx ? projectTaskTransition(journalEntries(currentCtx)).entries : [],
 				});
@@ -1655,7 +1631,7 @@ export default function (pi: ExtensionAPI) {
 				taskId: () => noProgress.taskId(), inputRevision: () => taskTriage?.current?.revision ?? "",
 				ask: (nonce, question, askCtx, signal) => requestRuntimeAsk(pi.events, nonce, question, askCtx, signal, undefined, 'permission'),
 				startWait: nonce => executionHistory.startAskUser(nonce), endWait: (nonce, sameTask) => { const wait = executionHistory.endAskUser(nonce, Date.now()); if (sameTask && wait > 0) taskClock = addTaskClockWait(taskClock, wait); },
-				persist: value => pi.appendEntry("agent-hub-process-state", processAuditRecord(value, evaluateProcessObligations(value, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() }))),
+				persist: value => pi.appendEntry("agent-hub-process-state", processAuditRecord(value, evaluateProcessObligations(value, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() }))),
 			}, ctx);
 			if (next) processState = next;
 			return !!next;
@@ -1717,7 +1693,7 @@ export default function (pi: ExtensionAPI) {
 				const out = r.dispatches.reduce((n, d) => n + d.out, 0);
 				const rows = r.dispatches.map(d => `  ${d.agent}: ${d.status} in ${Math.round(d.elapsed / 1000)}s · ${fmtTok(d.billed)} billed / ${fmtTok(d.out)} out`);
 				return [
-					`${label} — tier ${r.tier ?? "(unset)"} · ${r.dispatches.length} dispatch(es) · ${r.research} research · ` +
+					`${label} — ${r.dispatches.length} dispatch(es) · ${r.research} research · ` +
 						`${fmtTok(billed)} billed / ${fmtTok(out)} out · ${r.recycles} recycle(s) · ${r.driftStops} drift stop(s) · ${r.refusals} refusal(s)`,
 					...rows,
 				].join("\n");
@@ -1727,6 +1703,8 @@ export default function (pi: ExtensionAPI) {
 				lines.push(renderReport("Current turn", turnReport));
 			}
 			if (lastTurnReport) lines.push(renderReport("Last turn", lastTurnReport));
+			// The task's usage counters live here and in /af-audit only, never in the status line or the prompt.
+			lines.push(`Task — ${taskDispatchCount} dispatch(es) · ${taskResearchCount} research · ${taskReviewRounds} review round(s) · ${Math.round(budgetCtx.taskActiveElapsedMs() / 60_000)} min active`);
 			lines.push(
 				`Session — ${sessionTotals.turns} dispatching turn(s) · ${sessionTotals.dispatches} dispatch(es) · ${sessionTotals.research} research · ` +
 				`${fmtTok(sessionTotals.billed)} billed / ${fmtTok(sessionTotals.out)} out · ${sessionTotals.recycles} recycle(s) · ` +
@@ -2183,17 +2161,10 @@ export default function (pi: ExtensionAPI) {
 		})),
 		getPromptState: () => ({
             requirements: assertions.map(a=>({id:a.id,text:a.text,source:a.source,reference:a.reference,criticalConditions:a.criticalConditions,recordedStatus:a.status,evidenceRevision:a.evidenceRevision,evidenceTaskId:a.evidenceTaskId})),
-			taskTier: taskTier ?? DEFAULT_TASK_TIER,
-			taskTierAssumed,
 			processRisk: processState.risk,
 			processScope: processState.scope,
 			...(goalViewCache ? { goal: `${goalViewCache.view.status}${goalViewCache.view.pauseReason ? ` (${goalViewCache.view.pauseReason})` : ""} ${goalViewCache.view.done}/${goalViewCache.view.total}; open: ${goalOpenSummary(goalViewCache.view.rows) ?? "none"}` } : {}),
-			processOpen: Object.entries(evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() }).obligations).filter(([, value]) => value.status === "open" || value.status === "unverified").map(([name]) => name),
-			turnDispatchCount,
-			turnResearchCount,
-			taskDispatchCount,
-			taskResearchCount,
-			taskReviewRounds,
+			processOpen: Object.entries(evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() }).obligations).filter(([, value]) => value.status === "open" || value.status === "unverified").map(([name]) => name),
 			nestedRepositories: nestedRepositoriesInUse(processState),
 			provisionalConfirmations: getCapabilityResolution().provisional
 				.filter(pack => workModePolicy.getCapabilityConfirmation()[pack as ConfirmableCapabilityPack] !== "declined")
@@ -2221,7 +2192,7 @@ export default function (pi: ExtensionAPI) {
 		const names = new Set(Array.from(agentStates.values(), s => s.def.name.toLowerCase()));
 		const missingRoles = missingProcessRoleRecoveryHints(processState, names, currentProcessRevision);
 		const additions = activeAdditionRecoveryHints(processState, noProgress.taskId(), taskTriage?.current?.revision);
-		return { systemPrompt: `${built.systemPrompt}\n\nTask-triage (experimental, uncertain): ${JSON.stringify(taskTriage?.status ?? { status: "skipped", detail: "consumer_off" })}. This does not change budget or authorize effects.${processPersistenceBlocked || treeRestoreFailure || goalSwitchFailure ? ` BLOCKED: ${processBlock()!.message}` : pendingTaskTransition ? ` ${taskTransitionPromptNotice}` : ""}${missingRoles ? ` ${missingRoles} Never auto-raise tier or substitute an unrelated role.` : ""}${additions ? ` ${additions}` : ""}` };
+		return { systemPrompt: `${built.systemPrompt}\n\nTask-triage (experimental, uncertain): ${JSON.stringify(taskTriage?.status ?? { status: "skipped", detail: "consumer_off" })}. This does not change budget or authorize effects.${processPersistenceBlocked || treeRestoreFailure || goalSwitchFailure ? ` BLOCKED: ${processBlock()!.message}` : pendingTaskTransition ? ` ${taskTransitionPromptNotice}` : ""}${missingRoles ? ` ${missingRoles} Never substitute an unrelated role.` : ""}${additions ? ` ${additions}` : ""}` };
 	}
 
 	const turnHandlers = createTurnLifecycleHandlers({
@@ -2237,7 +2208,7 @@ export default function (pi: ExtensionAPI) {
 			if (turnReport.dispatches.length > 0 || turnReport.research > 0 || turnReport.refusals > 0) { lastTurnReport = turnReport; sessionTotals.turns++; }
 			turnReport = freshTurnReport();
 		},
-		updateModeStatus, buildPrompt: buildHubSystemPrompt, endHistoryTurn: at => executionHistory.endTurn(at),
+		buildPrompt: buildHubSystemPrompt, endHistoryTurn: at => executionHistory.endTurn(at),
 		unaddressedPeerWarning: () => unaddressedPeerSweep(Array.from(hubSpawnedPeers.values()))?.message ?? null,
 		settlePeerTurn: ctx => coms.settleTurn(ctx, { dispatchQueued: false }),
 		settlePressure: ctx => pressureLifecycle.agentSettled(ctx),
@@ -2275,7 +2246,7 @@ export default function (pi: ExtensionAPI) {
 				try {
 					const next = applyTaskTriageAdditions(processState, assessment.assessment, { taskId: assessment.taskId, evaluationId: assessment.evaluationId, inputRevision: assessment.revision });
                     if(JSON.stringify(next)!==JSON.stringify(normalizeProcessState(processState))) {
-                        pi.appendEntry("agent-hub-process-state", processAuditRecord(next, evaluateProcessObligations(next, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER })));
+                        pi.appendEntry("agent-hub-process-state", processAuditRecord(next, evaluateProcessObligations(next, { writable: true, currentRevision: currentProcessRevision})));
                         processState = next;
                     }
 				} catch { processPersistenceBlocked = true; }
@@ -2348,7 +2319,7 @@ export default function (pi: ExtensionAPI) {
 		// outside agent_settled nothing else evaluates the goal afterwards.
 		goalLoop.compacted(ctx, event.willRetry === true);
         noProgress.compact(projectTaskTransition(journalEntries(ctx)).entries);
-		if (!processPersistenceBlocked) persistProcessVerdict(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() }));
+		if (!processPersistenceBlocked) persistProcessVerdict(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() }));
 		const result = toolCatalogRuntime.compact({
 			mode: getWorkMode(), getEffectiveTools: () => pi.getActiveTools(),
 			persist: (type, data) => pi.appendEntry(type, data), counterSnapshot: () => unknownToolCounter.snapshot(),
@@ -2401,7 +2372,7 @@ export default function (pi: ExtensionAPI) {
 	}
 	/**
 	 * The journal-backed state of the current branch: roster, task identity and transition,
-	 * process state, recovery history, tier, accepted input, ledger, goal, damage guard,
+	 * process state, recovery history, accepted input, ledger, goal, damage guard,
 	 * tool catalog. `sessionEntries` is the branch as it stood when the restore began.
 	 */
 	async function restoreJournalState(_ctx: ExtensionContext, branchEntries: unknown[], cause: "start" | "tree"): Promise<{ recoveryRestored: boolean }> {
@@ -2428,11 +2399,6 @@ export default function (pi: ExtensionAPI) {
 		catch { recoveryRestored = false; _ctx.ui?.notify?.('Recovery history could not be restored; dispatch stays refused until it is repaired. Inspect the session recovery entries.', 'error'); }
 		const identityConflict = processTaskIdentityConflicts(processState, noProgress.taskId());
 		if (identityConflict) processPersistenceBlocked = true;
-		// Resume keeps the declared tier of the restored task; otherwise it silently falls back to the default.
-		if (recoveryRestored && !identityConflict && !processPersistenceBlocked && taskTier === null) {
-			const restoredTier = latestDeclaredBudgetTier(sessionEntries);
-			if (restoredTier) { taskTier = restoredTier; taskTierAssumed = false; updateModeStatus(); }
-		}
 		if (recoveryRestored && !identityConflict && !processPersistenceBlocked) restoredTaskInput = latestAcceptedTaskInput(sessionEntries);
 		// The acceptance ledger follows the task identity it was saved under, never a newer evidence directory.
 		const ledgerNotice = restoreAssertionLedgerForSession({ recovery: recoveryRestored, identity: !identityConflict && !view.corrupt }, sessionEntries);
@@ -2625,7 +2591,7 @@ export default function (pi: ExtensionAPI) {
 				resetTurnCounts: () => { turnDispatchCount = 0; turnResearchCount = 0; },
 				// Session setup clears in-memory budgets before restore, not the saved task.
 				// A persisted reset here would append a new task event after the old one.
-				resetTaskWindow: () => resetTaskWindow(null, Date.now(), false), updateModeStatus,
+				resetTaskWindow: () => resetTaskWindow(null, Date.now(), false),
 				setProjectRules: value => { projectRulesDirs = value; }, setProjectDocs: value => { projectDocsPaths = value; },
 				resetModelPolicy: () => {modelPolicy.reset();profileActivation.reset();applyWorkModeTools();},
 				setPracticeModelOverrides: value => modelPolicy.setConfiguredPracticeSelections(value), getModelProfileErrors: () => modelProfileErrors, getAgentDefs: () => allAgentDefs, getModelProfiles: () => modelProfiles,

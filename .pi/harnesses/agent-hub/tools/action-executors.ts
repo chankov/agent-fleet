@@ -21,12 +21,8 @@ export interface ActionExecutorDeps {
 	artifacts: AssertionsArtifactsContext;
 	hubState: HubStateContext;
 	provisionalCapabilityRefusal(pack: "fleet" | "peer"): Refusal;
-	getTaskTier(): string | null;
 	/** Current accepted user input only; never a model reason or restored transcript. */
 	getAcceptedUserInput?(): string | undefined;
-	setTaskTier(value: string): void;
-	getTaskTierAssumed(): boolean;
-	setTaskTierAssumed(value: boolean): void;
 	getProcessState?(): ProcessObligationState | null;
 	processBlock?(): { reason: string; message: string } | null;
 	adoptTaskTriage?(taskId: string, expandedScope?: string): Promise<ProcessObligationState>;
@@ -96,7 +92,6 @@ export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
 		}
 		unchangedCalls = 0;
 		setProcessState(adopted);
-		d.budget.updateModeStatus();
 		const postCommitBlock = d.processBlock?.();
 		if (postCommitBlock) return { content: [{ type: "text", text: postCommitBlock.message }], details: { status: "refused", reason: postCommitBlock.reason, classificationCommitted: true } };
 		return { content: [{ type: "text", text: `${processChange.message}\nThis task so far: ${d.getTaskDispatchCount()} dispatches, ${d.getTaskResearchCount()} research (usage, not quotas).\nThe input is bound to this task; no task transition is pending. Do not call set_risk_scope again unless the risk or the scope really changes.` }], details: { status: "ok", risk: adopted.risk, scope: adopted.scope, process: adopted, snapshot: { taskId: snapshot.taskId, revision: snapshot.revision } } };

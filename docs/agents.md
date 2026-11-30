@@ -60,8 +60,9 @@ publishes. `git push`, `npm`/`pnpm`/`yarn`/`bun publish`, `changeset publish` an
 damage-control rules ([.pi/damage-control-rules.yaml](../.pi/damage-control-rules.yaml)),
 whatever the role or practice.
 
-At the trivial and small task tiers, `architecture` on any role and `security` on a
-reviewer are refused without charging. Raise the tier with an honest reason first.
+Below a wide scope or a high risk, `architecture` on any role and `security` on a
+reviewer are refused without charging. Widen the scope (or raise the risk) with
+`set_risk_scope` and an honest reason first.
 
 **Decision questions.** `planning`, `architecture`, `independent-review` and
 `security` also say when a worker should propose a Poll or a Debate: planning for

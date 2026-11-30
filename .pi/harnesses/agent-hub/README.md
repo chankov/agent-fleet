@@ -21,7 +21,7 @@ collaborate with Pi/Claude peers, and hand the session to a visible coms peer.
 ## System 1 task triage (active experimental; off by default)
 
 Task triage is a separate consumer of the existing TypeSafe `jev-1.13.0` service,
-not `dispatch_triage` persona advice, watchdog calibration or the spend tier.
+not `dispatch_triage` persona advice, watchdog calibration or a risk/scope classification.
 Select experimental `system1-task-triage` with separate task-context consent;
 Default/Full and `--yes` alone do not enable it. Over an existing desired file,
 use `--save-desired` for permanent headless opt-in/disable. Setup proposes absent
@@ -159,7 +159,7 @@ These are independent runtime axes:
   Herdr panes. `--herdr` opens the Hub alone in a one-pane workspace. Peer groups (`peers.yaml`,
   `just fleet team …`, snapshots and resume) were removed in 2.3.0.
 
-Child deadlines still follow the **task tier**. Nested delegation is always available within its
+There is no task tier. Nested delegation is always available within its
 own caps, a specialist's session is recycled after 5 runs (or by context), and the heavy practices
 and the ledger tools follow the task's declared **scope and risk** (2026-11-30). Dispatch and
 research counts are usage, never a per-turn allowance.
@@ -170,7 +170,7 @@ disables only embedded coms; direct operator work and native dispatch remain ava
 
 ### Automatic capability surfaces
 
-Capability packs load **automatically** from the current request, task tier, pending work,
+Capability packs load **automatically** from the current request, pending work,
 and runtime state; there is no activation command. `core` is always present, and so is `fleet`:
 the operator always holds `dispatch_agent`, `spawn_research`, `poll_panel`, `debate_panel` and `set_risk_scope`,
 because whether to delegate is its judgment rather than a keyword match on the
@@ -339,7 +339,7 @@ from scope declarations, reviews, or command receipts. They do not change accept
 Agents share facts through files, not through prompts. Each task has one brief,
 `artifacts/briefs/task-<taskId>.md` under the session artifact root, and every `dispatch_agent`,
 `spawn_research` and coms dispatch receives it as an input artifact. Before each delegation the Hub
-regenerates its runtime part: tier, risk and scope, the assertion ledger with sources, and the
+regenerates its runtime part: risk and scope, the assertion ledger with sources, and the
 delegations admitted in this task with their scope and current status (refused dispatches are not
 recorded). The operator keeps the **Operator notes** section, below a marker line, current with
 decisions, constraints and open questions; regeneration preserves it, and delegated agents only read
@@ -1191,9 +1191,11 @@ role definition appears without a new command. Native teams and their commands (
 
 ### `/af-hub-report`
 
-Per-turn cost accounting: dispatches (agent, status, elapsed, billed/output tokens),
+Usage accounting: dispatches (agent, status, elapsed, billed/output tokens),
 research runs, session recycles, drift stops, and budget/duplicate refusals — for the
-current turn, the last completed turn, and session totals. Billed tokens count
+current turn, the last completed turn, and session totals — plus the current task's
+dispatches, research runs, review rounds and active minutes. These counters appear only here and
+in `/af-audit`, never in the status line or the operator prompt. Billed tokens count
 input + cacheRead + cacheWrite, the same measure the recycler uses. System 1
 usage is reported separately; unavailable metadata remains unknown.
 
@@ -1573,7 +1575,7 @@ Each peer starts on its own; its settings are the flags of `just fleet peer <nam
   guarded by `if (!comsReady)`, so `/new` reuses the same peer identity (no leaked socket).
 - **Session tree.** The Hub restores its journal-backed state from the current branch (leaf to
   root), never from sibling branches: the task identity and pending task transition, the process
-  state, recovery history, declared tier, assertion ledger, goal, tool catalog and capability
+  state, recovery history, assertion ledger, goal, tool catalog and capability
   packs. The damage guard, file discovery and the agentic ask read their turns from the same
   branch. A linear session's branch is the whole file, so this changes nothing there; a session
   resumed on an older branch now gets that branch's state. A restore reads the branch as it stood

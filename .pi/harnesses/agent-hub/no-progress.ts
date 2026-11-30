@@ -708,9 +708,9 @@ function canonical(value: unknown): string {
 /** Wording is intentionally absent: prose cannot manufacture changed execution conditions.
  * Scope mode is a real preflight prerequisite (existing vs authorized create),
  * but a changed fingerprint never overrides cancellation/unknown-effect fences.
- *  Tier, the declared risk and scope, and the tool-catalog revision ARE included: a scope or risk
- *  correction (the heavy-practice gate reads them, run-budget.js), a tier correction or a catalog
- *  change is a material prerequisite change that must unblock a not_started retry (T1). */
+ *  The declared risk and scope and the tool-catalog revision ARE included: a scope or risk
+ *  correction (the heavy-practice gate reads them, run-budget.js) or a catalog change is a
+ *  material prerequisite change that must unblock a not_started retry (T1). */
 export function withNoProgress<P extends DispatchAgentParams | SpawnResearchParams>(
 	d: Pick<DispatchExecutorDeps, "noProgress" | "artifacts"> & Partial<Pick<DispatchExecutorDeps, "budget" | "state" | "getToolCatalogVersion" | "activeGoalId">>,
 	kind: "dispatch" | "research",
@@ -787,9 +787,8 @@ export function withNoProgress<P extends DispatchAgentParams | SpawnResearchPara
 			artifacts: artifactRevision(),
 			structuredContract,
 			conditions,
-			// Authoritative prerequisite snapshot: tier/catalog changes unblock not_started.
+			// Authoritative prerequisite snapshot: risk/scope/catalog changes unblock not_started.
 			// Task identity is deliberately excluded so reset cannot bypass cancel/unknown-write fences.
-			tier: (d as any).state?.getTaskTier?.() ?? null,
 			process: (() => { const p = (d as any).state?.getProcessState?.(); return p ? { risk: p.risk, scope: p.scope } : null; })(),
 			catalogVersion: (d as any).getToolCatalogVersion?.() ?? null,
 		});
@@ -821,13 +820,11 @@ export function withNoProgress<P extends DispatchAgentParams | SpawnResearchPara
 			}
             if (d.budget && d.state) {
                 const b = d.budget, s = d.state;
-                b.ensureTaskTier();
                 // T1/F7: refusals are accounted separately from physical launches.
                 // A no-progress refusal never spent a child execution, so it must not
                 // consume turn/task launch counters. Anti-loop protection stays in the
                 // guard (same fingerprint stays refused).
                 s.getTurnReport().refusals++; s.getSessionTotals().refusals++;
-                b.updateModeStatus();
             }
 			if (!ticket.failure) {
                 const held = ticket.refusal === 'unterminated';

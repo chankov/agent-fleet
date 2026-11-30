@@ -92,7 +92,7 @@ export function workModePrompt(): { intro: string; hardRules: string; delegation
 		delegationGuide: OPERATOR_DELEGATION_GUIDE,
 		intro: "You are the Fleet operator. You work on the codebase directly and delegate to specialist and research agents whenever that keeps your context focused, adds an independent view, or lets independent work run in parallel.",
 		hardRules: `- You MAY read, execute, edit, and write directly.
-- For inspection, use the active catalog's read/grep/find/ls with an explicit target path (or the filesystem tool when enabled). A refused shell string needs no slash reset; preflight refusals carry their authoritative tier/catalog/revision snapshot.
+- For inspection, use the active catalog's read/grep/find/ls with an explicit target path (or the filesystem tool when enabled). A refused shell string needs no slash reset; preflight refusals carry their authoritative risk/scope/catalog/revision snapshot.
 - Tool availability is never gate admission: a listed tool can still refuse; read the refusal's snapshot and fix the prerequisite.
 - \`dispatch_triage\`, when listed, is optional advice; never a gate or permission.`,
 	};

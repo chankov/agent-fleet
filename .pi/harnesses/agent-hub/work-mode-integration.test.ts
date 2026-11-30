@@ -74,7 +74,7 @@ test("operator always holds fleet tools; transitions and S1 stages lease them wi
  const bind = { taskId: "task-1", evaluationId: "eval-1", inputRevision: "input-1" };
  const baseline = ["read", "grep", "find", "ls", "bash", "edit", "write"];
  const tools = (pendingOperations: Array<{ pack: "fleet"; kind: string }>) => {
-  const packs = resolveCapabilityPacks({ workMode: "operator", userText: "Fix the README typo", taskTier: "small", taskPacks: [], comsReady: false, herdrReady: false, pendingOperations, contextState: "normal" });
+  const packs = resolveCapabilityPacks({ workMode: "operator", userText: "Fix the README typo", taskPacks: [], comsReady: false, herdrReady: false, pendingOperations, contextState: "normal" });
   return { packs, active: resolveWorkModeTools({ workMode: "operator", baselineTools: baseline, comsReady: false, herdrReady: false, askUserAvailable: true, capabilityPacks: packs.active }) };
  };
  const ordinary = tools([]);
@@ -234,13 +234,14 @@ test("wiring contract: research lifecycle is owned by the typed runtime with roo
 	assert.doesNotMatch(indexSource, /function pruneResearch\(/);
 });
 
-test("wiring contract: every fleet action assumes a tier before its persona gate", () => {
-	assert.match(budgetSource, /ensureTaskTier\(\) \{[\s\S]*?setTaskTier\(DEFAULT_TASK_TIER\);[\s\S]*?setTaskTierAssumed\(true\);[\s\S]*?getTurnReport\(\)\.tier = DEFAULT_TASK_TIER;[\s\S]*?updateModeStatus\(\)/);
+test("wiring contract: fleet actions reach their persona gate with no tier in between", () => {
+	assert.doesNotMatch(budgetSource, /ensureTaskTier|setTaskTier|DEFAULT_TASK_TIER|hub-tier/);
 	assert.match(executionOrchestrationSource, /export interface DispatchExecutionContext/);
 	assert.match(indexSource, /createToolExecutionOrchestration\(\{[\s\S]*?budget: budgetCtx, noProgress, artifacts: assertionsArtifactsCtx, research: researchRuntime/);
-	assert.doesNotMatch(indexSource, /async function executeDispatchAgent|async function executeSpawnResearch/);
-	assert.match(dispatchExecutionSource, /function prepareDispatch[\s\S]*?budget\.ensureTaskTier\(\);[\s\S]*?preflightGate\(d, agent, assignmentPracticeIds\(assignment\)\)/);
-	assert.match(dispatchExecutionSource, /createResearchExecutor[\s\S]*?budget\.ensureTaskTier\(\);[\s\S]*?preflightGate\(d, "researcher", researchPractices\)/);
+	assert.doesNotMatch(indexSource, /async function executeDispatchAgent|async function executeSpawnResearch|taskTier|DEFAULT_TASK_TIER/);
+	assert.match(dispatchExecutionSource, /function prepareDispatch[\s\S]*?preflightGate\(d, agent, assignmentPracticeIds\(assignment\)\)/);
+	assert.match(dispatchExecutionSource, /createResearchExecutor[\s\S]*?preflightGate\(d, "researcher", researchPractices\)/);
+	assert.doesNotMatch(dispatchExecutionSource, /ensureTaskTier|getTaskTier/);
 });
 
 test("wiring contract: Hub applies extracted work mode tools at startup and on refresh", () => {
@@ -348,12 +349,12 @@ test("T9 autonomous-recovery guidance uses the active catalog and read-only rout
 	assert.match(obligationsSource, /no regex[\s\S]*?exemption for arbitrary bash/i);
 	assert.match(hubPromptSource, /never at routine slash resets/);
 	assert.match(dispatchExecutionSource, /Prompt prose did not change state/);
-	assert.match(dispatchExecutionSource, /Snapshot: tier/);
+	assert.match(dispatchExecutionSource, /Snapshot: risk/);
 });
 
 
 test("verification-only pack classifies risk without leasing fleet, and the operator still holds fleet", () => {
- const packs=resolveCapabilityPacks({workMode:"operator",userText:"Continue the existing checks",taskTier:"small",taskPacks:["verification"],comsReady:false,herdrReady:false,pendingOperations:[],contextState:"normal"});
+ const packs=resolveCapabilityPacks({workMode:"operator",userText:"Continue the existing checks",taskPacks:["verification"],comsReady:false,herdrReady:false,pendingOperations:[],contextState:"normal"});
  assert.deepEqual(packs.active,["core","fleet","verification"]);
  const baseline=["read","bash","edit","write"];
  const verificationOnly=resolveWorkModeTools({workMode:"operator",baselineTools:baseline,comsReady:false,herdrReady:false,askUserAvailable:true,capabilityPacks:["core","verification"]});

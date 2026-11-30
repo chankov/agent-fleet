@@ -28,7 +28,7 @@ interface DispatchPresentation {
 }
 
 type PresentationPorts = Pick<DispatchExecutorDeps, "contextPressure" | "displayName" | "isAskSystem1Active"> & {
-	state: Pick<DispatchExecutionState, "getUserLanguage" | "getSessionDir" | "getTaskTier" | "getProcessState" | "processBlock">;
+	state: Pick<DispatchExecutionState, "getUserLanguage" | "getSessionDir" | "getProcessState" | "processBlock">;
 };
 
 export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, params: DispatchAgentParams, run: RunData, tracking: Tracking, presentation: DispatchPresentation): ToolExecutionResult {

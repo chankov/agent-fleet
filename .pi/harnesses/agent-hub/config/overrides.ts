@@ -111,7 +111,7 @@ export function parseAgentTeamOverrides(cwd: string): AgentTeamOverrides {
 			else if (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 3600) result.reconSearchTimeoutMs = Number(value) * 1000;
 			else result.warnings.push(`recon-search-timeout-s "${value}" is not an integer from 1 to 3600 or "off" — using the default (120)`);
 		}
-		if (key === "mode" && value) result.warnings.push(`mode "${value}" is ignored — execution modes were removed; budgets follow task tier. Remove this key.`);
+		if (key === "mode" && value) result.warnings.push(`mode "${value}" is ignored — execution modes were removed; usage is accounting only. Remove this key.`);
 		if (key === "watchdog" && value) {
 			const setting = normalizeWatchdogSetting(value);
 			if (setting) result.watchdogSetting = setting;

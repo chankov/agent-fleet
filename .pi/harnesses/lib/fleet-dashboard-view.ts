@@ -50,7 +50,7 @@ export function taskTriageRuntimeRows(view: TaskTriageSessionView | undefined): 
  return [
   { label: "Task triage", detail: `${assessment.status} · ${assessment.binding} · not acceptance`, origin },
   { label: "Triage blockers", detail: `${process.blockers.join(", ") || "none recorded"} · /af-audit for metadata`, origin },
-  { label: "Triage declared", detail: `${process.declaration.risk}/${process.declaration.scope} · tier ${process.declaration.budgetTier ?? "unknown"} (spend only) · stage ${process.currentStage}`, origin },
+  { label: "Triage declared", detail: `${process.declaration.risk}/${process.declaration.scope} · stage ${process.currentStage}`, origin },
   { label: "Triage obligations", detail: process.obligations ? Object.entries(process.obligations).map(([k, v]) => `${k} ${v}`).join(" · ") : "unknown", origin },
   { label: "Triage probabilities", detail: assessment.probabilities ? Object.entries(assessment.probabilities).map(([k, p]) => `${k}=${p}`).join(" · ") : "unknown", origin },
   { label: "Triage additions", detail: `${counts.join(" · ") || "none recorded"} · ${!process.additions.length ? "no addition evidence" : process.additions.some(a => a.binding !== "current") ? "stale/unbound source evidence" : "current source evidence"}`, origin },

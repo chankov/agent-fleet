@@ -32,9 +32,7 @@ function resolution(active: CapabilityPack[]): CapabilityResolution {
 
 function fixture(overrides: { active?: CapabilityPack[]; askUser?: boolean; language?: string; catalogNotice?: string; rulesProtocol?: string; docsProtocol?: string } = {}): HubPromptContext {
 	let promptState: HubPromptState = {
-		taskTier: "feature", taskTierAssumed: false, processRisk: "high", processScope: "small", processOpen: ["review"],
-		turnDispatchCount: 1, turnResearchCount: 2,
-		taskDispatchCount: 3, taskResearchCount: 4, taskReviewRounds: 1,
+		processRisk: "high", processScope: "small", processOpen: ["review"],
 		provisionalConfirmations: [],
 	};
 	const active = overrides.active ?? ALL_PACKS;
@@ -58,19 +56,17 @@ function fixture(overrides: { active?: CapabilityPack[]; askUser?: boolean; lang
 	} as HubPromptContext;
 }
 
-test("System 1 assistance is optional across modes and tiers, with bounded fallback", () => {
+test("System 1 assistance is optional for every task, with bounded fallback", () => {
 	for (const mode of ["operator"] as const) {
-		for (const tier of ["trivial", "small", "feature", "project"]) {
+		{
 			const ctx = fixture({ active: ["core"] });
-			const state = ctx.getPromptState();
-			ctx.getPromptState = () => ({ ...state, taskTier: tier });
 			ctx.getWorkMode = () => mode;
 			ctx.getActiveTools = () => ["ask_system1", "ask_user"];
 			ctx.getAgenticAskMode = () => "on";
 			const built = buildHubSystemPrompt(ctx);
 			assert.match(built.systemPrompt, /## Recommended System 1 usage/);
 			assert.match(built.systemPrompt, /Use `ask_system1` only for a concrete/i);
-			assert.match(built.systemPrompt, /directly at every tier/);
+			assert.match(built.systemPrompt, /directly for every task/);
 			assert.doesNotMatch(built.systemPrompt, /free and fast|before reasoning\/research/);
 			assert.match(built.systemPrompt, /measured accuracy, latency and successful tool use/);
 			assert.match(built.systemPrompt, /Check approved agenticAsk\.include scope/);
@@ -114,7 +110,7 @@ test("full extracted Hub prompt preserves exact text, ordering, and ledger", () 
 	assert.match(built.systemPrompt, /Inspect|Check every return for questions/);
 	assert.doesNotMatch(built.systemPrompt, /with the answer\./);
 	assert.match(built.systemPrompt, /risk high; scope small; open obligations: review/);
-	assert.match(built.systemPrompt, /correctness obligations are independent of tier/);
+	assert.doesNotMatch(built.systemPrompt, /\btier\b|turn dispatches|task dispatches|review rounds/, "no tier and no usage counters in the prompt");
 	assert.deepEqual(built.ledger.map(entry => entry.id), [
 		"hub/policy/work-mode", "hub/policy/language", "hub/policy/dispatch",
 		"hub/role/researcher", "hub/role/reviewer", "hub/role/editor", "hub/practices", "hub/policy/triage", "hub/policy/verification",
@@ -125,24 +121,25 @@ test("full extracted Hub prompt preserves exact text, ordering, and ledger", () 
 	assert.equal(built.systemPrompt.includes("hub/capability/"), false, "ledger stays metadata-only");
 });
 
-test("a dispatch counter change preserves the shared prefix through all Hub instructions", t => {
+test("usage counters stay out of the prompt; a state change preserves the shared prefix through all Hub instructions", t => {
 	const ctx = fixture({ rulesProtocol: "\n## Project rules\nRead the repository guide.\n" });
 	const state = ctx.getPromptState();
 	const first = buildHubSystemPrompt(ctx);
-	ctx.getPromptState = () => ({ ...state, turnDispatchCount: state.turnDispatchCount + 1 });
+	ctx.getPromptState = () => ({ ...state, turnDispatchCount: 9, taskDispatchCount: 9, taskReviewRounds: 9 } as typeof state);
+	assert.equal(buildHubSystemPrompt(ctx).systemPrompt, first.systemPrompt, "a dispatch changes nothing in the prompt");
+	ctx.getPromptState = () => ({ ...state, processRisk: "low" });
 	const second = buildHubSystemPrompt(ctx);
 	let prefixLength = 0;
 	while (prefixLength < first.systemPrompt.length && prefixLength < second.systemPrompt.length
 		&& first.systemPrompt[prefixLength] === second.systemPrompt[prefixLength]) prefixLength++;
-	t.diagnostic(`Shared prefix after changing one counter: ${prefixLength} characters`);
-
+	t.diagnostic(`Shared prefix after changing the risk: ${prefixLength} characters`);
 	const shared = first.systemPrompt.slice(0, prefixLength);
 	for (const heading of ["## Verification Contract", "## Project rules", "## Peer agents (coms)", "## Fleet (herdr)", "## Context recovery", "## Hard Rules"]) {
-		assert.ok(shared.includes(heading), `${heading} must precede the changed counter`);
+		assert.ok(shared.includes(heading), `${heading} must precede the changed state`);
 	}
-	assert.ok(shared.endsWith("turn dispatches: "));
-	assert.equal(second.systemPrompt, first.systemPrompt.replace("turn dispatches: 1;", "turn dispatches: 2;"));
-	assert.deepEqual(second.ledger, first.ledger, "one digit changes the state without changing its ledger size");
+	assert.ok(shared.endsWith("process: risk "));
+	assert.equal(second.systemPrompt, first.systemPrompt.replace("process: risk high;", "process: risk low;"));
+	assert.deepEqual(second.ledger.map(entry => entry.id), first.ledger.map(entry => entry.id), "the state changes in place; the ledger keeps its entries");
 });
 
 test("changing capability packs refreshes applicable instructions and ledger entries", () => {
@@ -386,7 +383,7 @@ test("the state capsule names the nested repositories a task uses, and only in s
 
 test("the state capsule carries one goal line only while a Hub goal is held", async () => {
 	const { stateCapsuleFragment } = await import("./fragments.ts");
-	const state: HubPromptState = { taskTier: "small", taskTierAssumed: false, turnDispatchCount: 0, turnResearchCount: 0, taskDispatchCount: 0, taskResearchCount: 0, taskReviewRounds: 0, provisionalConfirmations: [] };
+	const state: HubPromptState = { provisionalConfirmations: [] };
 	const without = stateCapsuleFragment(state, resolution(["core"]), true);
 	assert.doesNotMatch(without, /goal/);
 	const withGoal = stateCapsuleFragment({ ...state, goal: "active 1/3; open: review open +1" }, resolution(["core"]), true);

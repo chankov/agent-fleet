@@ -27,7 +27,6 @@ export interface DispatchExecutionState {
 	getTaskDispatchCount(): number; setTaskDispatchCount(value: number): void;
 	getTaskResearchCount(): number; setTaskResearchCount(value: number): void;
 	getTaskReviewRounds(): number; setTaskReviewRounds(value: number): void;
-	getTaskTier(): string | null;
 	getAcceptedUserInput?(): string | undefined;
 	getTurnReport(): TurnReport;
 	getSessionTotals(): SessionTotals;

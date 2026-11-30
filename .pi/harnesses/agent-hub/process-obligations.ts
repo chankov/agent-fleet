@@ -50,7 +50,7 @@ export interface ProcessObligationState {
 }
 export interface ProcessClassificationInput { risk?: string; scope?: string; reason?: string; }
 export interface ProcessVerdict {
- accepted: boolean; path: "read-only" | "changed-task" | "operator-current-state" | "private-config-current-state"; risk: TaskRisk; scope: TaskScope; budgetTier: string;
+ accepted: boolean; path: "read-only" | "changed-task" | "operator-current-state" | "private-config-current-state"; risk: TaskRisk; scope: TaskScope;
  obligations: Record<"risk" | "acceptance" | "review" | "plan", { status: ObligationStatus; evidenceRef?: string }> & { confirmation?: { status: ObligationStatus } };
  additions: Pick<ProcessAddition, "id" | "taskId" | "evaluationId" | "inputRevision" | "reason" | "status">[];
  appliedRuleIds: string[]; currentStage: ProcessStage; admissibleNextAction: string; auditScope: string[]; explanation: string;
@@ -107,7 +107,7 @@ export function recordChangeAuthors(state: ProcessObligationState, paths: readon
  for (const path of changed) authors.set(path, [...new Set([...(authors.get(path) ?? []), author])].sort());
  return { ...state, changeAuthors: Object.fromEntries([...authors].sort(([a], [b]) => a.localeCompare(b))) };
 }
-function rules(risk: TaskRisk, scope: TaskScope): string[] { return [...new Set([risk === "unknown" ? "risk-unknown-fail-closed" : risk === "high" ? "risk-high-independent-review" : "risk-low-minimal-acceptance", scope === "wide" ? "scope-wide-independent-review" : scope === "read-only" ? "scope-read-only-lightweight" : "scope-changed-task", "budget-tier-spend-only"])]; }
+function rules(risk: TaskRisk, scope: TaskScope): string[] { return [...new Set([risk === "unknown" ? "risk-unknown-fail-closed" : risk === "high" ? "risk-high-independent-review" : "risk-low-minimal-acceptance", scope === "wide" ? "scope-wide-independent-review" : scope === "read-only" ? "scope-read-only-lightweight" : "scope-changed-task"])]; }
 export function applyProcessClassification(current: ProcessObligationState, input: ProcessClassificationInput): { ok: true; state: ProcessObligationState; message: string } | { ok: false; state: ProcessObligationState; message: string } {
  const reason = cleanReason(input.reason);
  const base = normalizeProcessState(current), risk = input.risk === undefined ? base.risk : String(input.risk).trim().toLowerCase() as TaskRisk, scope = input.scope === undefined ? base.scope : String(input.scope).trim().toLowerCase() as TaskScope;
@@ -222,8 +222,8 @@ export function reviewRoute(state: Pick<ProcessObligationState, "changedFiles" |
  if (state.changedFiles.length) return `Close it with an independent dispatch_agent review that covers the task's changed files (${state.changedFiles.slice(0, 5).join(", ")}${state.changedFiles.length > 5 ? ", …" : ""}), run by a reviewer that authored none of them. ${raw}`;
  return `No task change is registered, so no review can close it yet. For edits you made yourself, dispatch_agent reviewer (practices: ["independent-review"]) with backend: native, review_mode: operator-current-state and scope: the exact edited files (it runs the automated assertion checks in the write-denying sandbox); or delegate the edit to an editor and then review that change. If such a review already ran, its result names the refused qualifier in operatorStateVerification.reason with the permitted next step; passing automated checks alone do not register the change. ${raw}`;
 }
-export function evaluateProcessObligations(state: ProcessObligationState, input: { writable: boolean; budgetTier: string; t2Accepted?: boolean; currentRevision?: CurrentRevision; privateUse?: PrivateProofUse }): ProcessVerdict {
- const s = normalizeProcessState(state); const additions = s.additions!.map(({ id, taskId, evaluationId, inputRevision, reason, status }) => ({ id, taskId, evaluationId, inputRevision, reason, status })); if (!input.writable) return { accepted: false, path: "read-only", risk: s.risk, scope: s.scope, budgetTier: input.budgetTier, obligations: { risk: { status: "unsupported" }, acceptance: { status: "unsupported" }, review: { status: "unsupported" }, plan: { status: "unsupported" } }, additions, appliedRuleIds: rules(s.risk, "read-only"), currentStage: "acceptance", admissibleNextAction: "continue read-only research; changed-task acceptance is unavailable", auditScope: [], explanation: `Read-only source-traceable path; T2 acceptance is unsupported and fails closed. Budget tier ${input.budgetTier} controls per-run resources only.` };
+export function evaluateProcessObligations(state: ProcessObligationState, input: { writable: boolean; t2Accepted?: boolean; currentRevision?: CurrentRevision; privateUse?: PrivateProofUse }): ProcessVerdict {
+ const s = normalizeProcessState(state); const additions = s.additions!.map(({ id, taskId, evaluationId, inputRevision, reason, status }) => ({ id, taskId, evaluationId, inputRevision, reason, status })); if (!input.writable) return { accepted: false, path: "read-only", risk: s.risk, scope: s.scope, obligations: { risk: { status: "unsupported" }, acceptance: { status: "unsupported" }, review: { status: "unsupported" }, plan: { status: "unsupported" } }, additions, appliedRuleIds: rules(s.risk, "read-only"), currentStage: "acceptance", admissibleNextAction: "continue read-only research; changed-task acceptance is unavailable", auditScope: [], explanation: `Read-only source-traceable path; T2 acceptance is unsupported and fails closed.` };
  const status = (stage: ProcessStageState, required = stage.required, revisionBound = true): ObligationStatus => {
   if (!required) return "satisfied";
   if (!stage.evidenceRef) return "open";
@@ -239,27 +239,11 @@ export function evaluateProcessObligations(state: ProcessObligationState, input:
  // Confirmation is checked for each exact effect before execution, not a task-level acceptance stage.
  const open = Object.entries(obligations).filter(([name, x]) => name !== "confirmation" && (x.status !== "satisfied" && x.status !== "waived")).map(([x]) => x), accepted = open.length === 0; const currentStage: ProcessStage = open.includes("risk") ? "classify-risk" : open.includes("acceptance") ? "acceptance" : open.includes("review") ? "review" : "complete";
  const next = currentStage === "classify-risk" ? "set_risk_scope with explicit risk and reason" : currentStage === "acceptance" ? "execute and verify the changed task" : currentStage === "review" ? "dispatch an independent reviewer over the current changed scope" : "report completion";
- return { accepted, path: privateCurrent ? 'private-config-current-state' : s.workOrigin ?? "changed-task", risk: s.risk, scope: s.scope, budgetTier: input.budgetTier, obligations, additions, appliedRuleIds: s.appliedRuleIds.length ? s.appliedRuleIds : rules(s.risk,s.scope), currentStage, admissibleNextAction: next, auditScope: s.changedFiles, explanation: `Risk ${s.risk} and scope ${s.scope} determine correctness obligations; budget tier ${input.budgetTier} controls per-run resources only.${open.length ? ` Open: ${open.join(", ")}.` : " All task-level obligations satisfied; source waivers remain waived, not satisfied."}${Object.values(obligations).some(value => value.status === "unverified") ? " Recorded evidence is unverified for the current revision." : ""}${obligations.confirmation?.status === "open" ? " Each future effect still requires exact one-use human confirmation." : ""}` };
+ return { accepted, path: privateCurrent ? 'private-config-current-state' : s.workOrigin ?? "changed-task", risk: s.risk, scope: s.scope, obligations, additions, appliedRuleIds: s.appliedRuleIds.length ? s.appliedRuleIds : rules(s.risk,s.scope), currentStage, admissibleNextAction: next, auditScope: s.changedFiles, explanation: `Risk ${s.risk} and scope ${s.scope} determine correctness obligations.${open.length ? ` Open: ${open.join(", ")}.` : " All task-level obligations satisfied; source waivers remain waived, not satisfied."}${Object.values(obligations).some(value => value.status === "unverified") ? " Recorded evidence is unverified for the current revision." : ""}${obligations.confirmation?.status === "open" ? " Each future effect still requires exact one-use human confirmation." : ""}` };
 }
 export function processAllowsPersona(state: ProcessObligationState, persona: string): boolean { const s=normalizeProcessState(state); return effectiveProcessStage(s, "review") && isReviewPersona(persona); }
-export function processAuditRecord(state: ProcessObligationState, verdict: ProcessVerdict) { return { schema: PROCESS_OBLIGATIONS_SCHEMA, risk: verdict.risk, scope: verdict.scope, budgetTier: verdict.budgetTier, obligations: Object.fromEntries(Object.entries(verdict.obligations).map(([k,v])=>[k,{status:v.status}])), additions: verdict.additions, appliedRuleIds: verdict.appliedRuleIds, currentStage: verdict.currentStage, admissibleNextAction: verdict.admissibleNextAction, auditScope: verdict.auditScope, explanation: verdict.explanation, state: normalizeProcessState(state) }; }
+export function processAuditRecord(state: ProcessObligationState, verdict: ProcessVerdict) { return { schema: PROCESS_OBLIGATIONS_SCHEMA, risk: verdict.risk, scope: verdict.scope, obligations: Object.fromEntries(Object.entries(verdict.obligations).map(([k,v])=>[k,{status:v.status}])), additions: verdict.additions, appliedRuleIds: verdict.appliedRuleIds, currentStage: verdict.currentStage, admissibleNextAction: verdict.admissibleNextAction, auditScope: verdict.auditScope, explanation: verdict.explanation, state: normalizeProcessState(state) }; }
 export function latestProcessState(entries: readonly unknown[]): ProcessObligationState { for(let i=entries.length-1;i>=0;i--){const row=entries[i] as any,type=row?.customType??row?.type;if(type!=="agent-hub-process-state")continue;const data=row?.data;if(data?.schema===PROCESS_OBLIGATIONS_SCHEMA)return normalizeProcessState(data.state??data);}return createProcessState(); }
-
-/** The explicitly declared tier of the task being resumed, or null when it must be assumed again.
- * Session start clears the tier; without this a resumed feature/project task silently ran at the default
- * `small` tier (10-minute child deadline, no delegation). `small` is the default the journal also records
- * for an undeclared tier, so it is indistinguishable and stays assumed. A task reset newer than the last
- * process entry means that entry describes the previous task: nothing is restored. */
-export function latestDeclaredBudgetTier(entries: readonly unknown[]): "trivial" | "feature" | "project" | null {
- for (let i = entries.length - 1; i >= 0; i--) {
-  const row = entries[i] as any, type = row?.customType ?? row?.type;
-  if (type === "agent-hub-task-reset") return null;
-  if (type !== "agent-hub-process-state" || row?.data?.schema !== PROCESS_OBLIGATIONS_SCHEMA) continue;
-  const tier = row.data.budgetTier;
-  return tier === "trivial" || tier === "feature" || tier === "project" ? tier : null;
- }
- return null;
-}
 
 /** A saved addition must never authorize a different or ambiguous recovered task. */
 export function processTaskIdentityConflicts(state: ProcessObligationState, taskId: string): boolean {

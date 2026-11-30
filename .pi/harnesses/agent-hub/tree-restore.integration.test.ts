@@ -272,6 +272,8 @@ test("/tree rebuilds the Hub's task, process state, ledger and goal from the bra
 // A session journaled before set_risk_scope replaced set_task_tier: its tool results, the task reset
 // the old tool wrote, a process record with a declared tier and a tool catalog naming the old tool.
 const oldSession = (indexUrl: string, goalUrl: string) => harness(indexUrl, goalUrl) + `
+append("agent-hub-process-state", { schema: "agent-fleet.process-obligations/v1", risk: "high", scope: "wide", budgetTier: "project", obligations: {}, state: { risk: "high", scope: "wide", changedFiles: [] } });
+const earlier = leaf;
 append("agent-hub-tool-catalog", { snapshot: { schema: "agent-fleet.tool-catalog-state/v1", catalogVersion: "old", tools: ["read", "set_task_tier", "dispatch_agent"], mode: "operator" } });
 entries.push({ type: "message", id: "m" + (++seq), parentId: leaf, message: { role: "toolResult", toolName: "set_task_tier", toolCallId: "old-1", content: [{ type: "text", text: "Tier set" }], details: { status: "ok", tier: "feature", newTask: true, newTaskId: "old-task" } } }); leaf = "m" + seq;
 append("agent-hub-task-reset", { schema_version: 1, source: "tool:set_task_tier", label: null, prior: { tier: "feature" } });
@@ -279,14 +281,21 @@ append("agent-hub-process-state", { schema: "agent-fleet.process-obligations/v1"
 await emit("session_start", { type: "session_start" });
 const state = await prompt();
 assert.match(state, /process: risk low; scope small/, "the old process record restores");
+assert.doesNotMatch(state, /\\btier\\b|turn dispatches|task dispatches/, "its tier is ignored and no counters reach the prompt");
 assert.ok(tools.has("set_risk_scope") && !tools.has("set_task_tier"), "only the new tool is registered");
 const classified = await call("set_risk_scope", { risk: "low", scope: "small", reason: "continuing the old session" });
 assert.ok(["ok"].includes(classified.details?.status), JSON.stringify(classified.content));
 notes.length = 0;
 await commands.get("af-audit")?.handler("", ctx);
+assert.ok(notes.length, "/af-audit reports for the old session");
+assert.doesNotMatch(notes.join("\\n"), /budgetTier|budget tier/, "the audit ignores the old tier");
+// /tree to an older leaf of the same old session restores that branch's process state, tier ignored.
+assert.equal(await moveTo(earlier), true);
+assert.match(await prompt(), /process: risk high; scope wide/);
+assert.doesNotMatch(await prompt(), /\\btier\\b/);
 console.log("OLD_SESSION_OK");
 `;
 
-test("a session journaled with set_task_tier restores without error and continues with set_risk_scope", { timeout: 60000 }, t => {
+test("a session journaled with set_task_tier and a tier restores, moves in the tree and audits without error; the tier is ignored", { timeout: 60000 }, t => {
 	runHub(t, oldSession, /OLD_SESSION_OK/);
 });

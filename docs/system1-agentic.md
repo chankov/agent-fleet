@@ -1,6 +1,6 @@
 # Agentic System 1 — `ask_system1`
 
-Opt-in provider-neutral advisory tool for the **parent Agent Hub** operator. It batches model-authored `choice`, `predicate`, and `ordinal` questions through the existing System 1 service. It does not execute commands, grant permissions, change task tiers or close acceptance, assertion, plan or review gates. Advice never replaces reading before editing or independent review.
+Opt-in provider-neutral advisory tool for the **parent Agent Hub** operator. It batches model-authored `choice`, `predicate`, and `ordinal` questions through the existing System 1 service. It does not execute commands, grant permissions, change risk or scope or close acceptance, assertion, plan or review gates. Advice never replaces reading before editing or independent review.
 
 ## Enable deliberately
 
@@ -37,7 +37,7 @@ This is an opt-in example, **not** an installed default. The provider credential
 
 Delegated workers never get the tool; with the research, planning, independent-review or security practice they may end a report with at most two `SYSTEM1_QUESTION:` lines. The Hub checks each one with the tool's own validator and shows the operator a ready input when the tool is active, or the verification to do directly when it is not. A suggestion causes no call by itself ([shared rule](../references/system1-consultation.md)).
 
-When the tool is active, the Hub prompt carries the recommended guidance for every `on` workspace, including one that was set to `advisory`. It suits classification, selected-file relevance/scope, risk and assumptions, request clarity and failure interpretation at any task tier, but use is discretionary: only a concrete unresolved question warrants a call. The model selects permitted paths/ranges directly when that avoids reading whole files into its own context just to make the same judgment.
+When the tool is active, the Hub prompt carries the recommended guidance for every `on` workspace, including one that was set to `advisory`. It suits classification, selected-file relevance/scope, risk and assumptions, request clarity and failure interpretation for any task, but use is discretionary: only a concrete unresolved question warrants a call. The model selects permitted paths/ranges directly when that avoids reading whole files into its own context just to make the same judgment.
 
 No preliminary helper call is required before independent reasoning, search or bounded reads. Exact lookup/search/calculation, gathering missing facts, required reading before editing, tests, independent review and user decisions use their appropriate tools. Dedicated task/dispatch triage and review workflows remain separate; advice cannot satisfy their gates.
 

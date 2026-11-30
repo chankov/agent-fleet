@@ -48,7 +48,6 @@ export interface SessionOverridePorts<TDef extends AgentDef> {
 	setWatchdog(setting: string, judgeModel: string | null): void;
 	resetTurnCounts(): void;
 	resetTaskWindow(): void;
-	updateModeStatus(): void;
 	setProjectRules(value: string[]): void;
 	setProjectDocs(value: string[]): void;
 	resetModelPolicy(): void;
@@ -70,7 +69,6 @@ export function applySessionOverrides<TDef extends AgentDef>(ctx: ExtensionConte
 	ports.setWatchdog(overrides.watchdogSetting, overrides.watchdogJudgeModel);
 	ports.resetTurnCounts();
 	ports.resetTaskWindow();
-	ports.updateModeStatus();
 	if (overrides.warnings.length) ctx.ui.notify(`agent-fleet-overrides warnings:\n${overrides.warnings.join("\n")}`, "warning");
 	ports.setProjectRules(overrides.policyRoots ? resolvePolicyReferences(overrides.policyRoots,overrides.rulesDirs,"rules") : overrides.rulesDirs);
 	for (const dir of overrides.rulesDirs) if (!existsSync(join(workspaceRoot(ctx.cwd), dir))) ctx.ui.notify(`agent-fleet-overrides: rules folder "${dir}" not found in ${ctx.cwd}`, "warning");

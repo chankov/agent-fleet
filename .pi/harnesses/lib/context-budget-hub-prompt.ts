@@ -48,7 +48,7 @@ function stateSection(stateCapsule?: string): string {
  *
  * T9 truthful guidance: the prompt points at the active catalog and the read-only
  * inspection route, never at routine slash resets. Preflight refusals carry their
- * authoritative tier/catalog/revision snapshot; tool availability is never gate admission.
+ * authoritative risk/scope/catalog/revision snapshot; tool availability is never gate admission.
  */
 export function assembleHubSystemPrompt(parts: HubPromptParts): string {
 	const fleet = parts.dispatchSection ? `

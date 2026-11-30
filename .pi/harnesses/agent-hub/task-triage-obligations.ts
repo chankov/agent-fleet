@@ -10,10 +10,10 @@ export interface EvaluationBinding { taskId: string; evaluationId: string; input
  */
 export function recoverTaskTriageProcessState(options: {
  state: ProcessObligationState; current: (EvaluationBinding & { assessment: TaskTriageAssessment }) | null;
- taskId: string; budgetTier: string; append(record: ReturnType<typeof processAuditRecord>): void;
+ taskId: string; append(record: ReturnType<typeof processAuditRecord>): void;
  entries(): readonly unknown[];
 }): ProcessObligationState {
- const { state, current, taskId, budgetTier, append, entries } = options;
+ const { state, current, taskId, append, entries } = options;
  const next = current && current.taskId === taskId
   ? applyTaskTriageAdditions(state, current.assessment, current)
   : normalizeProcessState(state);
@@ -28,7 +28,7 @@ export function recoverTaskTriageProcessState(options: {
   && prior.changedFiles.every(path => known.changedFiles.includes(path))
   && prior.reassessments <= known.reassessments;
  if (entries().some((entry: any) => (entry?.customType ?? entry?.type) === "agent-hub-process-state") && !coversPrior) throw new Error("Persisted process state differs from in-memory state; recovery requires session inspection");
- append(processAuditRecord(next, evaluateProcessObligations(next, { writable: true, budgetTier })));
+ append(processAuditRecord(next, evaluateProcessObligations(next, { writable: true })));
  const restored = latestProcessState(entries());
  if (JSON.stringify(restored) !== JSON.stringify(normalizeProcessState(next))) throw new Error("Process state readback differs from recovery candidate");
  return restored;

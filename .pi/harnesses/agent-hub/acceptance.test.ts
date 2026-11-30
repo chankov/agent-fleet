@@ -195,7 +195,7 @@ test("T11 scope expansion requires an explicit reason and risk reassessment; wid
  assert.equal(expanded.ok, true); state = expanded.state;
  const verdict = evaluateProcessObligations(state, { writable: true, budgetTier: "small", t2Accepted: true });
  assert.equal(verdict.obligations.plan.status, "satisfied"); assert.equal(verdict.obligations.review.status, "open");
- assert.match(verdict.explanation, /budget tier small/i); assert.match(verdict.explanation, /risk high/i);
+ assert.doesNotMatch(verdict.explanation, /tier/i); assert.match(verdict.explanation, /risk high/i);
  state = noteProcessStage(noteProcessStage(state, "plan", { evidenceRef: "plan:run-1", revision: "rev-1" }), "review", { evidenceRef: "review:run-2", revision: "rev-1" });
  assert.equal(evaluateProcessObligations(state, { writable: true, budgetTier: "small", t2Accepted: true, currentRevision: "rev-1" }).accepted, true);
 });

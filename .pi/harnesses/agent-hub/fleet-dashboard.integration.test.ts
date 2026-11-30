@@ -184,7 +184,7 @@ test("actual process producer feeds zero-row mounted Fleet without payloads or a
  const runtime = taskTriageRuntimeRows(adapter.snapshot(Date.now()).taskTriage).map(entry => `${entry.label}: ${entry.detail}`).join("\n");
  assert.match(runtime, /Task triage: applied/); // Planning is optional (2026-10-15): a wide change blocks on acceptance and review only.
  assert.match(runtime, /Triage blockers: (?=[^\n]*acceptance)(?=[^\n]*review)/); assert.doesNotMatch(runtime, /Triage blockers: [^\n]*plan/);
- assert.match(runtime, /wide_change: 1 active/); assert.match(runtime, /tier small \(spend only\)/);
+ assert.match(runtime, /wide_change: 1 active/); assert.doesNotMatch(runtime, /tier/);
  assert.match(runtime, /Task acceptance: not_recorded/); assert.doesNotMatch(runtime, /PRIVATE_REASON/);
  for (const [height, width] of [[20, 160], [12, 40], [8, 79]]) {
   terminal.rows = height; terminal.columns = width;
@@ -311,7 +311,7 @@ test("task lifecycle closes at agent_end and task-reset mutations are auditable"
 	assert.match(historyStoreSource, /endTurn\(endedAt = now\(\)\)[\s\S]*?turnActive = false;[\s\S]*?currentTurnStartedAt = 0;/);
 	assert.match(budgetSource, /setTaskClock\(resetTaskClock\(state\.getTaskClock\(\), now\)\)/);
 	assert.doesNotMatch(source + budgetSource, /appendEntry\("agent-hub-mode"/);
-	assert.match(budgetSource, /appendEntry\("agent-hub-task-reset", buildTaskResetAudit\(/);
+	assert.doesNotMatch(budgetSource, /agent-hub-task-reset|Tier/, "a reset writes no tier record and the status line shows no tier");
 	assert.doesNotMatch(actionExecutorsSource, /appendTaskResetEntry/, "a classification never resets the task window");
 	assert.doesNotMatch(source, /registerCommand\("af-new-task"/);
 	assert.doesNotMatch(source, /registerCommand\("af-hub-mode"/);

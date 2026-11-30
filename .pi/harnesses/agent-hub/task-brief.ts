@@ -19,7 +19,6 @@ export interface BriefRequirement { id: string; status: string; text: string; so
 export interface BriefDelegation { agent: string; kind: "specialist" | "research"; status: string; task: string; scope?: readonly string[] }
 export interface BriefInput {
 	taskId: string;
-	tier: string;
 	risk?: string;
 	scope?: string;
 	requirements: readonly BriefRequirement[];
@@ -60,7 +59,7 @@ export function renderTaskBrief(input: BriefInput, operatorNotes: string | null 
 		"Only the operator edits this file. Do not write to it.",
 		"",
 		"## Task state (maintained by the Hub)",
-		`- tier: ${input.tier}; risk: ${input.risk ?? "unknown"}; scope: ${input.scope ?? "unknown"}`,
+		`- risk: ${input.risk ?? "unknown"}; scope: ${input.scope ?? "unknown"}`,
 		"",
 		"## Requirements (assertion ledger; recorded status, not fresh verification)",
 		requirements,

@@ -162,9 +162,8 @@ Bare `just fleet` therefore means the operator, the three roles, and the
 current terminal. `--work-mode` is deprecated and ignored with a warning;
 `--agents`, `--peers`, `--agent-team` and the `/af-agents-team`, `/af-agents-add`,
 `/af-agents-drop` and `/af-agents-save` commands were removed with native teams
-and peer groups. Dispatch, research, nested delegation, and Verification
-Contract rigor follow the **task tier** (`trivial`/`small`/`feature`/`project`),
-not a session execution mode. Dispatch/research counts and active duration are
+and peer groups. There is no task tier and no session execution mode: Verification
+Contract rigor follows the declared risk and scope (`set_risk_scope`) and the goal. Dispatch/research counts and active duration are
 accounting metrics without turn or task continuation quotas. Planning and plan
 review are optional; wide/high-risk work retains independent review and applicable
 exact-action authorization without a pre-effect planning gate.
@@ -200,7 +199,7 @@ fresh proof. Plain continue/resume inputs retain the accepted task; identical
 classification declarations avoid new triage, revision hashing and journal writes.
 Changed intent still uses the existing task-transition fence.
 
-All Hub-owned slash commands are always registered. Capability packs are resolved automatically from explicit task intent, tier, pending work, and compaction state—there is no activation command. Runtime **readiness** (a coms or Herdr connection) is not model-visible capability: ready-but-unrequested peer/workspace packs remain inactive. Ambiguous fleet, peer, and workspace requests are provisionally visible but require one `ask_user` confirmation before their first side effect; a rejection removes the provisional pack. Task packs persist across follow-ups and reset only when a confirmed goal starts a new task, while mandatory work mode and pending-operation leases remain. The verification pack also exposes `set_risk_scope` so direct operators can declare explicit risk/scope through the trusted producer without activating fleet dispatch. This does not clear any obligation or change work mode, roles, permissions, or the setter's existing transition/confirmation gates.
+All Hub-owned slash commands are always registered. Capability packs are resolved automatically from explicit task intent, pending work, and compaction state—there is no activation command. Runtime **readiness** (a coms or Herdr connection) is not model-visible capability: ready-but-unrequested peer/workspace packs remain inactive. Ambiguous fleet, peer, and workspace requests are provisionally visible but require one `ask_user` confirmation before their first side effect; a rejection removes the provisional pack. Task packs persist across follow-ups and reset only when a confirmed goal starts a new task, while mandatory work mode and pending-operation leases remain. The verification pack also exposes `set_risk_scope` so direct operators can declare explicit risk/scope through the trusted producer without activating fleet dispatch. This does not clear any obligation or change work mode, roles, permissions, or the setter's existing transition/confirmation gates.
 
 `/af-context` is a standalone, read-only full-screen budget diagnostic; it separates stable prompt cost, volatile state, active schemas, and zero-cost inactive/loaded-excluded inputs. Provider totals and cache read/write fields are authoritative where Pi supplies them; it never fabricates provider usage or combines capacity percentages across Hub, child, and peer planes. `/af-audit` is a separate read-only session audit over existing runtime-owned records: it reports allowlisted T1 recovery categories, T2 result states, T3 protocol failures, and T8 permission correlations while keeping root, child, compaction snapshot, and repeated-record identities distinct. It never copies prompts, model text, tool payloads, environment values, or transcript content, and unavailable evidence stays explicit rather than becoming a zero count. Managed specialists and research children use explicit replacement prompts/context manifests with the selected role, its practices, policy, and skill paths instead of inherited global skills/context files. Configured project rule and documentation pointers are rendered into the Hub prompt and into native specialist, nested delegate, research, and coms handoffs. Files are read directly; folders are resolved index-first, with recursive rule discovery only when no index exists. The prompt carries pointers and selection instructions rather than bulk-injecting rule bodies, and the Hub ledger attributes that text as `hub/policy/project`. Runtime gates control whether an action can proceed: without coms, Herdr, a visible target, or an installed role definition, the corresponding command refuses with an actionable message rather than disappearing. `--browser` and `--all-extensions` expand the captured operator surface only when those optional extensions are installed.
 
@@ -382,8 +381,8 @@ The hub records dispatches, research, review rounds and active time across turns
 saved tasks (`run-budget.js`). None imposes a continuation quota. Legacy
 `max-dispatches-per-turn`, `max-research-per-turn` and `turn-wall-time-s` overrides
 are ignored with migration warnings. Usage remains visible with unlimited caps.
-Task tiers still select delegation, specialist deadlines, recycling and role policy.
-Planning and plan review are optional at every tier. Wide or high-risk classification
+Delegation, recycling and the watchdog's silence rule are the same for every task.
+Planning and plan review are optional. Wide or high-risk classification
 and System 1 additions retain independent review and action authorization, not a
 planning admission requirement. Gaps use research; new decisions use `ask_user` grilling.
 
@@ -404,7 +403,7 @@ resource controls. `session-recycle-runs` can lower its default of 5;
 ### Runtime acceptance and recovery
 
 Writable specialist operations (`write`, `edit`, or `bash`) receive the same T2 minimal
-acceptance contract at every task tier. The trigger is the actual operation/tool contract and
+acceptance contract for every task. The trigger is the actual operation/tool contract and
 current assertion ledger, not user-language matching or the model's tier label. Read-only
 operations remain lightweight. Language heuristics only expose the fuller verification pack;
 they are supplementary and do not decide whether changed work needs evidence. Pending
@@ -607,14 +606,13 @@ effective-catalog event can establish `toolStateChanged` evidence for the existi
 `unknown_tool` `recoveryDecision`, but still requires explicit reinvocation and existing general
 budgets; it never schedules an automatic retry.
 
-Qualitative guardrails remain separate from usage accounting. **Task triage** classifies
-the current task (`trivial`/`small`/`feature`/`project`) for delegation, role and
-individual-process resource policy. It survives follow-ups; lowering is free and
-raising needs a recorded reason. Skipped triage assumes small. Near-identical
-dispatches retain the duplicate guard. At trivial/small tiers the gate refuses the
-heavy practices, `architecture` on any role and `security` on a reviewer, without
-charging; planning and plan review are optional at every tier. Review rounds are uncapped. Review findings retain their advisory
-budget and source-invariant rule; findings are never silently demoted by position.
+Qualitative guardrails remain separate from usage accounting. The operator declares the
+current task's risk and scope with `set_risk_scope`; it survives follow-ups, and a risk change
+or scope expansion needs a recorded reason. Near-identical dispatches retain the duplicate
+guard. Below a wide scope or a high risk the gate refuses the heavy practices, `architecture`
+on any role and `security` on a reviewer, without charging; planning and plan review are
+optional. Review rounds and findings are uncapped; a review closes on its findings list and a
+blocking finding must enforce a registered requirement. Findings are never demoted by position.
 **Process obligations (T11)** are task-scoped. The
 `set_risk_scope` tool accepts explicit `risk` (`unknown | low | high`) and process `scope`
 (`read-only | small | wide`); neither is inferred from task prose. Legacy/omitted risk is
@@ -648,7 +646,7 @@ are local source guarantees, not evidence that an installed workspace copy was u
 The same code-owned state is consumed by dispatch acceptance, appended as `agent-hub-process-state`, restored from the session log, and retained
 through compaction and mode changes. Only a human-confirmed goal that starts a new task
 creates fresh unknown-risk process state (goal-transition.ts); no model tool can. `/af-audit` exports allowlisted satisfied/open/unsupported
-obligation statuses and explains that the budget tier limits spend rather than correctness;
+obligation statuses (an old record's tier is read and ignored);
 reasons and task prose are not copied. This extends the existing task/acceptance/audit paths
 and is not a second workflow engine.
 

@@ -302,8 +302,7 @@ export function projectTaskTriage(input: TaskTriageProjectionInput) {
  blockers.push(...runtimeBlocks);
  const taskOpen = blockers.filter(key => key !== "action_confirmation");
  const process = { availability: valid ? "available" : "unavailable", declaration: {
-   risk: valid ? rawProcess!.risk as string : "unknown", scope: valid ? rawProcess!.scope as string : "unknown",
-   budgetTier: valid && ["trivial", "small", "feature", "project"].includes(String(rawProcess!.budgetTier)) ? String(rawProcess!.budgetTier) : null },
+   risk: valid ? rawProcess!.risk as string : "unknown", scope: valid ? rawProcess!.scope as string : "unknown" },
   currentStage: valid ? rawProcess!.currentStage as string : "unknown", obligations: valid ? obligations : null,
   additions: valid ? additions : [], blockers,
   completion: !valid || staleTask || runtimeBlocks.length > 0 ? "unknown" : !taskOpen.length && rawProcess!.currentStage === "complete" ? "process_complete" : "not_complete" };

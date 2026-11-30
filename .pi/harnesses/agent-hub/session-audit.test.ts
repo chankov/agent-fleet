@@ -232,7 +232,7 @@ test("T9 audit exports only allowlisted metadata and marks absent evidence unava
 	for (const secret of ["sk-secret-value", "sk-abcdefghijklmnop", "hunter2", "raw prompt", "private model", "SECRET", "\/private\/repo"]) assert.doesNotMatch(exported, new RegExp(secret));
 });
 
-test("T11 audit explains process obligations and budget-tier independence without copying reasons", (t) => {
+test("T11 audit explains process obligations without copying reasons; an old record's tier is ignored", (t) => {
  const sessionDir = fixture(t);
  const entries = [{ type: "custom", customType: "agent-hub-process-state", data: {
   schema: "agent-fleet.process-obligations/v1", risk: "high", scope: "small", budgetTier: "trivial",
@@ -243,10 +243,10 @@ test("T11 audit explains process obligations and budget-tier independence withou
  } }];
  const audit = buildSessionAudit({ entries, sessionDir });
  const process = audit.events.find(event => event.kind === "process_obligation") as any;
- assert.equal(process.risk, "high"); assert.equal(process.scope, "small"); assert.equal(process.budgetTier, "trivial");
+ assert.equal(process.risk, "high"); assert.equal(process.scope, "small"); assert.equal("budgetTier" in process, false);
  assert.equal(process.currentStage, "review"); assert.deepEqual(process.appliedRuleIds, ["risk-high-independent-review"]); assert.deepEqual(process.auditScope, ["src/auth.ts"]);
  assert.deepEqual(process.obligations, { risk: "satisfied", acceptance: "satisfied", review: "open", plan: "unsupported" });
- assert.match(process.explanation, /budget tier trivial/); assert.doesNotMatch(formatSessionAudit(audit), /secret customer context/);
+ assert.doesNotMatch(process.explanation, /tier/); assert.doesNotMatch(formatSessionAudit(audit), /secret customer context/);
 });
 
 test("T10 /af-audit shows unavailable judge and interrupted trace without payload", (t) => {

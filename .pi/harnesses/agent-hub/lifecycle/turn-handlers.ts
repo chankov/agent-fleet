@@ -16,7 +16,6 @@ export interface TurnLifecyclePorts {
 	openTaskClock(now: number): void;
 	startHistoryTurn(now: number): void;
 	resetTurnBudgetState(): void;
-	updateModeStatus(): void;
 	buildPrompt(): { systemPrompt: string };
 	endHistoryTurn(now: number): void;
 	unaddressedPeerWarning(): string | null;
@@ -62,7 +61,6 @@ export function createTurnLifecycleHandlers(ports: TurnLifecyclePorts): TurnLife
 		ports.openTaskClock(startedAt);
 		ports.startHistoryTurn(startedAt);
 		ports.resetTurnBudgetState();
-		ports.updateModeStatus();
 	};
 	return {
 		beforeAgentPresence() { ports.setTurnState("working"); ports.finishMonitorTurn(); ports.startMonitorTurn(); },

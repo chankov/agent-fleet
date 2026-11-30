@@ -5,15 +5,10 @@ import {
 	HARD_RECYCLE_CONTEXT_PCT,
 	RECYCLE_CONTEXT_PCT,
 	contextOverflowDiagnostic,
-	TASK_TIERS,
 	DEFAULT_WATCHDOG_SILENCE_MS,
-	normalizeTaskTier,
 	resolveTurnBudget,
 	shouldRecycleSession,
-	budgetStatusLine,
-	TIER_RANK,
 	HEAVY_PRACTICES,
-	DEFAULT_TASK_TIER,
 	addTaskClockWait,
 	closeTaskClock,
 	createTaskClock,
@@ -21,52 +16,41 @@ import {
 	resetTaskClock,
 	taskClockElapsedMs,
 	turnActiveMs,
-	applyTierChange,
 	checkScopePersonaGate,
 	SPECIALIST_RECYCLE_RUNS,
 	isReviewPersona,
 } from "./run-budget.js";
 
-test("normalizeTaskTier accepts variants and rejects unknowns", () => {
-	assert.equal(normalizeTaskTier("small"), "small");
-	assert.equal(normalizeTaskTier(" TRIVIAL "), "trivial");
-	assert.equal(normalizeTaskTier("Project"), "project");
-	assert.equal(normalizeTaskTier("huge"), null);
-	assert.equal(normalizeTaskTier(undefined), null);
-});
-
-test("nothing in the turn budget comes from the tier: recycling, delegation and the silence threshold are the same for every task", () => {
-	for (const tier of [...TASK_TIERS, "junk", undefined, null]) {
-		assert.deepEqual(resolveTurnBudget(tier), { recycleRuns: SPECIALIST_RECYCLE_RUNS, delegation: true, silenceMs: DEFAULT_WATCHDOG_SILENCE_MS });
-	}
+test("the turn budget is the same for every task: recycling, delegation and the silence threshold", () => {
+	assert.deepEqual(resolveTurnBudget(), { recycleRuns: SPECIALIST_RECYCLE_RUNS, delegation: true, silenceMs: DEFAULT_WATCHDOG_SILENCE_MS });
 	assert.deepEqual([SPECIALIST_RECYCLE_RUNS, DEFAULT_WATCHDOG_SILENCE_MS], [5, 15 * 60_000]);
 });
 
 test("watchdog-silence-min sets the threshold; anything else keeps the default", () => {
-	assert.equal(resolveTurnBudget("small", { watchdogSilenceMs: 20 * 60_000 }).silenceMs, 20 * 60_000);
-	for (const value of [undefined, null, 0, -1, 1.5]) assert.equal(resolveTurnBudget("small", { watchdogSilenceMs: value }).silenceMs, DEFAULT_WATCHDOG_SILENCE_MS);
+	assert.equal(resolveTurnBudget({ watchdogSilenceMs: 20 * 60_000 }).silenceMs, 20 * 60_000);
+	for (const value of [undefined, null, 0, -1, 1.5]) assert.equal(resolveTurnBudget({ watchdogSilenceMs: value }).silenceMs, DEFAULT_WATCHDOG_SILENCE_MS);
 });
 
 test("legacy quota and deadline overrides are ignored", () => {
-	const b = resolveTurnBudget("feature", { maxDispatches: 3, agentTurnMs: 60_000 });
+	const b = resolveTurnBudget({ maxDispatches: 3, agentTurnMs: 60_000 });
 	assert.deepEqual(Object.keys(b).sort(), ["delegation", "recycleRuns", "silenceMs"], "no dispatch, research, wall quota or turn deadline");
 	assert.equal(b.delegation, true);
 });
 
 test("delegation is always available and never overridable; its own caps bound it", () => {
-	for (const tier of TASK_TIERS) assert.equal(resolveTurnBudget(tier).delegation, true);
-	assert.equal(resolveTurnBudget("small", { delegation: false }).delegation, true);
+	assert.equal(resolveTurnBudget().delegation, true);
+	assert.equal(resolveTurnBudget({ delegation: false }).delegation, true);
 });
 
 test("the recycle run count may only be lowered", () => {
-	assert.equal(resolveTurnBudget("small", { recycleRuns: 2 }).recycleRuns, 2);
-	assert.equal(resolveTurnBudget("small", { recycleRuns: 9 }).recycleRuns, SPECIALIST_RECYCLE_RUNS);
-	assert.equal(resolveTurnBudget("small", { recycleRuns: null }).recycleRuns, SPECIALIST_RECYCLE_RUNS);
+	assert.equal(resolveTurnBudget({ recycleRuns: 2 }).recycleRuns, 2);
+	assert.equal(resolveTurnBudget({ recycleRuns: 9 }).recycleRuns, SPECIALIST_RECYCLE_RUNS);
+	assert.equal(resolveTurnBudget({ recycleRuns: null }).recycleRuns, SPECIALIST_RECYCLE_RUNS);
 });
 
 
 test("legacy off overrides cannot reintroduce a continuation quota", () => {
- const budget = resolveTurnBudget("small", { maxDispatches: 1, maxResearch: 1, wallMs: 1 });
+ const budget = resolveTurnBudget({ maxDispatches: 1, maxResearch: 1, wallMs: 1 });
  assert.equal("maxDispatches" in budget || "maxResearch" in budget || "wallMs" in budget, false);
 });
 
@@ -80,7 +64,7 @@ test("shouldRecycleSession triggers on run count or context pressure", () => {
 });
 
 test("shouldRecycleSession with recycleRuns off still respects the default recycle count", () => {
-	const budget = resolveTurnBudget("feature", { recycleRuns: null });
+	const budget = resolveTurnBudget({ recycleRuns: null });
 	assert.equal(shouldRecycleSession(4, 10, budget), false);
 	assert.equal(shouldRecycleSession(5, 10, budget), true);
 	assert.equal(shouldRecycleSession(50, 75, budget), true);
@@ -89,7 +73,7 @@ test("shouldRecycleSession with recycleRuns off still respects the default recyc
 test("shouldRecycleSession hard-recycles at or above a full context window", () => {
 	// A raised threshold must not defeat the hard limit: past 100% the session
 	// no longer fits, so resuming it cannot be the cheaper option.
-	const budget = resolveTurnBudget("feature", { recycleRuns: null });
+	const budget = resolveTurnBudget({ recycleRuns: null });
 	assert.equal(shouldRecycleSession(1, HARD_RECYCLE_CONTEXT_PCT, budget, 999), true);
 	assert.equal(shouldRecycleSession(1, 315, budget, 999), true);
 	assert.equal(shouldRecycleSession(1, 99, budget, 999), false);
@@ -110,69 +94,7 @@ test("contextOverflowDiagnostic fires only for a fresh session over the window",
 	assert.equal(contextOverflowDiagnostic(0, 100), contextOverflowDiagnostic(0, 100));
 });
 
-test("budgetStatusLine renders usage counts and assumed-tier markers, never caps", () => {
-	assert.equal(budgetStatusLine({ dispatches: 3, research: 1 }, "project"), "Tier: project · 3 disp · 1 res");
-	assert.equal(budgetStatusLine({ dispatches: 1, research: 0 }, "small?"), "Tier: small? · 1 disp · 0 res");
-	assert.equal(budgetStatusLine({ dispatches: 1, research: 0 }), "Tier: small · 1 disp · 0 res");
-});
-
-// ── Tier ratchet (B1) ────────────────────────────────────────────────────────
-
-test("applyTierChange accepts the first classification without a reason", () => {
-	const r = applyTierChange(null, "small");
-	assert.equal(r.ok, true);
-	assert.equal(r.tier, "small");
-	assert.equal(r.escalated, false);
-	assert.equal(r.reason, "initial");
-});
-
-test("applyTierChange lets the tier fall freely", () => {
-	const r = applyTierChange("project", "trivial");
-	assert.equal(r.ok, true);
-	assert.equal(r.tier, "trivial");
-	assert.equal(r.escalated, false);
-	assert.equal(r.reason, "lowered");
-});
-
-test("applyTierChange refuses a silent escalation and keeps the old tier", () => {
-	const r = applyTierChange("small", "project");
-	assert.equal(r.ok, false);
-	assert.equal(r.tier, "small", "a refused escalation must not move the tier");
-	assert.equal(r.reason, "raise_without_reason");
-	assert.match(r.message, /reason/i);
-	// Whitespace is not a reason.
-	assert.equal(applyTierChange("small", "feature", "   ").ok, false);
-});
-
-test("applyTierChange allows escalation with a reason and flags it", () => {
-	const r = applyTierChange("trivial", "feature", "the config key is read in 4 services");
-	assert.equal(r.ok, true);
-	assert.equal(r.tier, "feature");
-	assert.equal(r.escalated, true);
-	assert.match(r.message, /the config key is read in 4 services/);
-});
-
-test("applyTierChange treats a same-tier re-declaration as a no-op, not an escalation", () => {
-	const r = applyTierChange("feature", "feature");
-	assert.equal(r.ok, true);
-	assert.equal(r.escalated, false);
-	assert.equal(r.reason, "unchanged");
-});
-
-test("applyTierChange rejects an unknown tier without disturbing the current one", () => {
-	const r = applyTierChange("small", "gigantic", "because");
-	assert.equal(r.ok, false);
-	assert.equal(r.tier, "small");
-	assert.equal(r.reason, "unknown_tier");
-});
-
-test("TIER_RANK orders every declared tier", () => {
-	assert.deepEqual(Object.keys(TIER_RANK).sort(), [...TASK_TIERS].sort());
-});
-
-// ── Task-scoped budget (B2) ──────────────────────────────────────────────────
-
-// ── Heavy practice gate (B3): scope and risk, not the tier ────────────────────
+// ── Heavy practice gate (B3): scope and risk ──────────────────────────────────
 
 const narrow = [{ risk: "unknown", scope: "unknown" }, { risk: "low", scope: "small" }, { risk: "low", scope: "read-only" }, undefined];
 test("checkScopePersonaGate blocks heavy assignments below a wide scope or a high risk", () => {
@@ -197,7 +119,7 @@ test("checkScopePersonaGate lets the working assignments through at any scope", 
 	}
 });
 
-test("checkScopePersonaGate allows heavy practices for a wide scope or a high risk, whatever the tier", () => {
+test("checkScopePersonaGate allows heavy practices for a wide scope or a high risk", () => {
 	assert.equal(checkScopePersonaGate({ risk: "low", scope: "wide" }, "editor", ["architecture"]), null);
 	assert.equal(checkScopePersonaGate({ risk: "high", scope: "small" }, "reviewer", ["security"]), null);
 	assert.equal(checkScopePersonaGate({ risk: "high", scope: "unknown" }, "researcher", ["architecture"]), null);
@@ -226,10 +148,6 @@ test("isReviewPersona covers exactly the reviewer role", () => {
 	assert.equal(isReviewPersona("Reviewer--p3"), true);
 	assert.equal(isReviewPersona("editor"), false);
 	assert.equal(isReviewPersona("code-reviewer"), false, "a retired persona name is no reviewer");
-});
-
-test("budgetStatusLine appends whole-task usage", () => {
-	assert.equal(budgetStatusLine({ dispatches: 1, research: 0 }, "small", { dispatches: 4, research: 1 }), "Tier: small · 1 disp · 0 res · task 4 disp");
 });
 
 // ── Task clock charges ACTIVE time only (finding 2) ──────────────────────────
@@ -322,16 +240,13 @@ test("PLAN38-shaped wall time reports only the active work", () => {
 // ── Skipped classification keeps the apparatus small (finding 4) ────────────
 
 test("an undeclared scope and risk cannot unlock the apparatus", () => {
-	assert.equal(DEFAULT_TASK_TIER, "small");
 	for (const [role, practices] of [["researcher", ["architecture"]], ["reviewer", ["security"]]]) {
 		assert.ok(checkScopePersonaGate({ risk: "unknown", scope: "unknown" }, role, practices), `${role} ${practices} must stay gated without a declared scope or risk`);
 	}
 });
 
-test("escalating from the assumed tier is a normal ratchet raise (needs a reason)", () => {
-	assert.equal(applyTierChange(DEFAULT_TASK_TIER, "feature").ok, false);
-	assert.equal(applyTierChange(DEFAULT_TASK_TIER, "feature", "touches 4 services").ok, true);
-	// But a FIRST declaration is never an escalation: the hub passes null while the
-	// tier is only assumed, so the dispatcher's own triage call is free.
-	assert.equal(applyTierChange(null, "feature").ok, true);
+
+test("there is no task tier: no tier constants, ratchet or status line", async () => {
+	const budget = await import("./run-budget.js");
+	for (const name of ["TASK_TIERS", "DEFAULT_TASK_TIER", "normalizeTaskTier", "TIER_RANK", "applyTierChange", "budgetStatusLine"]) assert.equal(name in budget, false, name);
 });

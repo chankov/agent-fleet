@@ -29,18 +29,11 @@ export interface HubPromptResearchPersona {
 
 export interface HubPromptState {
  requirements?: readonly {id:string;text:string;source?:string;reference?:string;criticalConditions?:readonly string[];recordedStatus:string;evidenceRevision?:string;evidenceTaskId?:string}[];
-	taskTier: string;
-	taskTierAssumed: boolean;
 	processRisk?: string;
 	processScope?: string;
 	processOpen?: readonly string[];
 	/** One line while a Hub goal is held: status, progress and what is open. */
 	goal?: string;
-	turnDispatchCount: number;
-	turnResearchCount: number;
-	taskDispatchCount: number;
-	taskResearchCount: number;
-	taskReviewRounds: number;
 	/** Nested repositories the task uses when the workspace root is not a Git repository; absent or empty at a root repository. */
 	nestedRepositories?: readonly string[];
 	provisionalConfirmations: readonly { pack: CapabilityPack; reason: string; pending?: boolean; question: ReturnType<typeof capabilityConfirmationQuestion> }[];

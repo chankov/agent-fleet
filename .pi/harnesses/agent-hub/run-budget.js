@@ -1,25 +1,8 @@
-// Usage accounting and task-tier policy. Dispatch/research counts and task/turn
-// duration are observable, never continuation quotas. Individual child deadlines,
-// cancellation and context recycling still bound a physical run.
-
-// Task tiers — the dispatcher's complexity triage, child deadlines and delegation.
-// Unset/junk tier is treated as DEFAULT_TASK_TIER (`small`).
-export const TASK_TIERS = ["trivial", "small", "feature", "project"];
-// The tier ASSUMED for every task: no tool declares it any more (set_risk_scope declares risk and scope). It was
-// deliberately not the middle of the range: the tier is task-scoped, so a skipped
-// triage latches for the whole task, and skipped triage is exactly the case where
-// the dispatcher was not thinking about proportionality. Assuming `feature` there
-// unlocked planner/plan-reviewer/security-auditor, loosened the review cap, and
-// handed out the full feature envelope — the over-apparatus failure mode, granted
-// by forgetting a tool call. Assuming `small` costs an explicit escalation (with a
-// reason) when the work really is bigger, which is the cheap direction to be wrong in.
-export const DEFAULT_TASK_TIER = "small";
-
-/** "Small", " TRIVIAL " → canonical tier name, or null when unrecognized. */
-export function normalizeTaskTier(value) {
-	const v = String(value ?? "").trim().toLowerCase();
-	return TASK_TIERS.includes(v) ? v : null;
-}
+// Usage accounting. Dispatch/research counts and task/turn duration are observable,
+// never continuation quotas, and they appear only in /af-hub-report and /af-audit.
+// The watchdog's silence rule, cancellation and context recycling bound a physical run.
+// There is no task tier (2026-11-30, PLAN-goal-led-autonomy task 11): risk and scope,
+// declared with set_risk_scope, and the goal carry what the tier used to.
 
 // Session-recycle context threshold (percent, measured over input+cacheRead+
 // cacheWrite): beyond this, resuming the specialist session mostly re-bills
@@ -32,7 +15,7 @@ export const RECYCLE_CONTEXT_PCT = 60;
 // still being consulted as if it were advisory.
 export const HARD_RECYCLE_CONTEXT_PCT = 100;
 
-// Session recycling, delegation and the specialist's run bound no longer depend on the task tier
+// Session recycling, delegation and the specialist's run bound do not depend on a task tier
 // (2026-11-30, PLAN-goal-led-autonomy tasks 4 and 5): a specialist's session is recycled after this
 // many runs (or by context, see shouldRecycleSession), delegation is always available within its own
 // caps (helpers.ts: 4 helpers, depth 1), and no specialist, research helper or delegate has a turn
@@ -42,7 +25,7 @@ export const SPECIALIST_RECYCLE_RUNS = 5;
 export const DEFAULT_WATCHDOG_SILENCE_MS = 15 * 60_000;
 
 /** Overrides may only lower the recycle run count and set the silence threshold. Legacy quota and deadline overrides are ignored. */
-export function resolveTurnBudget(_tier, overrides = {}) {
+export function resolveTurnBudget(overrides = {}) {
 	const recycle = overrides.recycleRuns;
 	return {
 		recycleRuns: recycle === undefined || recycle === null ? SPECIALIST_RECYCLE_RUNS : Math.min(SPECIALIST_RECYCLE_RUNS, recycle),
@@ -83,81 +66,6 @@ export function contextOverflowDiagnostic(runsSinceFresh, contextPct, { agent = 
 	);
 }
 
-/** One-line usage chip: "Tier: small · 1 disp · 0 res · task 4 disp". Counts, never quotas.
- * @param {{dispatches: number, research: number}} counters this turn
- * @param {string|null} [tier]
- * @param {{dispatches: number}|null} [task] counts for the whole task
- */
-export function budgetStatusLine(counters, tier = null, task = null) {
-	const taskSuffix = task ? ` · task ${task.dispatches} disp` : "";
-	return `Tier: ${tier || DEFAULT_TASK_TIER} · ${counters.dispatches} disp · ${counters.research} res${taskSuffix}`;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Tier ratchet (the tier is TASK-scoped, not turn-scoped)
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// Turn-scoped tiers cannot bind on a steered run: every follow-up message reset
-// the tier to null, the next dispatch re-assumed `feature`, and a two-word
-// correction ("no, only the one line") bought six fresh dispatches. Worse, the
-// reset direction was always upward — nobody re-declares `trivial` after a
-// steering message, so the effective tier drifted to the ceiling.
-//
-// The tier now survives the turn and moves by ratchet: DOWN is free (cheap and
-// self-limiting), UP costs an explicit reason that is recorded and shown. Only
-// a new task, which a confirmed goal starts, clears it.
-
-export const TIER_RANK = { trivial: 0, small: 1, feature: 2, project: 3 };
-
-/**
- * Move the task tier from `current` to `next`.
- * Returns { ok, tier, escalated, reason, message }: `tier` is always the tier
- * that should be in force afterwards, so a refused escalation keeps the old one.
- */
-export function applyTierChange(current, next, reason = "") {
-	const target = normalizeTaskTier(next);
-	if (!target) {
-		return {
-			ok: false,
-			tier: current ?? null,
-			escalated: false,
-			reason: "unknown_tier",
-			message: `Unknown tier "${next}" — expected one of: ${TASK_TIERS.join(", ")}. ` +
-				`Tier unchanged (${current ?? "unset"}).`,
-		};
-	}
-	const from = normalizeTaskTier(current);
-	if (!from) {
-		return { ok: true, tier: target, escalated: false, reason: "initial", message: `Task tier: ${target}.` };
-	}
-	if (TIER_RANK[target] <= TIER_RANK[from]) {
-		return {
-			ok: true,
-			tier: target,
-			escalated: false,
-			reason: TIER_RANK[target] === TIER_RANK[from] ? "unchanged" : "lowered",
-			message: `Task tier: ${from} → ${target}.`,
-		};
-	}
-	if (!String(reason || "").trim()) {
-		return {
-			ok: false,
-			tier: from,
-			escalated: false,
-			reason: "raise_without_reason",
-			message: `⚠ Tier escalation ${from} → ${target} refused: raising the tier needs an explicit ` +
-				"`reason` naming what the ask turned out to contain that the lower tier does not cover. " +
-				`Tier stays ${from}. Lowering the tier never needs a reason.`,
-		};
-	}
-	return {
-		ok: true,
-		tier: target,
-		escalated: true,
-		reason: "raised",
-		message: `⚠ Task tier ESCALATED ${from} → ${target}: ${String(reason).trim()}`,
-	};
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Task clock — active time is visible accounting, never a continuation quota

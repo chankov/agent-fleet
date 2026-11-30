@@ -3,16 +3,13 @@ import test from "node:test";
 import { classifyOrchestrationRoute, selectSpecialists } from "./orchestration-route.ts";
 import { applyProcessClassification, createProcessState, effectiveProcessStage, evaluateProcessObligations, normalizeProcessState, noteProcessStage, processPreEffectGate } from "./process-obligations.ts";
 import { applyTaskTriageAdditions } from "./task-triage-obligations.ts";
-import { TASK_TIERS, resolveTurnBudget, budgetStatusLine } from "./run-budget.js";
+import { resolveTurnBudget } from "./run-budget.js";
 
 test("supervised execution: usage stays visible without count, elapsed-time or review renewal quotas", () => {
- for (const tier of TASK_TIERS) {
-  const budget = resolveTurnBudget(tier, { maxDispatches: 1, maxResearch: 1, wallMs: 1 });
-  assert.equal("maxDispatches" in budget || "maxResearch" in budget || "wallMs" in budget, false, "no quota axis survives legacy overrides");
-  assert.equal("agentTurnMs" in budget, false, "no turn deadline: the watchdog's silence rule bounds a silent child");
-  assert.ok(budget.silenceMs > 0, "the silence threshold is always set");
-  assert.match(budgetStatusLine({ dispatches: 999, research: 999 }, tier), /999 disp · 999 res/);
- }
+ const budget = resolveTurnBudget({ maxDispatches: 1, maxResearch: 1, wallMs: 1 });
+ assert.equal("maxDispatches" in budget || "maxResearch" in budget || "wallMs" in budget, false, "no quota axis survives legacy overrides");
+ assert.equal("agentTurnMs" in budget, false, "no turn deadline: the watchdog's silence rule bounds a silent child");
+ assert.ok(budget.silenceMs > 0, "the silence threshold is always set");
 });
 
 test("supervised execution: size risk missing plan and sensitive signals never mandate Planner", () => {

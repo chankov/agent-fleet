@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { BRIEF_KIND, briefFileName, extractOperatorNotes, NOTES_MARKER, refreshTaskBrief, renderTaskBrief, type BriefInput } from "./task-brief.ts";
 
 const input = (overrides: Partial<BriefInput> = {}): BriefInput => ({
-	taskId: "task-1", tier: "feature", risk: "high", scope: "wide",
+	taskId: "task-1", risk: "high", scope: "wide",
 	requirements: [{ id: "A1", status: "open", text: "Parser keeps comments", source: "PLAN.md#parser" }],
 	delegations: [{ agent: "builder", kind: "specialist", status: "running", task: "Implement the parser change", scope: ["src/parser.ts"] }],
 	...overrides,
@@ -15,7 +15,8 @@ const input = (overrides: Partial<BriefInput> = {}): BriefInput => ({
 test("brief renders task state, requirements with sources, delegations with scope, and a notes marker", () => {
 	const text = renderTaskBrief(input());
 	assert.match(text, /^# Task brief — task-1/);
-	assert.match(text, /tier: feature; risk: high; scope: wide/);
+	assert.match(text, /- risk: high; scope: wide/);
+	assert.doesNotMatch(text, /tier/);
 	assert.match(text, /- A1 \[open\] Parser keeps comments \(source: PLAN\.md#parser\)/);
 	assert.match(text, /- builder \(specialist, running\) scope: src\/parser\.ts — Implement the parser change/);
 	assert.match(text, /Only the operator edits this file/);
@@ -35,9 +36,9 @@ test("refresh preserves operator notes, writes atomically and removes earlier ta
 	const first = refreshTaskBrief(root, input());
 	assert.equal(first, join(root, BRIEF_KIND, briefFileName("task-1")));
 	writeFileSync(first, readFileSync(first, "utf-8").replace(/_\(none yet[^\n]*\n/, "Decision: keep the facade.\n"));
-	refreshTaskBrief(root, input({ tier: "project" }));
+	refreshTaskBrief(root, input({ risk: "low" }));
 	const refreshed = readFileSync(first, "utf-8");
-	assert.match(refreshed, /tier: project/);
+	assert.match(refreshed, /risk: low/);
 	assert.equal(extractOperatorNotes(refreshed), "Decision: keep the facade.");
 
 	const next = refreshTaskBrief(root, input({ taskId: "task-2" }));
