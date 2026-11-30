@@ -46,6 +46,9 @@ test("a retry is within the original only when it narrows scope and deliverables
 	// A glob root matches only itself; a whole-repository root contains everything.
 	assert.match(retryWidens({ scope: ["src/*.ts"], deliverables: [] }, { scope: ["src/*.ts/x"], deliverables: [] })!, /scope outside/);
 	assert.equal(retryWidens({ scope: ["src/*.ts"], deliverables: [] }, { scope: ["src/*.ts"], deliverables: [] }), null);
+	// Containment follows the scope gate's glob matching: a narrower glob or a file under a glob stays inside.
+	assert.equal(retryWidens({ scope: ["src/**"], deliverables: [] }, { scope: ["src/a/**", "src/b.ts"], deliverables: [] }), null);
+	assert.match(retryWidens({ scope: ["src/**"], deliverables: [] }, { scope: ["**"], deliverables: [] })!, /scope outside/);
 	assert.equal(retryWidens({ scope: ["."], deliverables: [] }, { scope: ["anything/here"], deliverables: [] }), null);
 	// An unrestricted original (no scope) admits any narrower scope.
 	assert.equal(retryWidens({ scope: [], deliverables: [] }, { scope: ["lib"], deliverables: [] }), null);

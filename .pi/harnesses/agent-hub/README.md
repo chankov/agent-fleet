@@ -1049,9 +1049,11 @@ The remaining policy separates admission, review and usage:
   independent reviewer, stable revision, full scope, runtime evidence and same-task conditions. A
   blocking finding must enforce a registered requirement; a new invariant, artifact or process step
   is a recommendation for the human. Recommendations and late findings show in the dispatch result
-  and in `/af-audit` (`review_finding`); the Hub never demotes a finding by its position.
+  and in `/af-audit` (`review_finding`); the Hub never demotes a finding by its position. A new list
+  (a review focus, changed requirements or a wider scope) carries the previous list's open findings,
+  which still need a status by number, so starting over never drops an open blocking finding.
 
-Every budget/gate refusal is counted in `/af-hub-report`.
+Every gate refusal is counted in `/af-hub-report`.
 
 ### Docs lane (`docs-lane.js`)
 

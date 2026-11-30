@@ -146,6 +146,18 @@ test("a new list starts for a review focus, changed requirements, a wider scope 
  assert.equal(reviewRound(f.state,more,baseline,f.cwd,REQUIREMENTS).mode,"follow-up");
 });
 
+test("a new list never drops open findings: a focused review that returns an empty list leaves F1 open and does not close",t=>{
+ const f=fixture(t);
+ const input=reviewInput(f.cwd,"task","reviewer",f.input.scope,f.state,[{id:"AF-1",text:"a is right"}],[])!;
+ const round=reviewRound(f.state,input,captureReviewBaseline(f.cwd,input,f.state),f.cwd,REQUIREMENTS,true);
+ assert.equal(round.mode,"first");
+ assert.match(round.text,/The previous list's open findings carry over\. Give each a status by its number[^]*\nF1 blocking a\.ts:1 \[AF-1\]: a must be 3\n/);
+ const empty=decideReviewFindings(round,input,null,"verdict: APPROVE\n```review-findings\n{\"statuses\":[],\"findings\":[]}\n```",0);
+ assert.deepEqual([empty.verdict.valid,empty.verdict.complete,empty.verdict.passes,empty.verdict.openBlocking],[true,false,false,["F1"]]);
+ const fixed=decideReviewFindings(round,input,null,"verdict: APPROVE\n```review-findings\n{\"statuses\":[{\"id\":\"F1\",\"status\":\"fixed\"}],\"findings\":[]}\n```",0);
+ assert.equal(fixed.verdict.passes,true);
+});
+
 test("an invalid list keeps the previous list and baseline; the count tells the operator to ask once",t=>{
  const f=fixture(t);
  writeFileSync(join(f.cwd,"review2.md"),"no list");

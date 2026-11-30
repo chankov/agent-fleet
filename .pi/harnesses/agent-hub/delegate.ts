@@ -23,12 +23,13 @@
  * exists. Concurrent children are always forced read-only (two agents editing
  * the same files is not solvable with guardrails).
  *
- * Observability: every spawn/timeline/usage/exit is appended as JSONL to
+ * Observability: every spawn/process/timeline/usage/exit is appended as JSONL to
  * `<eventDir>/events.jsonl`. The hub watches that file and renders children as
  * nested rows under the parent's grid card (openable via /af-zoom). Kill cascade:
- * children are spawned in THIS process's group (the hub spawns specialists
- * detached), so `/af-agents-kill` on the parent SIGTERMs the whole tree; a
- * SIGTERM trap forwards to live children as a fallback.
+ * each child runs in its own process group (detached) so its whole subtree can be
+ * signalled; the parent's SIGTERM trap and its abort signal forward the stop to live
+ * children. The "process" event carries the child's pid, so the hub can tell whether
+ * a child outlived its parent (delegate-liveness.ts).
  */
 
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
@@ -379,6 +380,8 @@ export default function (pi: ExtensionAPI) {
 						if (childProc) liveChildren.delete(childProc);
 						childProc = p;
 						liveChildren.add(p);
+						// The Hub checks this child's own process group before it calls the tree ended (delegate-liveness.ts).
+						if (p.pid != null) emit({ t: "process", id: childId, pid: p.pid, ts: Date.now() });
 					},
 					onModelFallback: (notice) => {
 						emit({ t: "model_fallback", id: childId, ...notice, ts: Date.now() });

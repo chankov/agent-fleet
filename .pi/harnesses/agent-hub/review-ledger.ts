@@ -1,5 +1,5 @@
-// The findings ledger of a review (goal-led autonomy plan, Phase 3). Pure: no Pi, no file
-// system. A review returns numbered findings; a follow-up review states what became of each
+// The findings ledger of a review (goal-led autonomy plan, Phase 3). Pure: no Pi, and it
+// reads no files. A review returns numbered findings; a follow-up review states what became of each
 // open one by its number and may add new ones. The Hub decides with these rules:
 //  - Every open finding of the reviewer gets an explicit status by its number. A missing
 //    number stays open and leaves the report incomplete; a duplicated or unknown number, or
@@ -18,6 +18,7 @@
 // a reviewer never chooses a new number.
 
 import { posix } from "node:path";
+import { checkScope } from "./scope-gate.js";
 
 export type FindingKind = "blocking" | "nonblocking";
 export type FindingStatus = "open" | "fixed" | "withdrawn";
@@ -82,10 +83,10 @@ const FINDING_ID = /^F[1-9]\d{0,5}$/;
 const CHANGE_ID = /^C[1-9]\d{0,5}$/;
 const STATUSES: readonly FindingStatus[] = ["open", "fixed", "withdrawn"];
 
-/** "path/to/file.ts:12" or "path/to/file.ts"; repository-relative, never escaping it. */
+/** "path/to/file.ts:12", "path/to/file.ts:12:5" (the column is dropped) or "path/to/file.ts"; repository-relative, never escaping it. */
 export function parseLocation(value: unknown): FindingLocation | null {
 	if (typeof value !== "string") return null;
-	const match = value.trim().match(/^(.+?)(?::([1-9]\d{0,6}))?$/);
+	const match = value.trim().match(/^(.+?)(?::([1-9]\d{0,6})(?::[1-9]\d{0,6})?)?$/);
 	if (!match) return null;
 	const raw = match[1].replace(/\\/g, "/");
 	if (!raw || raw.startsWith("/") || /^[A-Za-z]:/.test(raw)) return null;
@@ -126,7 +127,8 @@ export function parseReviewReport(raw: unknown): { report: ReviewReport } | { pr
 	return problems.length ? { problems } : { report };
 }
 
-const scopeContains = (outer: readonly string[], path: string) => outer.some(root => root === path || root === "." || path.startsWith(`${root}/`));
+/** Whether a scope entry (a path or a glob) lies inside the outer scope, by the scope gate's own matching. */
+export const scopeContains = (outer: readonly string[], path: string) => outer.some(root => root === path || root === ".") || checkScope([path], [...outer]).outOfScope.length === 0;
 
 /** Whether a new round continues the ledger, or needs a new list: another task (a new goal), changed requirements or a wider scope. */
 export function ledgerContinues(prior: FindingsLedger, binding: ReviewBinding): { continues: true } | { continues: false; reason: string } {
@@ -174,7 +176,12 @@ export function classifyNewFinding(finding: ReportedFinding, input: { followUp: 
 const openReviewerFindings = (ledger: FindingsLedger | null) => (ledger?.findings ?? []).filter(item => item.status === "open" && (item.disposition === "blocking" || item.disposition === "nonblocking"));
 
 /** Applies one review report to the ledger. An invalid report changes nothing. */
-export function evaluateReviewReport(input: { prior: FindingsLedger | null; binding: ReviewBinding; report: unknown; requirements: readonly string[]; changes: readonly ReviewChange[] | null; comparisonComplete?: boolean }): ReviewVerdict {
+/**
+ * `fresh`: a new list that carries the previous list's open findings (a review focus, changed
+ * requirements or a wider scope). The carried findings still need a status; new findings are
+ * placed as in a first round.
+ */
+export function evaluateReviewReport(input: { prior: FindingsLedger | null; binding: ReviewBinding; report: unknown; requirements: readonly string[]; changes: readonly ReviewChange[] | null; comparisonComplete?: boolean; fresh?: boolean }): ReviewVerdict {
 	const prior = input.prior;
 	const reject = (problems: ReportProblem[]): ReviewVerdict => ({ valid: false, complete: false, problems, ledger: prior, accepted: [], toHuman: [], openBlocking: openReviewerFindings(prior).filter(item => item.disposition === "blocking").map(item => item.id), passes: false });
 	if (prior) {
@@ -205,7 +212,7 @@ export function evaluateReviewReport(input: { prior: FindingsLedger | null; bind
 	let next = findings.reduce((max, item) => Math.max(max, Number(item.id.slice(1))), 0);
 	const accepted: string[] = [], toHuman: LedgerFinding[] = [];
 	for (const finding of report.findings) {
-		const placed = classifyNewFinding(finding, { followUp: !!prior, requirements: input.requirements, changes: input.changes, comparisonComplete: input.comparisonComplete });
+		const placed = classifyNewFinding(finding, { followUp: !!prior && !input.fresh, requirements: input.requirements, changes: input.changes, comparisonComplete: input.comparisonComplete });
 		const item: LedgerFinding = {
 			id: `F${++next}`, disposition: placed.disposition, location: parseLocation(finding.location)!, requirement: finding.requirement ?? null,
 			summary: finding.summary, change: finding.change ?? null, status: "open", round, statusRound: round, ...(placed.why ? { why: placed.why } : {}),

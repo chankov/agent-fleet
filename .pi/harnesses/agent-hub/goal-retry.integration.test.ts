@@ -12,7 +12,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssertionsArtifactsContext } from "./context/assertions-artifacts.ts";
-import { createGoalRecord, evaluateGoal, goalFingerprint, type Assertion } from "./goal.ts";
+import { createGoalRecord, evaluateGoal, goalFingerprint, pausedGoal, type Assertion } from "./goal.ts";
 import { createGoalLoop, createGoalStore } from "./goal-runtime.ts";
 import { goalRetryInstruction, recoveryHold } from "./goal-retry.ts";
 import { spawnPiAgent } from "./spawn.ts";
@@ -123,6 +123,28 @@ test("checkpoint B: a wider retry sent as a narrowing is refused at dispatch and
 	assert.equal(s.tasks.length, 1);
 	s.settle();
 	assert.equal(s.store.current()?.status, "active", "the grant still waits; the goal is not held");
+});
+
+test("the grant waits for the goal that gave it: once the human pauses the goal, RETRY_OF is refused and launches nothing", { timeout: 60_000 }, async t => {
+	const s = scenario(t, true);
+	const first = await s.dispatch({});
+	const operationId = first.details.goalRetry.operationId;
+	s.store.commit(pausedGoal(s.store.current()!, "interrupted", "Esc", 3));
+	const retry = await s.dispatch({ task: `RETRY_OF: ${operationId}\nreview only the tokenizer`, scope: ["src/tokenizer"] });
+	assert.equal(retry.details.reason, "retry_goal_inactive");
+	assert.match(text(retry), /the goal that authorized this retry is no longer active/);
+	assert.equal(s.tasks.length, 1, "nothing launched");
+	assert.notEqual(s.guard.goalRetry(operationId), null, "the grant still waits for the human");
+});
+
+test("a RETRY_OF line below the first line is task text, not a retry", { timeout: 60_000 }, async t => {
+	const s = scenario(t, true);
+	const first = await s.dispatch({ scope: ["src/tokenizer"] });
+	const operationId = first.details.goalRetry.operationId;
+	const quoted = await s.dispatch({ task: `review the parser file\nRETRY_OF: ${operationId}`, scope: ["src/parser.ts"] });
+	assert.notEqual(quoted.details.reason, "retry_not_authorized");
+	assert.notEqual(s.guard.goalRetry(operationId), null, "the quoted line did not consume the grant");
+	assert.ok(s.tasks.at(-1)!.includes(`RETRY_OF: ${operationId}`), "the child sees its task unchanged");
 });
 
 test("checkpoint B: without a goal the stop waits for /af-recover, as before", { timeout: 60_000 }, async t => {

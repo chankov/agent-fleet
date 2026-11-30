@@ -14,6 +14,8 @@ import { forceQuarantineSession, isCorruptSessionExit } from "./session-health.j
 import type { NativeSpawnOutcome, PiRunControl, PreparedNativeRun, SpawnPiAgentCallbacks, SpawnPiAgentOptions } from "./dispatch-native-types.ts";
 import { bumpMessageCount } from "./ui/activity-dots.ts";
 import { isResearcherRole } from "./config/roles.ts";
+import { delegatesGone } from "./delegate-liveness.ts";
+import { safePathWithin } from "./helpers.ts";
 
 
 function startDriftRuntime(run: PreparedNativeRun): DriftRuntime {
@@ -246,6 +248,8 @@ export async function runPreparedNative(run: PreparedNativeRun): Promise<NativeS
 			if (!acceptedManifest || observerUnavailable) proactive.recordGap(assignment.owner, assignment.attempt, `${assignment.session}:${assignment.owner}:${assignment.attempt}:observer`, "not_instrumented");
 		}
 	}
+	// The specialist's empty group does not cover its delegates: each runs in a group of its own.
+	if (res.lifecycle?.groupGone === true && !delegatesGone(safePathWithin(run.evidenceDir, "delegations"))) res.lifecycle = { ...res.lifecycle, groupGone: false };
 	const reconciled = drift.outcomeFor(res);
 	return {
 		res,

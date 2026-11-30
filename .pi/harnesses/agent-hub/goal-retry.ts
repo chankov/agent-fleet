@@ -9,8 +9,10 @@
 // its task and must stay within the original scope and deliverables; the guard checks it at
 // dispatch (no-progress.ts) and consumes the same grant whatever the wording.
 
-/** The task line that names the operation a retry continues. */
-export const RETRY_OF_LINE = /^RETRY_OF:[ \t]*(\S+)[ \t]*$/m;
+import { checkScope } from "./scope-gate.js";
+
+/** The task's first line names the operation a retry continues; a RETRY_OF line further down is task text. */
+export const RETRY_OF_LINE = /^\s*RETRY_OF:[ \t]*(\S+)[ \t]*(?:\r?\n|$)/;
 /** The watchdog stops that may earn the automatic retry. A human stop never does. */
 export const GOAL_RETRY_STOPS: readonly string[] = ["silence_timeout", "drift_stop"];
 
@@ -28,8 +30,8 @@ export function goalRetryEligibility(details: unknown): GoalRetryEligibility {
 	return { eligible: true, stop };
 }
 
-const GLOB = /[*?[\]{}!]/;
-const inside = (path: string, root: string) => path === root || root === "." || (!GLOB.test(root) && path.startsWith(`${root}/`));
+// Containment by the scope gate's own matching, so a narrower glob (src/a/** under src/**) stays inside.
+const inside = (path: string, root: string) => path === root || root === "." || checkScope([path], [root]).outOfScope.length === 0;
 
 /**
  * Whether a retry stays within the original contract: every scope entry inside an original

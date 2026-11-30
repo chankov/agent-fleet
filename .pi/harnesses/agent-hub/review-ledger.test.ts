@@ -22,6 +22,7 @@ const statuses = (entries: Record<string, string>) => Object.entries(entries).ma
 
 test("locations are repository-relative file[:line]; anything escaping is refused", () => {
 	assert.deepEqual(parseLocation("src/a.ts:12"), { file: "src/a.ts", line: 12 });
+	assert.deepEqual(parseLocation("src/a.ts:12:5"), { file: "src/a.ts", line: 12 }, "a column is dropped, never read into the file");
 	assert.deepEqual(parseLocation("./src//a.ts"), { file: "src/a.ts", line: null });
 	assert.deepEqual(parseLocation("src\\win\\a.ts:3"), { file: "src/win/a.ts", line: 3 });
 	for (const bad of ["/etc/passwd:1", "../x.ts", "src/../../x.ts", "C:/x.ts", "", "  ", ".", 12, null]) assert.equal(parseLocation(bad), null, String(bad));
@@ -167,6 +168,23 @@ test("a new list starts for another task, changed requirements or a wider scope;
 	const narrower = evaluateReviewReport({ prior, binding: binding({ revision: "r2", scope: ["src/parser.ts"] }), requirements: REQUIREMENTS, changes: [], report: { statuses: statuses({ F1: "open", F2: "open", F3: "open", F4: "open" }), findings: [] } });
 	assert.deepEqual(narrower.ledger!.binding.scope, ["src"]);
 	assert.deepEqual(narrower.ledger!.binding.revision, "r2");
+});
+
+test("scope containment follows the scope gate's globs: a narrower glob or a file under one continues the list", () => {
+	const prior = { ...firstRound(), binding: binding({ scope: ["src/**"] }) };
+	assert.deepEqual(ledgerContinues(prior, binding({ scope: ["src/parser.ts"] })), { continues: true });
+	assert.deepEqual(ledgerContinues(prior, binding({ scope: ["src/a/**"] })), { continues: true });
+	assert.deepEqual(ledgerContinues(prior, binding({ scope: ["**"] })), { continues: false, reason: "the review scope widened" });
+});
+
+test("a fresh list carries the previous open findings: each still needs a status, and new findings are placed as in a first round", () => {
+	const prior = firstRound();
+	const carried = { ...prior, binding: binding({ requirementsVersion: "req-v2" }) };
+	const empty = evaluateReviewReport({ prior: carried, binding: binding({ requirementsVersion: "req-v2", revision: "r2" }), requirements: REQUIREMENTS, changes: null, fresh: true, report: { statuses: [], findings: [] } });
+	assert.deepEqual([empty.valid, empty.complete, empty.passes, empty.openBlocking], [true, false, false, ["F1", "F2", "F3"]]);
+	const answered = evaluateReviewReport({ prior: carried, binding: binding({ requirementsVersion: "req-v2", revision: "r2" }), requirements: REQUIREMENTS, changes: null, fresh: true,
+		report: { statuses: statuses({ F1: "fixed", F2: "fixed", F3: "fixed", F4: "fixed" }), findings: [blocking("src/new.ts:3")] } });
+	assert.deepEqual([answered.accepted, answered.toHuman.length, answered.openBlocking], [["F5"], 0, ["F5"]], "without a comparison a fresh list still accepts a new blocking finding");
 });
 
 test("the review passes only with a valid, complete report and no open blocking finding", () => {

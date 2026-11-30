@@ -255,7 +255,7 @@ export function decideReviewFindings(round: ReviewRound, input: ReviewInput, sub
 	const verdict = evaluateReviewReport({
 		prior, report: extracted ? extracted.raw : { missing: true }, requirements: round.requirements,
 		binding: { taskId: input.taskId, baseRevision: prior?.binding.revision ?? null, revision: input.scopeRevision, scope: input.scope, requirementsVersion: input.requirementsVersion ?? "" },
-		changes: round.comparison?.changes ?? null, comparisonComplete: round.comparison?.complete,
+		changes: round.comparison?.changes ?? null, comparisonComplete: round.comparison?.complete, fresh: round.mode === "first",
 	});
 	if (!extracted) verdict.problems = [{ kind: "malformed_report", detail: "no findings list was returned" }];
 	return { verdict, mode: round.mode, source: extracted?.source ?? null, askAgain: !verdict.valid && invalidBefore === 0,

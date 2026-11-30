@@ -94,7 +94,7 @@ export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
 		setProcessState(adopted);
 		const postCommitBlock = d.processBlock?.();
 		if (postCommitBlock) return { content: [{ type: "text", text: postCommitBlock.message }], details: { status: "refused", reason: postCommitBlock.reason, classificationCommitted: true } };
-		return { content: [{ type: "text", text: `${processChange.message}\nThis task so far: ${d.getTaskDispatchCount()} dispatches, ${d.getTaskResearchCount()} research (usage, not quotas).\nThe input is bound to this task; no task transition is pending. Do not call set_risk_scope again unless the risk or the scope really changes.` }], details: { status: "ok", risk: adopted.risk, scope: adopted.scope, process: adopted, snapshot: { taskId: snapshot.taskId, revision: snapshot.revision } } };
+		return { content: [{ type: "text", text: `${processChange.message}\nThe input is bound to this task; no task transition is pending. Do not call set_risk_scope again unless the risk or the scope really changes.` }], details: { status: "ok", risk: adopted.risk, scope: adopted.scope, process: adopted, snapshot: { taskId: snapshot.taskId, revision: snapshot.revision } } };
 	};
 
 	// Persist before adopting: a failed journal append leaves the live ledger untouched.
