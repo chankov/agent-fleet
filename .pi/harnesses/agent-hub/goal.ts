@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Assertion } from "./context/assertions-artifacts.ts";
 import type { ObligationStatus, ProcessVerdict } from "./process-obligations.ts";
+import { safeTerminalText } from "../lib/fleet-strip-view.ts";
 
 // Hub goal: a human-confirmed completion condition over the existing assertion
 // ledger and process verdict (docs/prds/PRD-af-goal.md, section 3). This module is
@@ -8,6 +9,12 @@ import type { ObligationStatus, ProcessVerdict } from "./process-obligations.ts"
 
 export const GOAL_SCHEMA = "agent-fleet.goal/v1" as const;
 export const GOAL_CONDITION_MAX_CHARS = 4000;
+
+/**
+ * The condition as it is confirmed, stored and shown: one line without terminal
+ * controls, so text from a peer cannot forge lines of the confirmation.
+ */
+export const goalConditionText = (value: string): string => safeTerminalText(value);
 /** Pause details are built from lists and errors; keep them inside the record schema. */
 export const GOAL_PAUSE_DETAIL_MAX_CHARS = 1000;
 
@@ -157,7 +164,7 @@ export interface NewGoalInput {
 export function createGoalRecord(input: NewGoalInput): GoalRecord {
 	return {
 		schema: GOAL_SCHEMA, goalId: input.goalId, taskId: input.taskId,
-		condition: input.condition.trim().slice(0, GOAL_CONDITION_MAX_CHARS),
+		condition: goalConditionText(input.condition).slice(0, GOAL_CONDITION_MAX_CHARS),
 		source: { kind: input.source.kind, label: input.source.label },
 		confirmedIds: input.assertions.map(a => a.id), checklistDigest: checklistDigest(input.assertions),
 		status: "active", continuations: 0, unchangedTurns: 0, lastFingerprint: null,
@@ -234,7 +241,7 @@ export function decideGoalSettle(input: GoalSettleInput): GoalSettleDecision {
 	if (checklistChange(goal, input.assertions) === "changed") {
 		// Nothing completes on a checklist the human has not confirmed.
 		if (goal.pause?.reason === "checklist_changed") return { kind: "none" };
-		return { kind: "commit", goal: pausedGoal(goal, "checklist_changed", "A confirmed checklist row was removed or edited. Confirm the new checklist with /af-goal --ledger.", input.now), notice: "Hub goal paused: the confirmed checklist changed." };
+		return { kind: "commit", goal: pausedGoal(goal, "checklist_changed", "A confirmed checklist row was removed or edited. Restore it, or confirm the new checklist with /af-goal --ledger (it keeps the condition).", input.now), notice: "Hub goal paused: the confirmed checklist changed." };
 	}
 	if (input.evaluation.met) return { kind: "commit", goal: { ...withoutPause(goal), status: "achieved", lastFingerprint: input.fingerprint, updatedAt: input.now }, notice: `Hub goal achieved: ${input.evaluation.done}/${input.evaluation.total} proven for the current revision and the process is accepted.` };
 	if (goal.status === "paused") return { kind: "none" };

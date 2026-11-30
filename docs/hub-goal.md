@@ -18,12 +18,22 @@ Every way of setting a goal ends in the same single confirmation:
 
 The confirmation is one question with two options:
 
-- It shows the whole condition, the source, every checklist row in full and which goal it replaces, if any.
+- It shows the whole condition, the source, every checklist row in full (with its test and compiler commands and critical conditions) and which goal it replaces, if any.
+- The condition is kept as one line without terminal controls, so a requester's text cannot add lines to the question.
 - A checklist that cannot be stored (duplicate ids, an id over 256 characters) is refused before you are asked.
 - A condition over 4000 characters is refused before you are asked, so the text you confirm is the text that is stored.
 - A request from outside the Hub (a peer or a Codex instruction) adds a line that it did not come from you.
 - It uses the same question channel as `ask_user`, so the answer can also come remotely where that is set up.
 - Only a correlated "Yes" for the same task and the same checklist activates the goal.
+
+### Asking from outside the Hub
+
+A coms peer, the Hermes conductor or a Codex chat asks with one message to the Hub: `Set a Hub goal: <the condition in the human's words>`.
+
+- The operator builds the checklist and asks the human once, locally or through the question channel.
+- Nothing is active until the human confirms. The reply says whether they did.
+- Do not resend the request while it waits.
+- The sender cannot activate, resume or clear a goal. A Hermes watchdog request cannot propose one.
 
 Rules for `propose_goal`:
 
@@ -80,7 +90,7 @@ The goal step runs last in `agent_settled`, after peer settlement, context press
    - context compaction failed.
 8. The current revision cannot be observed (not a Git repository, or a snapshot gap) → **paused** (`blocked`), since no row can be proven for it.
 9. Only `?` rows are left → **paused** (`needs you`).
-10. Two Hub-started turns in a row changed no row, process obligation or revision → **paused** (`no recorded progress`).
+10. Two Hub-started turns in a row changed no row, process obligation or revision → **paused** (`no recorded progress`). A Hub-started turn that ends in a wait for compaction counts when the turn that continues it settles.
 11. Otherwise → one follow-up turn; the count goes into the journal.
 
 Pi refuses a prompt submitted while compaction runs, before any input handler sees it. So the goal does not send during compaction, and it stops waiting for a follow-up once a compaction ends or you type something. A compaction that ends or fails outside a turn's settlement is followed by one evaluation of the goal, unless Pi retries the prompt itself.
@@ -90,6 +100,8 @@ The follow-up is a user-role message that starts with `[Hub goal — not met]`:
 - It is sent with `sendUserMessage`, so the turn gets the operator prompt. A custom message would not get it in Pi 1.1.0 (`agent-hub/goal-pi.integration.test.ts`).
 - It lists the open rows and the process's next step.
 - It is input with `source: "extension"`. The Hub never treats such input as task text, never lifts a no-progress fence with it and never confirms an external blocker with it.
+
+Pi starts the follow-up on its own schedule and reports a failure only to its error log. If no run has started 30 seconds after the follow-up was sent and Pi is idle, the goal pauses as `blocked`.
 
 There is no turn limit. The count of continuations and the elapsed time are shown as accounting.
 
@@ -102,7 +114,8 @@ There is no turn limit. The count of continuations and the elapsed time are show
 
 The operator cannot activate, resume, clear or complete a goal.
 
-- `/af-goal resume` makes a paused goal active and evaluates it at once. It refuses while a hold is still in place. After a checklist change it asks for a fresh confirmation (`/af-goal --ledger`).
+- `/af-goal resume` makes a paused goal active and evaluates it at once, without waiting for a follow-up that never arrived. It refuses while a hold is still in place.
+- After a checklist change, `resume` works once the confirmed rows are back (rows added since are fine). Otherwise confirm the new checklist with `/af-goal --ledger`; without a condition of its own it keeps the goal's condition.
 - Your input resets the no-progress count.
 - `set_task_tier` with `new_task: true` supersedes the goal.
 

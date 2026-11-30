@@ -108,7 +108,7 @@ test("resume keeps the goal paused while a hold or a changed checklist needs som
 	const changed = harness({ goal: pausedGoal(goal(), "checklist_changed", "AF-2 was removed", 0) });
 	await changed.run("resume");
 	assert.deepEqual([changed.store.current()?.status, changed.appended.length], ["paused", 0]);
-	assert.match(changed.notes.at(-1)![1], /Confirm it again with \/af-goal --ledger/);
+	assert.match(changed.notes.at(-1)![1], /Restore it, or confirm the new checklist with \/af-goal --ledger \(it keeps the condition\)/);
 });
 
 test("/af-goal is registered with completions for its controls", async () => {
@@ -159,4 +159,35 @@ test("/af-goal <condition> reports a request that could not be sent", async () =
 		requestFromOperator: () => "Context compaction is running, so the request was not sent. Run /af-goal again when it finishes." };
 	await handleGoalCommand("ship it", { ui: { notify: (m: string, l: string) => notes.push([l, m]) } } as never, ports);
 	assert.deepEqual(notes, [["warning", "Context compaction is running, so the request was not sent. Run /af-goal again when it finishes."]]);
+});
+
+test("--ledger without a condition keeps the live goal's condition; with one it uses it", async () => {
+	const conditions: string[] = [];
+	const store = createGoalStore({ append() {}, now: () => 1 });
+	store.commit(pausedGoal(goal({ condition: "ship the importer with green CI" }), "checklist_changed", "x", 1));
+	const ports: GoalCommandPorts = { store, taskId: () => TASK, now: () => 1, evaluate: () => evaluateGoal({ assertions: ledger, verdict, taskId: TASK, revision: REV }),
+		controller: { propose: async (input: { condition: string }) => { conditions.push(input.condition); return { status: "declined", message: "no" }; } } as never,
+		requestFromOperator: () => null, resumeBlocked: () => null };
+	const ctx = { ui: { notify() {} } } as never;
+	await handleGoalCommand("--ledger", ctx, ports);
+	await handleGoalCommand("--ledger tests are green", ctx, ports);
+	store.reset();
+	await handleGoalCommand("--ledger", ctx, ports);
+	assert.deepEqual(conditions, ["ship the importer with green CI", "tests are green", LEDGER_CONDITION]);
+});
+
+test("resume after a checklist change works once the confirmed checklist is back", async () => {
+	let assertions: Assertion[] = [{ ...ledger[0], text: "edited" }, ledger[1]];
+	const notes: string[] = [];
+	const store = createGoalStore({ append() {}, now: () => 1 });
+	store.commit(pausedGoal(goal(), "checklist_changed", "x", 1));
+	const ports: GoalCommandPorts = { store, controller: {} as never, taskId: () => TASK, now: () => 2, assertions: () => assertions,
+		evaluate: () => evaluateGoal({ assertions, verdict, taskId: TASK, revision: REV }), requestFromOperator: () => null, resumeBlocked: () => null };
+	const ctx = { ui: { notify: (message: string) => notes.push(message) } } as never;
+	await handleGoalCommand("resume", ctx, ports);
+	assert.equal(store.current()?.status, "paused");
+	assert.match(notes.at(-1)!, /Restore it, or confirm the new checklist with \/af-goal --ledger \(it keeps the condition\)/);
+	assertions = [...ledger, { id: "AF-3", tag: "test", text: "added later", source: "s", status: "open" }];
+	await handleGoalCommand("resume", ctx, ports);
+	assert.equal(store.current()?.status, "active", "restored rows plus an added one resume");
 });

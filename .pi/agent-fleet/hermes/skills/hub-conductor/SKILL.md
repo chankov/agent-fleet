@@ -56,7 +56,7 @@ Use a longer timeout for build/test/review tasks when needed. Every `send --awai
 
 7. For inbound conversational requests, answer directly in chat after any peer delegation; keep the final response self-contained because the human sees your synthesis, not the peer transcript.
 
-8. When the human asks for the Hub to keep working until something holds, send the Hub one message: `Set a Hub goal: <the condition in the human's words>`. The Hub asks the human to confirm, locally or through the question channel; nothing is active until they do. Relay the reply and do not resend while it waits. Hermes cannot activate, resume or clear a goal, and a watchdog request cannot propose one.
+8. When the human asks for the Hub to keep working until something holds, send the Hub `Set a Hub goal: <the condition in the human's words>` and relay its reply. What happens next, and what Hermes cannot do, is in Agent Fleet's `docs/hub-goal.md` (Asking from outside the Hub).
 
 ## Hard Boundaries
 

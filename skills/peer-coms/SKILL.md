@@ -66,12 +66,9 @@ answer inbound requests. A review never reaches a peer
 address that changed a file in the review's scope. See
 [peers serving a role](../../docs/agents.md#peers-serving-a-role).
 
-**Asking the Hub for a goal.** When the human wants the Hub to keep working until
-something holds, send the Hub one message: `Set a Hub goal: <the condition in the
-human's words>`. The Hub's operator builds the checklist and asks the human once.
-Nothing is active until the human confirms, and the reply says whether they did. Do not
-resend the request while it waits. A peer cannot activate, resume or clear a goal; see
-[docs/hub-goal.md](../../docs/hub-goal.md).
+**Asking the Hub for a goal.** Send the Hub `Set a Hub goal: <the condition in the
+human's words>`. What happens next, and what a peer cannot do, is in
+[Asking from outside the Hub](../../docs/hub-goal.md#asking-from-outside-the-hub).
 
 ## Legacy spool migration
 

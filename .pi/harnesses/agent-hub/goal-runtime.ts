@@ -5,7 +5,8 @@
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import type { RuntimeQuestion } from "../ask-user-remote/runtime-ask.ts";
 import type { Assertion } from "./context/assertions-artifacts.ts";
-import { checklistChange, checklistDigest, createGoalRecord, decideGoalSettle, GOAL_CONDITION_MAX_CHARS, GOAL_CONTINUATION_MARKER, GOAL_SCHEMA, pausedGoal, type GoalEvaluation, type GoalPauseReason, type GoalRecord, type GoalSettleDecision, type GoalSourceKind, type GoalStatus, type GoalVerdictInput } from "./goal.ts";
+import { safeTerminalText } from "../lib/fleet-strip-view.ts";
+import { checklistChange, checklistDigest, createGoalRecord, decideGoalSettle, GOAL_CONDITION_MAX_CHARS, goalConditionText, GOAL_CONTINUATION_MARKER, GOAL_SCHEMA, pausedGoal, type GoalEvaluation, type GoalPauseReason, type GoalRecord, type GoalSettleDecision, type GoalSourceKind, type GoalStatus, type GoalVerdictInput } from "./goal.ts";
 
 export const GOAL_ENTRY = "agent-hub-goal";
 
@@ -106,7 +107,7 @@ export function goalAfterLedgerChange(goal: GoalRecord | null, assertions: reado
 	const present = new Set(assertions.map(a => a.id));
 	const removed = goal.confirmedIds.filter(id => !present.has(id));
 	const what = removed.length ? `Confirmed rows were removed from the ledger: ${removed.join(", ")}.` : "A confirmed row was edited.";
-	return pausedGoal(goal, "checklist_changed", `${what} Confirm the new checklist with /af-goal --ledger, or the operator proposes the goal again for your confirmation.`, now);
+	return pausedGoal(goal, "checklist_changed", `${what} Restore it, or confirm the new checklist with /af-goal --ledger (it keeps the condition), or the operator proposes the goal again for your confirmation.`, now);
 }
 
 /** A goal belongs to one task: a new task supersedes it. */
@@ -193,10 +194,14 @@ function sourceLine(source: GoalSource, bg: boolean): string {
 /** The question the human answers. Exactly two options; the first is the only affirmative. */
 export function goalQuestion(input: { condition: string; source: GoalSource; assertions: readonly Assertion[]; replaces: GoalRecord | null; requestId: string; language: string }): RuntimeQuestion {
 	const bg = bulgarian(input.language);
-	// Everything the record binds is shown in full: the condition and every row.
-	const shown = input.assertions.map(a => `- ${a.id} (${a.tag}) ${a.text.replace(/\s+/g, " ")}`);
+	// Everything the record binds is shown in full, one line per row: the condition,
+	// each row's text and the commands and conditions its checklist digest covers.
+	const shown = input.assertions.map(a => [`- ${safeTerminalText(a.id)} (${safeTerminalText(a.tag)}) ${safeTerminalText(a.text)}`,
+		...(a.testCommand ? [`test: ${safeTerminalText(a.testCommand)}`] : []),
+		...(a.compilerCommand ? [`compiler: ${safeTerminalText(a.compilerCommand)}`] : []),
+		...(a.criticalConditions?.length ? [`critical: ${a.criticalConditions.map(safeTerminalText).join("; ")}`] : [])].join(" — "));
 	const context = [
-		`${bg ? "Условие" : "Condition"}: "${input.condition}"`,
+		`${bg ? "Условие" : "Condition"}: "${goalConditionText(input.condition)}"`,
 		`${bg ? "Източник" : "Source"}: ${sourceLine(input.source, bg)}`,
 		...(input.source.kind === "peer" || input.source.kind === "codex-instruction"
 			? [bg ? "Заявката идва отвън, не от теб в този терминал. Потвърди само ако ти си я поискал." : "This request came from outside the Hub, not from you in this terminal. Confirm only if you asked for it."] : []),
@@ -205,7 +210,7 @@ export function goalQuestion(input: { condition: string; source: GoalSource; ass
 		bg ? "Плюс процесните изисквания: acceptance и review." : "Plus the process obligations: acceptance and review.",
 		bg ? "Goal-ът е изпълнен, когато всеки ред е доказан за текущия revision и процесът е приет. Решава записаното състояние, не модел. Само ти можеш да го паузираш, възобновиш или изчистиш (/af-goal)."
 			: "The goal is met when every row is proven for the current revision and the process is accepted. Recorded state decides, not a model. Only you can pause, resume or clear it (/af-goal).",
-		...(input.replaces ? [bg ? `Това заменя текущия goal: "${clip(input.replaces.condition, 200)}".` : `This replaces the current goal: "${clip(input.replaces.condition, 200)}".`] : []),
+		...(input.replaces ? [bg ? `Това заменя текущия goal: "${clip(goalConditionText(input.replaces.condition), 200)}".` : `This replaces the current goal: "${clip(goalConditionText(input.replaces.condition), 200)}".`] : []),
 		`goal-request:${input.requestId}`,
 	].join("\n");
 	return {
@@ -230,7 +235,7 @@ function selected(result: unknown, requestId: string, option: string): boolean {
 export function createGoalController(ports: GoalControllerPorts) {
 	let pending = false;
 	async function propose(input: { condition: string; source: GoalSource }, ctx: ExtensionContext, signal?: AbortSignal): Promise<GoalProposal> {
-		const condition = input.condition.trim();
+		const condition = goalConditionText(input.condition);
 		if (!condition) return { status: "refused", reason: "empty_condition", message: "No goal was proposed: the condition is empty. State the human's completion condition in their words." };
 		// The human confirms the text that is stored, so a longer one is refused, not cut.
 		if (condition.length > GOAL_CONDITION_MAX_CHARS) return { status: "refused", reason: "condition_too_long", message: `No goal was proposed: the condition has ${condition.length} characters and a goal keeps at most ${GOAL_CONDITION_MAX_CHARS}. State the completion condition more briefly and propose again.` };
@@ -284,8 +289,10 @@ export interface GoalLoopPorts {
 	 * refuses a prompt sent during compaction, and a recovery turn already continues.
 	 */
 	compacting?(ctx: ExtensionContext): boolean;
-	/** Defer a re-check until the current event is done; setTimeout by default. */
+	/** Defer a re-check until the current event is done; an unref'd setTimeout by default. */
 	schedule?(fn: () => void, ms: number): unknown;
+	/** How long a sent follow-up may take to start a run before the goal pauses; 30 s by default. */
+	startCheckMs?: number;
 	/** Start the follow-up turn: a user-role message, so the operator prompt applies (goal-pi.integration.test.ts). */
 	send(message: string, ctx: ExtensionContext): void;
 	notify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error"): void;
@@ -303,8 +310,31 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 	let outstanding = false, goalTurn = false;
 	// settling: inside the Hub's agent_settled, whose goal step evaluates anyway.
 	// ownAbort: the settling run was aborted by the Hub itself, for compaction.
-	let settling = false, ownAbort = false, recheckQueued = false;
-	const schedule = ports.schedule ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+	// carried: the goal's own turn ended in a wait (compaction); the turn that
+	// continues it settles as that goal turn, so the no-progress count sees it.
+	// runs: agent_start count, so a follow-up that never started can be told apart.
+	let settling = false, ownAbort = false, recheckQueued = false, carried = false, runs = 0;
+	// Unref'd: a pending check never keeps a print-mode Pi process alive.
+	const schedule = ports.schedule ?? ((fn: () => void, ms: number) => { const timer = setTimeout(fn, ms); (timer as { unref?: () => void }).unref?.(); return timer; });
+	const startCheckMs = ports.startCheckMs ?? 30_000;
+	/**
+	 * Pi starts the follow-up asynchronously and reports a failure only to its own error
+	 * log, so a follow-up that never starts a run (it was dropped, or it failed after
+	 * input) would leave the goal active with nothing running. Once Pi is idle and no run
+	 * has started since the send, the goal pauses.
+	 */
+	function watchStart(ctx: ExtensionContext, goalId: string): void {
+		const since = runs;
+		const check = (): void => {
+			const goal = ports.store.current();
+			if (runs !== since || goal?.goalId !== goalId || goal.status !== "active" || (!outstanding && !goalTurn)) return;
+			if (settling || !ctx.isIdle() || ports.compacting?.(ctx)) { schedule(check, startCheckMs); return; }
+			outstanding = false; goalTurn = false;
+			ports.store.commit(pausedGoal(goal, "blocked", "The follow-up turn did not start (Pi reported an error or dropped it). Fix the cause, then /af-goal resume.", ports.now()), { adoptOnFailure: true });
+			ports.notify(ctx, "Hub goal paused: its follow-up turn did not start.", "warning");
+		};
+		schedule(check, startCheckMs);
+	}
 	function apply(decision: GoalSettleDecision, ctx: ExtensionContext): void {
 		if (decision.kind === "commit") {
 			const saved = ports.store.commit(decision.goal, { adoptOnFailure: true });
@@ -320,7 +350,7 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 			return;
 		}
 		outstanding = true;
-		try { ports.send(decision.message, ctx); }
+		try { ports.send(decision.message, ctx); watchStart(ctx, saved.goal.goalId); }
 		catch (error) {
 			outstanding = false;
 			ports.store.commit(pausedGoal(saved.goal, "blocked", `The follow-up turn could not start (${error instanceof Error ? error.message : String(error)}).`, ports.now()), { adoptOnFailure: true });
@@ -329,19 +359,25 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 	}
 	function settle(ctx: ExtensionContext, aborted: boolean): void {
 		const goal = ports.store.current();
-		const wasGoalTurn = goalTurn;
-		goalTurn = false;
+		const wasGoalTurn = goalTurn || carried;
+		goalTurn = false; carried = false;
 		if (!isLiveGoal(goal)) return;
 		const state = ports.evaluate();
-		apply(decideGoalSettle({ goal, taskId: ports.taskId(), assertions: ports.assertions(), evaluation: state.evaluation, verdict: state.verdict,
+		const decision = decideGoalSettle({ goal, taskId: ports.taskId(), assertions: ports.assertions(), evaluation: state.evaluation, verdict: state.verdict,
 			fingerprint: state.fingerprint, aborted: aborted && !ownAbort, goalTurn: wasGoalTurn, outstanding, compacting: ports.compacting?.(ctx) === true,
-			revisionObservable: state.revisionObservable, block: ports.block(), now: ports.now() }), ctx);
+			revisionObservable: state.revisionObservable, block: ports.block(), now: ports.now() });
+		if (decision.kind === "wait") carried = wasGoalTurn;
+		apply(decision, ctx);
 	}
 	const kick = (ctx: ExtensionContext): void => { if (ctx.isIdle()) settle(ctx, false); };
 	return {
 		settle,
 		/** A goal that became active while the Hub is idle is evaluated now. */
 		kick,
+		/** The human activated or resumed the goal: a follow-up that never arrived is not waited for. */
+		activated(ctx: ExtensionContext): void { outstanding = false; kick(ctx); },
+		/** Every run emits agent_start. */
+		agentStart(): void { runs++; },
 		/** The Hub's agent_settled starts; `ownInterrupt` is the Hub's own compaction abort. */
 		beginSettle(ownInterrupt: boolean): void { settling = true; ownAbort = ownInterrupt; },
 		endSettle(): void { settling = false; ownAbort = false; },
@@ -373,7 +409,7 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 				// The human spoke: what follows is not the goal's own turn, the no-progress
 				// count starts over, and a continuation that never arrived is not waited for.
 				if (action === "continue") goalTurn = false;
-				outstanding = false;
+				outstanding = false; carried = false;
 				const goal = ports.store.current();
 				if (isLiveGoal(goal) && goal.unchangedTurns > 0) ports.store.commit({ ...goal, unchangedTurns: 0, updatedAt: ports.now() }, { adoptOnFailure: goal.status === "paused" });
 				ports.humanInput?.();

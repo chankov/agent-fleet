@@ -53,7 +53,7 @@ export interface ContextPressureLifecycle {
 	sessionCompact(restored?: boolean): void;
 	input(event: any, ctx: ExtensionContext): { action: "handled" | "continue"; replayedUserInput?: boolean };
 	replayDeferred(): void;
-	/** True while the run that is settling was aborted by this lifecycle for compaction, not by a human. */
+	/** The run that is settling was aborted by this lifecycle for compaction, not by a human; reset by the next run's agent_start. */
 	ownInterrupt(): boolean;
 	/** A continuation or replayed input this lifecycle queued has not started a run yet. */
 	recoveryTurnPending(): boolean;
@@ -73,7 +73,8 @@ const incomingText = (event: unknown): string => {
 
 export function createContextPressureLifecycle(ports: ContextPressurePorts): ContextPressureLifecycle {
 	const state = () => ports.getState();
- let interrupted=false, restored=false, ceilingNoticed=false, recoveryTurn=false;
+ // abortedForCompaction is per run: `interrupted` can outlive the run when no continuation follows.
+ let interrupted=false, restored=false, ceilingNoticed=false, recoveryTurn=false, abortedForCompaction=false;
  const monitor=createCompactionMonitor(event=>{state().pressure.monitor=monitor.snapshot();try{ports.appendEntry("agent-hub-compaction-monitor",event);}catch{}});
 
  const semantic=new ContextCompactionRuntime();let semanticPending:Promise<void>|null=null, turn=0, taskText="",cancelled=false;
@@ -172,9 +173,9 @@ export function createContextPressureLifecycle(ports: ContextPressurePorts): Con
 		} });
 	};
 	return {
-		ownInterrupt: () => interrupted, recoveryTurnPending: () => recoveryTurn, agentStart() { recoveryTurn = false; },
-		reset(ctx) { monitor.reset(); ceilingNoticed=false; coordinator?.fence(); semantic.fence();semanticPending=null;turn=0;taskText="";explicitRequested=false;explicitInstructions="";nextStep="Resume the interrupted authorized step; retain all existing gates and budgets.";cancelled=false;interrupted=false;recoveryTurn=false; restored=false; const fresh = createContextPressureRootState(); fresh.pressure.monitor=monitor.snapshot(); ports.setPressure(fresh.pressure); Object.assign(state(), fresh); status(ctx); }, status, observe, runCompaction, replayDeferred,
-		messageEnd(event, ctx) { if (event.message.role !== "toolResult") return; const projected = estimatePromptTokens(JSON.stringify(event.message.content ?? [])); if (observe(ctx, "message_end", projected) === "compact-now") { interrupted=true; ctx.abort(); } },
+		ownInterrupt: () => abortedForCompaction, recoveryTurnPending: () => recoveryTurn, agentStart() { recoveryTurn = false; abortedForCompaction = false; },
+		reset(ctx) { monitor.reset(); ceilingNoticed=false; coordinator?.fence(); semantic.fence();semanticPending=null;turn=0;taskText="";explicitRequested=false;explicitInstructions="";nextStep="Resume the interrupted authorized step; retain all existing gates and budgets.";cancelled=false;interrupted=false;recoveryTurn=false;abortedForCompaction=false; restored=false; const fresh = createContextPressureRootState(); fresh.pressure.monitor=monitor.snapshot(); ports.setPressure(fresh.pressure); Object.assign(state(), fresh); status(ctx); }, status, observe, runCompaction, replayDeferred,
+		messageEnd(event, ctx) { if (event.message.role !== "toolResult") return; const projected = estimatePromptTokens(JSON.stringify(event.message.content ?? [])); if (observe(ctx, "message_end", projected) === "compact-now") { interrupted=true; abortedForCompaction=true; ctx.abort(); } },
 		async turnEnd(ctx) {
    const usage=ctx.getContextUsage();
    observe(ctx, "turn_end", 0, usage);turn++;
@@ -210,7 +211,7 @@ export function createContextPressureLifecycle(ports: ContextPressurePorts): Con
      if(!ceilingNoticed){ceilingNoticed=true;monitor.record("ceiling_exceeded",usage);record("context","none","compaction-short-of-target");if(ctx.hasUI)ctx.ui.notify(`Context stayed above the ${AUTO_COMPACT_PERCENT}% target after compaction. Work continues and compaction re-arms after further growth; a larger-context model or lower compaction keepRecentTokens avoids this.`,"warning");}
     } else if(!state().automaticPending){monitor.record("ceiling_blocked",usage);if(ctx.hasUI)ctx.ui.notify(`Context is at or above ${COMPACTION_MAX_PERCENT}% after recovery. Work paused; inspect /af-context and use /compact to recover, or switch to a larger-context model.`,"error");ctx.abort();return;}
    }
-   if (!state().automaticPending) return; interrupted=true; record("context", "compact-now", "single-flight"); ctx.abort(); },
+   if (!state().automaticPending) return; interrupted=true; abortedForCompaction=true; record("context", "compact-now", "single-flight"); ctx.abort(); },
 		async agentSettled(ctx) { if(semanticPending){await semanticPending;semanticPending=null;} await runCompaction(ctx, "agent_settled"); },
 		sessionCompact(success = true) { restored=success; if(!success) return; monitor.record("restored",ports.getCurrentContext()?.getContextUsage()); semantic.compacted(ports.getCurrentContext()?.getContextUsage()?.tokens??null); markSucceeded(); if (!state().automaticRunning) { void coordinator?.nativeCompacted(); setTimeout(replayDeferred, 0); } },
 		input(event, ctx) {

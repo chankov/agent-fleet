@@ -1427,7 +1427,8 @@ export default function (pi: ExtensionAPI) {
 			return null;
 		},
 		resumeBlocked: () => goalBlock()?.detail ?? null,
-		afterActivation: ctx => goalLoop.kick(ctx),
+		assertions: () => assertions,
+		afterActivation: ctx => goalLoop.activated(ctx),
 	});
 	// Set when a Hermes watchdog request starts or joins the run; cleared when it settles.
 	let goalWatchdogTurn = false;
@@ -1983,7 +1984,7 @@ export default function (pi: ExtensionAPI) {
 
 	// Root owns subscription order; lifecycle modules own handler bodies.
 	registerTurnPresence(pi, {
-		beforeAgentPresence: () => { pressureLifecycle.agentStart(); turnHandlers.beforeAgentPresence(); },
+		beforeAgentPresence: () => { pressureLifecycle.agentStart(); goalLoop.agentStart(); turnHandlers.beforeAgentPresence(); },
 	});
 
 	// /af-handoff <peer> — hand the session off to a coms peer. Per decision G1 we do NOT

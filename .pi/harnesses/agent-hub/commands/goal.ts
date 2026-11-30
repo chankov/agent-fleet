@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@mariozechner/pi-coding-agent";
-import { pausedGoal, type GoalEvaluation, type GoalRecord, type GoalRow } from "../goal.ts";
+import type { Assertion } from "../context/assertions-artifacts.ts";
+import { checklistChange, pausedGoal, type GoalEvaluation, type GoalRecord, type GoalRow } from "../goal.ts";
 import { isLiveGoal, type GoalController, type GoalStore } from "../goal-runtime.ts";
 import { GOAL_PAUSE_WORDS } from "../../lib/goal-view.ts";
 
@@ -64,6 +65,8 @@ export interface GoalCommandPorts {
 	requestFromOperator(condition: string, ctx: ExtensionCommandContext): string | null;
 	/** Why the goal must stay paused (a process hold, an operation awaiting /af-recover), or null. */
 	resumeBlocked(): string | null;
+	/** The current assertion ledger: resume checks whether a changed checklist is back to the confirmed one. */
+	assertions?(): readonly Assertion[];
 	/** A goal just became active from a command: evaluate it now if the Hub is idle. */
 	afterActivation?(ctx: ExtensionCommandContext): void;
 	now(): number;
@@ -88,7 +91,9 @@ export async function handleGoalCommand(args: string | undefined, ctx: Extension
 			return;
 		}
 		case "ledger": {
-			const result = await ports.controller.propose({ condition: command.condition, source: { kind: "command", label: "/af-goal --ledger" } }, ctx);
+			// Without a condition of its own, --ledger re-confirms the checklist under the live goal's condition.
+			const condition = command.condition === LEDGER_CONDITION && live ? live.condition : command.condition;
+			const result = await ports.controller.propose({ condition, source: { kind: "command", label: "/af-goal --ledger" } }, ctx);
 			if (result.status === "activated") { ctx.ui.notify(goalStatusText(result.goal, ports.evaluate(), ports.now()), "info"); ports.afterActivation?.(ctx); }
 			else if (result.status === "refused" && result.reason === "no_checklist") ctx.ui.notify("The assertion ledger is empty. Use /af-goal <condition> and the operator builds the checklist.", "warning");
 			else ctx.ui.notify(result.message, result.status === "refused" ? "warning" : "info");
@@ -102,7 +107,10 @@ export async function handleGoalCommand(args: string | undefined, ctx: Extension
 		case "resume": {
 			if (!live) { ctx.ui.notify("No Hub goal to resume.", "warning"); return; }
 			if (live.status === "active") { ctx.ui.notify("The Hub goal is already active.", "info"); return; }
-			if (live.pause?.reason === "checklist_changed") { ctx.ui.notify("The confirmed checklist changed. Confirm it again with /af-goal --ledger.", "warning"); return; }
+			// A checklist restored to what was confirmed (rows may have been added) resumes as usual.
+			if (live.pause?.reason === "checklist_changed" && (!ports.assertions || checklistChange(live, ports.assertions()) === "changed")) {
+				ctx.ui.notify("The confirmed checklist changed. Restore it, or confirm the new checklist with /af-goal --ledger (it keeps the condition).", "warning"); return;
+			}
 			const blocked = ports.resumeBlocked();
 			if (blocked) { ctx.ui.notify(`The Hub goal stays paused: ${blocked}`, "warning"); return; }
 			const { pause: _pause, ...rest } = live;
