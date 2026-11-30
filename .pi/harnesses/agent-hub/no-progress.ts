@@ -566,6 +566,8 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
             return !restoreBlocked && !!op && op.taskId === taskId && !op.abandoned && attempt?.attemptId === attemptId && !!basis && invocations.get(basis.attemptId)?.tool === 'dispatch_agent' && !pendingExecutors.has(op.executor) && ![...cancellations.values()].some(item => item.executorKey === op.executor);
         },
         continuationBasis(operationId: string, attemptId: string) { return recovery.continuationBasis(operationId, attemptId); },
+        /** This process started a dispatch attempt that has not settled; restore refuses meanwhile. */
+        ownsAttempts(): boolean { return ownedAttempts.size > 0; },
         hasRecoverableOperations(): boolean {
             return [...new Set(recovery.events().flatMap(event => event.type === 'start' ? [event.operationId] : []))].some(operationId => {
                 const latest = recovery.inspect(operationId)?.attempts.at(-1);

@@ -890,11 +890,14 @@ test("/tree restores the goal from the branch it moved to", () => {
 	assert.equal(restoreGoal([], TASK, 9).goal, null, "a branch without the confirmation has no goal");
 	const h = watchedLoop();
 	h.loop.settle(h.ctx, false);
-	h.loop.branchChanged();
+	h.loop.reset();
 	assert.equal(h.loop.outstanding(), false);
 	assert.equal(h.loop.onInput(h.sent[0], "extension", "continue", h.ctx), "handled", "a follow-up from the old branch is not this branch's");
+	// The tree move rebuilds through the session start steps: the session reset forgets the
+	// loop's follow-up, and the restore reads the branch and says why the goal paused.
 	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-	assert.match(source, /pi\.on\("session_tree", async \(_event, ctx\) => \{\n(?:\t\t\/\/ [^\n]+\n)*\t\tgoalLoop\.branchChanged\(\);\n\t\tconst notice = goalStore\.restore\(ctx\.sessionManager\.getBranch\?\.\(\) \?\? \[\], noProgress\.taskId\(\), "You moved in the session tree;/);
+	assert.match(source, /resetBudgets: \(\) => \{ hubCapture\.reset\(\); goalSessionReady = false; goalStore\.reset\(\); goalLoop\.reset\(\);/);
+	assert.match(source, /goalStore\.restore\(sessionEntries, noProgress\.taskId\(\), sessionRestoreCause === "tree" \? "You moved in the session tree;/);
 });
 
 test("settlement observes the workspace afresh; the display may reuse its memo", () => {

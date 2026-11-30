@@ -443,8 +443,8 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 			ports.store.commit(pausedGoal(goal, "blocked", `Context compaction failed (${clean(error, 300)}); run /compact or switch to a larger-context model, then /af-goal resume.`, ports.now()), { adoptOnFailure: true });
 			ports.notify(ctx, "Hub goal paused: context compaction failed.", "warning");
 		},
-		/** The session moved to another leaf: a follow-up sent on the old branch is not this branch's. */
-		branchChanged(): void { outstanding = false; pendingGoalId = null; goalTurn = false; carried = false; },
+		/** A session (re)start or a tree move: a follow-up sent before it is not this session's or branch's. */
+		reset(): void { outstanding = false; pendingGoalId = null; goalTurn = false; carried = false; },
 		compacted(ctx?: ExtensionContext, willRetry = false): void {
 			outstanding = false; pendingGoalId = null;
 			if (ctx && !willRetry) queueRecheck(ctx);

@@ -22,7 +22,8 @@ export function configureAgenticHub(pi:ExtensionAPI,options:{snapshot:ReturnType
  const section=options.snapshot.consumers.agenticAsk;
  if(!agenticParentAllowed()||options.snapshot.status!=='ready'||section.status!=='ready'||!readSystem1Selected(options.ctx.cwd))return;
  const config=section.config as AgenticConfig,sessionId=options.ctx.sessionManager.getSessionId();
- const entries=()=>options.ctx.sessionManager.getEntries();
+ // The current branch only, like every Hub restore: /tree must not read a sibling branch's turn.
+ const entries=()=>options.ctx.sessionManager.getBranch?.() ?? options.ctx.sessionManager.getEntries();
  const context=()=>{
   const last=[...entries()].reverse().find((r:any)=>r?.type==='message'&&r.message?.role==='user') as any;
   return sourceHash(JSON.stringify([options.taskId(),last?.message?.content??null]));

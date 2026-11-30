@@ -36,7 +36,8 @@ export function configureDiscoveryHub(pi:ExtensionAPI,options:{snapshot:ReturnTy
  resetDiscoveryHub(pi);const section=options.snapshot.consumers.fileDiscovery;
  if(!agenticParentAllowed()||options.snapshot.status!=='ready'||section.status!=='ready'||!readSystem1Selected(options.ctx.cwd))return;
  const config=section.config as FileDiscoveryConfig,sessionId=options.ctx.sessionManager.getSessionId();
- const entries=()=>options.ctx.sessionManager.getEntries();
+ // The current branch only, like every Hub restore: /tree must not read a sibling branch's turn.
+ const entries=()=>options.ctx.sessionManager.getBranch?.() ?? options.ctx.sessionManager.getEntries();
  const task=()=>{const last=[...entries()].reverse().find((r:any)=>r?.type==='message'&&r.message?.role==='user') as any;return !last?'':typeof last.message.content==='string'?last.message.content:JSON.stringify(last.message.content??'');};
  const context=()=>sourceHash(JSON.stringify([options.taskId(),task()]));
  let restored=restoreDiscoveryCounter(entries(),sessionId);const persist=(s:any)=>pi.appendEntry(DISCOVERY_COUNTER,s);

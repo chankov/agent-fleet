@@ -139,7 +139,7 @@ test("wiring contract: the single work mode has no switching command, shortcut o
 test("wiring contract: an old orchestrator session is told once and continues as the operator", () => {
 	assert.doesNotMatch(workModePolicySource, /WORK_MODE_ENTRY_TYPE|setRestoredWorkMode|commit\(/);
 	assert.match(indexSource, /createWorkModePolicy\(\{/);
-	assert.match(indexSource, /const sessionEntries = _ctx\.sessionManager\.getEntries\(\)/);
+	assert.match(indexSource, /const sessionEntries = journalEntries\(_ctx\);/);
 	assert.match(indexSource, /if \(legacyFlag \|\| sessionSavedInRetiredWorkMode\(sessionEntries\)\)[\s\S]*?RETIRED_WORK_MODE_NOTICE[\s\S]*?pi\.appendEntry\(WORK_MODE_ENTRY_TYPE, \{ workMode: "operator" \}\)/);
 });
 test("wiring contract: the Hub has no teams; every installed role is on the roster from session start (D7)", () => {

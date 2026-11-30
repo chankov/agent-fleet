@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { applyModelOverride } from "../helpers.ts";
 import type { AgentTeamOverrides } from "../config/overrides.ts";
 import type { AgentDef } from "../types.ts";
-import { registerSessionStart, type SessionStartDependencies } from "../session-start.ts";
+import { registerSessionStart, runSessionStart, type SessionStartDependencies, type SessionStartStep } from "../session-start.ts";
 
 export interface SessionResetPorts {
 	registerVersion(ctx: ExtensionContext): void;
@@ -128,6 +128,42 @@ export function applySessionOverrides<TDef extends AgentDef>(ctx: ExtensionConte
 	ports.setResearchPersonas(defs.filter(def => (def.kind || "").toLowerCase() === "research"));
 }
 
+/** What is in flight when the human moves in the session tree. */
+export interface TreeMoveState {
+	/** No run and no compaction is active. */
+	idle: boolean;
+	/** Dispatch attempts this process started and that have not settled. */
+	ownsAttempts: boolean;
+	runningAgents: number;
+	runningResearch: number;
+	/** An interrupted operation awaits a recovery decision. */
+	recoverable: boolean;
+}
+
+/**
+ * Why the Hub keeps the current branch, or null. Moving in the tree rebuilds the
+ * Hub's state from the target branch's journal, as a resume does. A resume starts
+ * with nothing in flight, so neither may a tree move: running work would settle into
+ * the wrong branch, and an undecided interrupted operation would drop out of view.
+ */
+export function treeMoveRefusal(state: TreeMoveState): string | null {
+	if (!state.idle) return "a run or a compaction is in progress. Wait for it to finish, then move in the tree.";
+	if (state.ownsAttempts || state.runningAgents > 0) return "Hub dispatches are still running. Wait for them or stop them (/af-agents-kill), then move in the tree.";
+	if (state.runningResearch > 0) return "research is still running. Wait for it or stop it, then move in the tree.";
+	if (state.recoverable) return "an interrupted operation awaits a recovery decision. Decide it with /af-recover, then move in the tree.";
+	return null;
+}
+
+/** The steps a tree move skips: the monitor identity belongs to the process, not to the journal. */
+export const TREE_MOVE_SKIPPED_STEPS: ReadonlySet<SessionStartStep> = new Set(["restartMonitor"]);
+
+export interface TreeMovePorts {
+	state(ctx: ExtensionContext): TreeMoveState;
+	/** Around the rebuild, so steps can tell a tree move from a session start. */
+	beginRestore(): void;
+	endRestore(ctx: ExtensionContext): void;
+}
+
 export interface ShutdownPorts {
 	finishEvidence(): void;
 	shutdownComs(): Promise<void>;
@@ -137,8 +173,22 @@ export interface ShutdownPorts {
 	clearPoolWidget(): void;
 }
 
-export function registerSessionOrchestration(pi: ExtensionAPI, steps: SessionStartDependencies, shutdown: ShutdownPorts): void {
+export function registerSessionOrchestration(pi: ExtensionAPI, steps: SessionStartDependencies, shutdown: ShutdownPorts, tree?: TreeMovePorts): void {
 	registerSessionStart(pi, steps);
+	if (tree) {
+		pi.on("session_before_tree", async (_event, ctx) => {
+			const refusal = treeMoveRefusal(tree.state(ctx));
+			if (!refusal) return;
+			try { ctx.ui.notify(`The Hub stays on this branch: ${refusal}`, "warning"); } catch { /* the cancel stands without UI */ }
+			return { cancel: true };
+		});
+		// The leaf moved: rebuild the journal-backed state from the new branch, as a resume does.
+		pi.on("session_tree", async (_event, ctx) => {
+			tree.beginRestore();
+			try { await runSessionStart(ctx, steps, TREE_MOVE_SKIPPED_STEPS); }
+			finally { tree.endRestore(ctx); }
+		});
+	}
 	let shuttingDown = false;
 	const cleanShutdown = async () => {
 		if (shuttingDown) return;

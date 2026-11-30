@@ -43,3 +43,39 @@ test("overrides-file practice models reach the model policy after its reset; ent
 	assert.ok(notices.some(message => /ignored practice model entry "builder\.planning" — no role definition/.test(message)), notices.join("\n"));
 	assert.equal(defs[0].practiceModels?.planning.model, "p/file", "the role file default is not rewritten");
 });
+
+import { registerSessionOrchestration, treeMoveRefusal, TREE_MOVE_SKIPPED_STEPS } from "./session-orchestration.ts";
+import { SESSION_START_STEP_ORDER, type SessionStartDependencies } from "../session-start.ts";
+
+test("a tree move is refused while Hub work is in flight or an interrupted operation is undecided", () => {
+	const quiet = { idle: true, ownsAttempts: false, runningAgents: 0, runningResearch: 0, recoverable: false };
+	assert.equal(treeMoveRefusal(quiet), null);
+	assert.match(treeMoveRefusal({ ...quiet, idle: false })!, /a run or a compaction is in progress/);
+	assert.match(treeMoveRefusal({ ...quiet, ownsAttempts: true })!, /dispatches are still running.*\/af-agents-kill/);
+	assert.match(treeMoveRefusal({ ...quiet, runningAgents: 1 })!, /dispatches are still running/);
+	assert.match(treeMoveRefusal({ ...quiet, runningResearch: 2 })!, /research is still running/);
+	assert.match(treeMoveRefusal({ ...quiet, recoverable: true })!, /\/af-recover/);
+});
+
+test("a tree move cancels with the reason, or rebuilds through the session start steps without the monitor restart", async () => {
+	const handlers = new Map<string, Function>(), calls: string[] = [], notes: string[] = [];
+	const steps = Object.fromEntries(SESSION_START_STEP_ORDER.map(name => [name, async () => { calls.push(name); }])) as SessionStartDependencies;
+	let state = { idle: false, ownsAttempts: false, runningAgents: 0, runningResearch: 0, recoverable: false };
+	registerSessionOrchestration({ on: (name: string, fn: Function) => handlers.set(name, fn) } as never, steps,
+		{ finishEvidence() {}, shutdownComs: async () => {}, shutdownMonitor: async () => {}, removeExemptions() {}, terminateChildren() {}, clearPoolWidget() {} },
+		{ state: () => state, beginRestore: () => calls.push("begin"), endRestore: () => calls.push("end") });
+	const ctx = { ui: { notify: (message: string) => notes.push(message) } } as never;
+	assert.deepEqual(await handlers.get("session_before_tree")!({}, ctx), { cancel: true });
+	assert.match(notes[0], /^The Hub stays on this branch: a run or a compaction is in progress/);
+	state = { ...state, idle: true };
+	assert.equal(await handlers.get("session_before_tree")!({}, ctx), undefined);
+	await handlers.get("session_tree")!({}, ctx);
+	assert.deepEqual(calls, ["begin", ...SESSION_START_STEP_ORDER.filter(name => name !== "restartMonitor"), "end"]);
+	assert.deepEqual([...TREE_MOVE_SKIPPED_STEPS], ["restartMonitor"]);
+});
+
+test("every Hub restore reads the current branch, not the whole session file", () => {
+	assert.match(source, /const journalEntries = \(ctx: ExtensionContext\): unknown\[\] => ctx\.sessionManager\.getBranch\?\.\(\) \?\? ctx\.sessionManager\.getEntries\(\);/);
+	assert.equal((source.match(/sessionManager\.getEntries\(\)/g) ?? []).length, 1, "only the fallback inside journalEntries reads the whole file");
+	assert.match(source, /captureBaselineTools: \(\) => \{ if \(sessionRestoreCause !== "tree"\) baselineTools = pi\.getActiveTools\(\); \},/);
+});

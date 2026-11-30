@@ -40,3 +40,9 @@ test("registered session_start delegates to the typed runner", async () => {
 	await handler({}, {});
 	assert.deepEqual(calls, SESSION_START_STEP_ORDER);
 });
+
+test("the runner can skip named steps and keeps the order of the rest", async () => {
+	const calls: string[] = [];
+	await runSessionStart({} as never, dependencies(calls), new Set(["restartMonitor", "notifyStartup"] as const));
+	assert.deepEqual(calls, SESSION_START_STEP_ORDER.filter(name => name !== "restartMonitor" && name !== "notifyStartup"));
+});

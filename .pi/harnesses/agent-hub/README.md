@@ -1557,6 +1557,20 @@ Each peer starts on its own; its settings are the flags of `just fleet peer <nam
   `--name/--purpose/...` and abort start-up.
 - **Single `session_start`.** coms init is folded into the former dispatcher's `session_start` and
   guarded by `if (!comsReady)`, so `/new` reuses the same peer identity (no leaked socket).
+- **Session tree.** The Hub restores its journal-backed state from the current branch (leaf to
+  root), never from sibling branches: the task identity and pending task transition, the process
+  state, recovery history, declared tier, assertion ledger, goal, tool catalog and capability
+  packs. The damage guard, file discovery and the agentic ask read their turns from the same
+  branch. A linear session's branch is the whole file, so this changes nothing there; a session
+  resumed on an older branch now gets that branch's state.
+  - `/tree` rebuilds the same state from the branch you moved to by running the `session_start`
+    steps again, except the monitor restart, which belongs to the process. The tool baseline is
+    kept. Session-scoped grants are reset as on a resume.
+  - The Hub refuses the move while a run or compaction is active, a dispatch or research is
+    running, or an interrupted operation awaits `/af-recover`. Running work would settle into the
+    wrong branch, and an undecided operation would drop out of view.
+  - Files in the workspace do not branch: moving in the tree changes the conversation and the
+    recorded state, not the working tree.
 - **Dispatcher is also a peer.** `setActiveTools` lists `coms_*` alongside `dispatch_agent` +
   `spawn_research` (+ `ask_user`); the system prompt gains a "Peer agents (coms)" section when coms
   is ready. Its coms `purpose` is `--purpose` when set, else `agent-hub dispatcher` (see
