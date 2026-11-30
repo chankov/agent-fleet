@@ -996,6 +996,7 @@ agent-hub/
 ├── system1-questions.ts      # validates a worker's SYSTEM1_QUESTION lines (max 2) with ask_system1's validator into one notice
 ├── system1-question-format.ts # import-free SYSTEM1_QUESTION marker and line format, shared with practices.ts
 ├── review-closure.ts         # change authorship (operator, native instance, coms peer address) and self-review refusal
+├── review-ledger.ts          # pure findings ledger: numbered findings, statuses by number, the requirement and change/location rules, when a review passes
 ├── dispatch-core.ts          # facade over native, coms, and observability dispatch
 ├── dispatch-*.ts             # native preparation/spawn/completion and backend adapters
 ├── acceptance.ts             # agent-fleet.runtime-result/v1 and minimal acceptance evaluation

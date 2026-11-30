@@ -13,6 +13,7 @@ export const fastTestFiles = [
   ".pi/harnesses/agent-hub/goal-transition.test.ts",
   ".pi/harnesses/agent-hub/silence-clock.test.ts",
   ".pi/harnesses/agent-hub/goal-retry.test.ts",
+  ".pi/harnesses/agent-hub/review-ledger.test.ts",
   ".pi/harnesses/agent-hub/tools/goal.test.ts",
   ".pi/harnesses/agent-hub/commands/goal.test.ts",
   ".pi/harnesses/lib/goal-view.test.ts",
