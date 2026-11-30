@@ -1,19 +1,10 @@
-// Review-finding accounting — counts what a review actually returned so the hub
-// can say, in the dispatch result, whether the finding budget was honored.
+// Review-finding counting in a review's prose. The Hub decides a review from the
+// numbered findings list (review-ledger.ts); this count is used only where no list
+// exists: the private-configuration current-state review (private-config-review.ts).
 //
-// This module deliberately COUNTS and REPORTS; it never rewrites a review. The
-// tempting version — cap the blocking findings and auto-relabel the overflow as
-// non-blocking — is unsafe, and the reason is worth stating where it will be read
-// before someone "fixes" it: no rule the hub can evaluate distinguishes "invents a
-// manifest nobody asked for" from "this logs a connection string". Both are a
-// heading and a bullet. Demoting the fifth Critical finding by position would, on
-// the day it matters, move a real security finding into the section nobody acts
-// on, and it would do so silently.
-//
-// So the enforcement lives where the hub has authority over its own behaviour —
-// the review ROUND cap in run-budget.js — and this module supplies the visible
-// accounting that makes an over-budget review obvious to the dispatcher and to
-// the human reading the transcript.
+// It COUNTS and never rewrites a review. No rule the hub can evaluate distinguishes
+// "invents a manifest nobody asked for" from "this logs a connection string": both
+// are a heading and a bullet, so the Hub never demotes a finding by its position.
 
 // Heading forms the review personas emit: "### Critical Issues", "## Important",
 // "#### Blocking findings". Also matches the bare label form ("**Critical:**").
@@ -74,23 +65,4 @@ export function countReviewFindings(text) {
 	}
 
 	return { blocking, nonBlocking, sections, sawHeadings };
-}
-
-/**
- * The notice appended to a review dispatch's result when the return carried more
- * blocking findings than the tier's cap. Instructional, never corrective: the
- * dispatcher is told to rank and close, and told what NOT to do with the rest.
- * Returns null when the review is within budget or there is nothing to judge.
- */
-export function findingBudgetNotice(agent, tierCap, counts) {
-	if (tierCap == null || !counts) return null;
-	if (counts.blocking <= tierCap) return null;
-	return `\n\n⚠ FINDING BUDGET EXCEEDED — ${agent} returned ${counts.blocking} blocking finding(s) against a cap of ${tierCap}` +
-		(counts.sections.length > 0 ? ` (sections: ${counts.sections.slice(0, 4).join(", ")})` : "") + `.\n` +
-		`The hub does NOT reclassify findings — a cap cannot tell "invents a new manifest" from "this leaks a credential", ` +
-		`so you rank them, not a regex.\n` +
-		`Act on the ${tierCap} most severe as the gate. Treat the remainder as recommendations for the human: report them, ` +
-		`do NOT schedule them as work, and do NOT let them reopen an assertion that a named piece of evidence already closed. ` +
-		`A finding that asks for a NEW invariant, evidence artifact, script, manifest, or process step is scope growth — ` +
-		`surface it to the human as a choice rather than executing it.`;
 }

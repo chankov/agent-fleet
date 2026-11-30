@@ -14,11 +14,11 @@ import { applyProcessClassification, createProcessState, evaluateProcessObligati
 import { comsAuthor, nativeAuthor } from "./review-closure.ts";
 import { worktreeRevision } from "./scope-gate.js";
 import { createDispatchExecutor } from "./tools/dispatch-execution.ts";
-import { assignmentFixture, nativeCleanLifecycle, settleTicks } from "./tools/dispatch-execution.test-support.ts";
+import { assignmentFixture, nativeCleanLifecycle, NO_FINDINGS, settleTicks } from "./tools/dispatch-execution.test-support.ts";
 
 const API = "src/api/index.ts", CLIENT = "src/client/index.ts";
 const CHECK = "node --test integrated.test.js";
-const APPROVE = "**Verdict:** APPROVE\nInspected the integrated change.";
+const APPROVE = "**Verdict:** APPROVE\nInspected the integrated change." + NO_FINDINGS;
 const REJECT = "**Verdict:** REJECT\n### Critical\n- src/api/index.ts: the API change drops the input guard.\n```review-findings\n" + JSON.stringify({ statuses: [], findings: [{ kind: "blocking", location: "src/api/index.ts:1", requirement: "A1", summary: "the API change drops the input guard" }] }) + "\n```";
 /** The second round's list: the open finding fixed, nothing new. */
 const APPROVE_FIXED = APPROVE + "\n```review-findings\n" + JSON.stringify({ statuses: [{ id: "F1", status: "fixed" }], findings: [] }) + "\n```";

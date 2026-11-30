@@ -67,8 +67,7 @@ import {
 	exemptionsFilePath, type AccessRequest,
 } from "../lib/damage-control-shared.ts";
 import { applyModelOverride, clampDelegateDepth, fallbackModelFor, isReadOnlyToolList, MAX_DELEGATE_DEPTH, normalizeAgentInput, safeAgentKey, safePathWithin, taskFingerprint } from "./helpers.ts";
-import { DEFAULT_TASK_TIER, addTaskClockWait, applyTierChange, basePersonaName, blockingFindingCap, checkScopePersonaGate, createTaskClock, isReviewPersona, openTaskClock, reviewBudgetClause } from "./run-budget.js";
-import { countReviewFindings, findingBudgetNotice } from "./review-findings.js";
+import { DEFAULT_TASK_TIER, addTaskClockWait, applyTierChange, basePersonaName, checkScopePersonaGate, createTaskClock, isReviewPersona, openTaskClock } from "./run-budget.js";
 import { checkDocsLane, docsLaneNotice } from "./docs-lane.js";
 import { confirmsExternalBlockerInChat } from "./external-blocker.js";
 import { DEFAULT_RUN_HISTORY_KEEP, normalizeRunHistoryKeep } from "./run-namespace.js";

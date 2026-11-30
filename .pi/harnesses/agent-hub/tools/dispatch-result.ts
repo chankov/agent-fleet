@@ -11,8 +11,6 @@ import { safePathWithin } from "../helpers.ts";
 import { activeOrchestrationHandoff } from "../orchestration-activation.ts";
 import { MAX_AUTO_RESEARCH_ROUNDS } from "../research/runtime.ts";
 import { describeChangeAuthor } from "../review-closure.ts";
-import { countReviewFindings, findingBudgetNotice } from "../review-findings.js";
-import { blockingFindingCap, isReviewPersona } from "../run-budget.js";
 import { formatScopeDiagnostic } from "../scope-diagnostic.ts";
 import { checkScope } from "../scope-gate.js";
 import { verificationDiagnosticNotice } from "../verification-diagnostics.ts";
@@ -104,7 +102,6 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 		check.kind === "test" && (check.status === "passed" || check.status === "failed") &&
 		(check.status === "failed" || receipts.independentEvidence.has(`test:${check.command[0]}`)) && check.exitCode !== null
 			? [{ command: check.command[0], exitCode: check.exitCode }] : []) : undefined;
-	const finding = isReviewPersona(p.agent) ? findingBudgetNotice(p.agent, blockingFindingCap(s.getTaskTier()), countReviewFindings(result.output)) || "" : ""; if (finding) notices.push(finding.trim());
 	if (reviewFindings) notices.push(reviewFindingsNotice(reviewFindings));
 	const docs = docsLaneNotice(p.agent, p.scopeGlobs, processVerdict?.obligations?.review?.status === "open"); if (docs) notices.push(docs);
 	const contract = contractNoticeText(contractNotices); const extraction = returnExtracted ? "ℹ The specialist declared no structured return. The block below was EXTRACTED from its report by a cheap read-only pass — weaker than a declared return. Verify the named evidence before you gate on it." : "";

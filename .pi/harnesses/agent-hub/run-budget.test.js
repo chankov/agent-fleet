@@ -24,9 +24,7 @@ import {
 	applyTierChange,
 	checkScopePersonaGate,
 	SPECIALIST_RECYCLE_RUNS,
-	blockingFindingCap,
 	isReviewPersona,
-	reviewBudgetClause,
 } from "./run-budget.js";
 
 test("normalizeTaskTier accepts variants and rejects unknowns", () => {
@@ -216,34 +214,11 @@ test("the gate names the escape hatch instead of just refusing", () => {
 	assert.match(gate.message, /Do not widen the scope merely to unlock a practice/);
 });
 
-// ── Review finding budget (B6) ───────────────────────────────────────────────
+// ── Review findings: no cap on their number (the findings list decides, review-ledger.ts) ──
 
-test("blockingFindingCap tightens with the tier and lifts for project/unset", () => {
-	assert.equal(blockingFindingCap("trivial"), 1);
-	assert.equal(blockingFindingCap("small"), 2);
-	assert.equal(blockingFindingCap("feature"), 5);
-	assert.equal(blockingFindingCap("project"), null);
-	assert.equal(blockingFindingCap(null), null);
-});
-
-test("reviewBudgetClause is emitted only for the reviewer role at a capped tier", () => {
-	assert.equal(reviewBudgetClause("small", "editor"), null);
-	assert.equal(reviewBudgetClause("project", "reviewer"), null);
-	assert.equal(reviewBudgetClause(null, "reviewer"), null);
-	const clause = reviewBudgetClause("small", "reviewer");
-	assert.ok(clause);
-	assert.match(clause, /at most 2 BLOCKING findings/);
-	assert.match(clause, /Non-blocking \(optional\)/);
-});
-
-test("reviewBudgetClause forbids a finding that invents a new invariant", () => {
-	const clause = reviewBudgetClause("feature", "reviewer--p2");
-	assert.match(clause, /may NOT introduce a new invariant/);
-	assert.match(clause, /manifest\/fixture/);
-});
-
-test("reviewBudgetClause uses the singular for a one-finding cap", () => {
-	assert.match(reviewBudgetClause("trivial", "reviewer"), /at most 1 BLOCKING finding\./);
+test("the run budget has no finding cap and no reviewer budget clause", async () => {
+	const budget = await import("./run-budget.js");
+	for (const name of ["BLOCKING_FINDING_CAPS", "blockingFindingCap", "reviewBudgetClause"]) assert.equal(name in budget, false, name);
 });
 
 test("isReviewPersona covers exactly the reviewer role", () => {
@@ -351,7 +326,6 @@ test("an undeclared scope and risk cannot unlock the apparatus", () => {
 	for (const [role, practices] of [["researcher", ["architecture"]], ["reviewer", ["security"]]]) {
 		assert.ok(checkScopePersonaGate({ risk: "unknown", scope: "unknown" }, role, practices), `${role} ${practices} must stay gated without a declared scope or risk`);
 	}
-	assert.equal(blockingFindingCap(DEFAULT_TASK_TIER), 2);
 });
 
 test("escalating from the assumed tier is a normal ratchet raise (needs a reason)", () => {

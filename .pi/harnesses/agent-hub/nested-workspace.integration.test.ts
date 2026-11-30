@@ -20,6 +20,7 @@ import { revisionOf, revisionScopes, worktreeRevision } from "./scope-gate.js";
 import { validateSpecialistResult } from "./specialist-result.ts";
 import { createActionExecutors } from "./tools/action-executors.ts";
 import { createDispatchExecutor } from "./tools/dispatch-execution.ts";
+import { NO_FINDINGS } from "./tools/dispatch-execution.test-support.ts";
 
 const TEST = "node --test prd.test.js";
 const PASSED = "node --test prd.test.js → 3/3 pass";
@@ -135,7 +136,7 @@ function nativeBuilder(f: Rankedin, edit: () => void, testExit = 0, dispatchId =
 }
 
 /** A coms peer's reply, delivered through dispatch_agent. */
-function comsReviewer(f: Rankedin, dispatchId: string, output = "verdict: APPROVE\nReviewed rin-docs/prd.md as it is now.\ntests_run: full regression") {
+function comsReviewer(f: Rankedin, dispatchId: string, output = "verdict: APPROVE\nReviewed rin-docs/prd.md as it is now.\ntests_run: full regression" + NO_FINDINGS) {
 	f.child(async agent => { f.agents.get(agent).lastBackend = "coms"; return { output, exitCode: 0, elapsed: 1, dispatchId }; });
 }
 
@@ -171,7 +172,7 @@ test("plan 7 e2e: the operator's own edit closes through a native current-state 
 		f.agents.get(agent).lastBackend = "native";
 		const revision = revisionOf(f.root, basis);
 		const submission = validateSpecialistResult({ status: "completed", summary: "Inspected the current PRD", changed_files: [], assertions_proven: [], assertions_unproven: [], assertions_failed: [], tests_run: ["full scoped regression"], open_risks: [], requires_user_decision: [], evidence: [] }, f.root);
-		return { output: "**Verdict:** APPROVE\ntests_run: full regression", exitCode: 0, elapsed: 1, dispatchId: "current-state", lifecycle: CLEAN,
+		return { output: "**Verdict:** APPROVE\ntests_run: full regression" + NO_FINDINGS, exitCode: 0, elapsed: 1, dispatchId: "current-state", lifecycle: CLEAN,
 			specialistResultTool: true, specialistResult: submission, runtimeTests: [{ command: TEST, exitCode: 0, beforeRevision: revision, afterRevision: revision }] };
 	});
 	const review = await f.dispatch({ agent: "reviewer", task: "P1: current state of the operator's PRD edit", scope: ["rin-docs/prd.md"], backend: "native", review_mode: "operator-current-state" });
@@ -229,7 +230,7 @@ test("plan 7 e2e: /af-recover reconciles a failed builder attempt in rin-docs an
 	await review("rejecting-review", "verdict: REJECT\nThe PRD edit drops the scope section.\n\n### Suggestions\n- Keep the scope section.\n");
 	const rejected = JSON.parse((await f.recover(`reconcile ${operationId} ${attemptId}`))[0]);
 	assert.equal(rejected.cleared, false, "a rejecting review is not a nonblocking review, whatever it lists");
-	await review("independent-review", "verdict: APPROVE\nThe PRD edit is correct; only the test fixture is stale.\n");
+	await review("independent-review", "verdict: APPROVE\nThe PRD edit is correct; only the test fixture is stale.\n" + NO_FINDINGS);
 	writeFileSync(join(f.root, "ringithub/app.ts"), "export const app = 2;\n");
 	const cleared = JSON.parse((await f.recover(`reconcile ${operationId} ${attemptId}`))[0]);
 	assert.equal(cleared.cleared, true, `a change in another repository does not stale the reconcile: ${JSON.stringify(cleared)}`);

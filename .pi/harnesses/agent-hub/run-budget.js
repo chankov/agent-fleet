@@ -275,29 +275,6 @@ export function checkScopePersonaGate(process, persona, practices = []) {
 	};
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Review finding budget (B6) — a review is a gate, and a gate has a size
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// Unbounded review authority is a ratchet: every round produced new blocking
-// findings, each finding added an invariant to the plan, and the enlarged plan
-// justified another round. PLAN37 recorded P37-001…011, R37-IMM-001 and six
-// script-review remediations — none of which the user asked for. The cap is on
-// BLOCKING findings only; everything else still gets reported, just not as a gate.
-
-export const BLOCKING_FINDING_CAPS = { trivial: 1, small: 2, feature: 5, project: null };
-
-// Review rounds are observable, never a continuation quota; independent review
-// evidence is unchanged.
-
-/** Blocking-finding cap for a tier; null = uncapped (project / unset tier). */
-export function blockingFindingCap(tier) {
-	const t = normalizeTaskTier(tier);
-	if (!t) return null;
-	return BLOCKING_FINDING_CAPS[t] ?? null;
-}
-
-/** Is this a review persona (gets the finding-budget clause)? */
 /** Reserved infix of a parallel persona instance: builder--p2 ... builder--p16. */
 export const PARALLEL_INSTANCE_INFIX = "--p";
 
@@ -322,25 +299,3 @@ export function isReviewPersona(persona) {
 	return REVIEW_PERSONAS.includes(basePersonaName(persona));
 }
 
-/**
- * The finding-budget clause appended to a review persona's task text.
- * Returns null when the persona is not a reviewer or the tier is uncapped.
- */
-export function reviewBudgetClause(tier, persona) {
-	if (!isReviewPersona(persona)) return null;
-	const cap = blockingFindingCap(tier);
-	if (cap == null) return null;
-	return [
-		`## Finding budget (task tier: ${normalizeTaskTier(tier)})`,
-		``,
-		`Report at most ${cap} BLOCKING finding${cap === 1 ? "" : "s"}. Rank by severity and put everything`,
-		`else under a "## Non-blocking (optional)" heading — non-blocking findings are advice, and must not`,
-		`gate the change or be re-raised as blockers in a later round.`,
-		``,
-		`A blocking finding may only enforce an invariant the task, the plan, or the project rules ALREADY`,
-		`state. It may NOT introduce a new invariant, a new evidence artifact, a new script/manifest/fixture,`,
-		`or a new process requirement — that is scope growth wearing a reviewer's hat. If you believe a new`,
-		`invariant is genuinely needed, write it under "## Non-blocking (optional)" as a recommendation for`,
-		`the human to decide, and do not block on it.`,
-	].join("\n");
-}

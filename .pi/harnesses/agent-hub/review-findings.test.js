@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { countReviewFindings, findingBudgetNotice } from "./review-findings.js";
+import { countReviewFindings } from "./review-findings.js";
 
 const TEMPLATE_REVIEW = `# Review Summary
 
@@ -86,22 +86,4 @@ test("countReviewFindings tolerates empty and junk input", () => {
 		assert.equal(counts.blocking, 0);
 		assert.equal(counts.nonBlocking, 0);
 	}
-});
-
-test("findingBudgetNotice stays silent while the review is within budget", () => {
-	assert.equal(findingBudgetNotice("code-reviewer", 5, { blocking: 4, sections: [] }), null);
-	assert.equal(findingBudgetNotice("code-reviewer", 5, { blocking: 5, sections: [] }), null);
-	assert.equal(findingBudgetNotice("code-reviewer", null, { blocking: 99, sections: [] }), null, "project tier is uncapped");
-	assert.equal(findingBudgetNotice("code-reviewer", 2, null), null);
-});
-
-test("findingBudgetNotice reports the overflow without reclassifying it", () => {
-	const notice = findingBudgetNotice("code-reviewer", 2, countReviewFindings(TEMPLATE_REVIEW));
-	assert.ok(notice);
-	assert.match(notice, /4 blocking finding\(s\) against a cap of 2/);
-	assert.match(notice, /Critical Issues, Important Issues/);
-	// The safety property this module exists for: the hub reports, the dispatcher ranks.
-	assert.match(notice, /does NOT reclassify/);
-	assert.match(notice, /you rank them, not a regex/);
-	assert.match(notice, /do NOT schedule them as work/);
 });

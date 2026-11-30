@@ -1021,9 +1021,10 @@ and a child that keeps working is never stopped for time.
 ### Task triage (complexity tiers)
 
 The dispatcher classifies the current TASK with the `set_task_tier` tool BEFORE its first
-dispatch — `trivial` / `small` / `feature` / `project` — with its risk and scope. Today the tier
-selects only the child deadline and the review finding cap; delegation, session recycling, the
-heavy practices and the ledger tools no longer read it. The tier shows in the `hub-tier` status chip
+dispatch — `trivial` / `small` / `feature` / `project` — with its risk and scope. The tier no
+longer selects anything at runtime: specialists stop by the watchdog's silence rule, reviews close
+on the findings list, and delegation, session recycling, the heavy practices and the ledger tools
+read the declared risk and scope or the goal. The tier shows in the `hub-tier` status chip
 (`Tier: small · …`), with a trailing `?` while it is only assumed.
 
 Skipping classification assumes **small** and leaves risk and scope `unknown`, which keeps the
@@ -1050,14 +1051,12 @@ The remaining policy separates admission, review and usage:
   Planning and plan review are optional and are never required to admit implementation.
 - **Review rounds** — counted without a hard quota. Review quality and current
   changed-scope evidence remain required where the process calls for them.
-- **Review finding budget** — a `reviewer` dispatch carries a blocking-finding cap
-  tied to the tier (trivial 1, small 2, feature 5, project uncapped) plus the rule that a
-  blocking finding may only enforce an invariant the task/plan/rules already state. The hub
-  **counts** what came back (`review-findings.js`) and appends a visible notice when the
-  return exceeds the cap — it never reclassifies a finding. No rule the hub can evaluate
-  distinguishes "invents a manifest nobody asked for" from "this logs a connection string";
-  both are a heading and a bullet, and silently demoting the second by position would, on
-  the day it matters, move a real security finding into the section nobody acts on.
+- **Review findings list** — there is no cap on the number of findings. A review closes only with
+  a valid, complete findings list without an open blocking finding (`review-ledger.ts`), besides the
+  independent reviewer, stable revision, full scope, runtime evidence and same-task conditions. A
+  blocking finding must enforce a registered requirement; a new invariant, artifact or process step
+  is a recommendation for the human. Recommendations and late findings show in the dispatch result
+  and in `/af-audit` (`review_finding`); the Hub never demotes a finding by its position.
 
 Every budget/gate refusal is counted in `/af-hub-report`.
 

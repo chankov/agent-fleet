@@ -179,7 +179,8 @@ sequential.
    ```
 
 Closure needs a fresh verdict from a reviewer assigned `independent-review` that
-covers every changed file at the integrated revision. A verdict on one editor's
+covers every changed file at the integrated revision, with a valid, complete findings list
+without an open blocking finding (there is no cap on their number). A verdict on one editor's
 files, on the base revision, or from an author of the change does not close the
 task. A reviewer with other practices only (for example `testing`) gives advice: its
 result stays preliminary (`review_practice_missing`), never reuses a recorded review

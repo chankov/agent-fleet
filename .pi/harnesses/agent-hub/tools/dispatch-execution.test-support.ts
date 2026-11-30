@@ -153,7 +153,7 @@ export async function operatorStateFixture(t:any,scenario='pass',layout:'single'
   const revision=layout==='nested'?revisionOf(cwd,revisionScopes(cwd,scope)):worktreeRevision(cwd,[]);
   const {validateSpecialistResult}=await import('../specialist-result.ts');
   const submission=validateSpecialistResult({status:['partial','blocked'].includes(scenario)?scenario:'completed',summary:'Read-only current-state fixture',changed_files:[],assertions_proven:[],assertions_unproven:[],assertions_failed:scenario==='assertion-failed'?[{id:'A2',reason:'Unresolved assertion'}]:[],tests_run:['full scoped regression'],open_risks:[],requires_user_decision:scenario==='question'?['Choose behavior']:[],evidence:[]},cwd);
-  return {output:scenario==='reject'?'**Verdict:** REJECT':'**Verdict:** APPROVE\ntests_run: full regression',exitCode:0,elapsed:1,dispatchId:'current-state',
+  return {output:scenario==='reject'?'**Verdict:** REJECT':'**Verdict:** APPROVE\ntests_run: full regression'+NO_FINDINGS,exitCode:0,elapsed:1,dispatchId:'current-state',
    // Production native settlement always publishes parser-owned capture integrity; 'tainted' and 'no-integrity' model a lossy/absent capture.
    ...(scenario==='no-integrity'?{}:{lifecycle:{launched:true,closeSeen:true,runtimeCaptureIntegrity:scenario==='tainted'?'tainted' as const:'complete' as const}}),
    ...(scenario==='legacy'?{}:{specialistResultTool:true,...(scenario==='missing-submission'?{}:{specialistResult:submission})}),
@@ -208,3 +208,6 @@ export function assignmentFixture(t: any) {
 
 /** Let queued microtasks and immediate callbacks run. */
 export const settleTicks = async (n = 5) => { for (let i = 0; i < n; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+/** A reviewer's empty findings list (review-ledger.ts): what an approving review returns since the list decides closure. */
+export const NO_FINDINGS = "\n```review-findings\n{\"statuses\":[],\"findings\":[]}\n```";

@@ -11,7 +11,6 @@ import { comsRouteIdentity } from "../dispatch-coms.ts";
 import { retainReviewHistory, type ReviewRound } from "../review-continuity.ts";
 import { evaluateReviewReport, extractReviewReport, type ReviewVerdict } from "../review-ledger.ts";
 import type { ReviewInput } from "../review-reuse.ts";
-import { countReviewFindings } from "../review-findings.js";
 import { retainReview, reviewInput } from "../review-reuse.ts";
 import { affirmativeReviewVerdict } from "../review-verdict.ts";
 import { isReviewPersona } from "../run-budget.js";
@@ -96,6 +95,12 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
 		// Candidate registration happens only after independent review and actual
         // same-revision runtime checks, never from reported past edits.
         const candidateReviewInput=stage==='review'?reviewInput(cwd,p.taskId,p.agent,p.scopeGlobs,operatorReviewState(processState,p.operatorCandidate),s.getAssertions(),p.inputArtifacts,s.getAcceptedUserInput?.(),p.assignment?assignmentPracticeIds(p.assignment):[]):null;
+        // The findings list (review-ledger.ts), decided against the round the reviewer was given.
+        if(stage === "review" && disposition.delivered && sameTask && p.reviewRound && p.reviewInput){
+            const previous=(processState.reviewHistory??[]).find(r=>r.agent===p.reviewInput!.agent&&r.taskId===p.taskId);
+            reviewFindings=decideReviewFindings(p.reviewRound,p.reviewInput,submission,result.output,previous?.invalidLists??0);
+        }
+        const findingsList = reviewFindings?.verdict;
         // Named, ordered qualifiers: the same conjunction as before, so a refusal can
         // say which one failed. Diagnostics never relax or reorder a gate.
         // Review evidence needs the reviewer role AND the assigned independent-review practice: a reviewer
@@ -107,7 +112,11 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
             ["tool_protocol_error", !protocolDiagnostic],
             ["deliverable_failed", runtimeResult.compatibility.hubAcceptanceStatus !== "deliverable_failed"],
             ["submission_incomplete", !submission || submission.status === "completed"],
-            ["blocking_findings", countReviewFindings(result.output).blocking === 0],
+            // The findings list replaces counting findings in the prose: a valid, complete list
+            // without an open blocking finding. Every other qualifier stays.
+            ["findings_list_invalid", findingsList?.valid === true],
+            ["findings_list_incomplete", findingsList?.valid !== true || findingsList.complete],
+            ["blocking_findings", findingsList?.valid !== true || findingsList.openBlocking.length === 0],
             ["assertions_failed", !(parsedReturn?.assertions_failed ?? []).length],
             ["unresolved_questions", !d.extractAskUserQuestions(result.output).length],
             ["needs_research", !d.extractNeedsResearch(result.output).length],
@@ -196,11 +205,6 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
 			processState = noteProcessStage(processState, stage, { evidenceRef: stage === "review" ? reviewEvidence!.evidenceRef : runPath, revision: afterRevision, revisionScopes: p.revisionScopes });
             if(stage === "review" && !tracking.writable) processState=retainReview(processState,candidateReviewInput,runPath,cwd,executor);
 		}
-        // The findings list (review-ledger.ts), decided against the round the reviewer was given.
-        if(stage === "review" && disposition.delivered && sameTask && p.reviewRound && p.reviewInput){
-            const previous=(processState.reviewHistory??[]).find(r=>r.agent===p.reviewInput!.agent&&r.taskId===p.taskId);
-            reviewFindings=decideReviewFindings(p.reviewRound,p.reviewInput,submission,result.output,previous?.invalidLists??0);
-        }
         // An ineligible (self-authored) review is not review history either.
         if(stage === "review" && disposition.delivered && sameTask && runPath && p.reviewInput
             && !tracking.writable && !reviewOverlapped && reviewRevisionStable && !selfAuthored.length

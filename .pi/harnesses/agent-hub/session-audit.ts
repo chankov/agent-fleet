@@ -8,6 +8,7 @@ import { projectTaskTriage, type TaskTriageProjectionInput, type TaskTriageSessi
 import { projectWatchdogReadback, type TaskTriageActivity } from "./system1-activity.ts";
 export type TaskTriageAuditInput = Omit<TaskTriageProjectionInput, "process"> & { activity?: ReturnType<TaskTriageActivity["live"]> };
 import { createNoProgressGuard, projectRecoveryRows } from './no-progress.ts';
+import { latestProcessState } from "./process-obligations.ts";
 import { createHash } from "node:crypto";
 import { taskTriageActionAuditRecord, type TaskTriageActionAuditRecord } from "./task-triage-authorization.ts";
 import { projectExecutionTrace, type ExecutionTraceSnapshot } from "./execution-trace.ts";
@@ -20,7 +21,7 @@ const RESULT_SCHEMA = "agent-fleet.runtime-result/v1";
 const PROTOCOL_SCHEMA = "agent-fleet.tool-protocol-diagnostic/v1";
 const AUDIT_STATUSES = new Set(["accepted", "not_accepted", "authorized", "authorized_once", "budget_authorized", "retry_authorized_once", "passed", "failed", "missing", "stale", "unsupported", "busy", "invalid_input", "resource_exhausted", "operator_cancelled", "verification_failed", "tool_protocol_error", "unknown_tool", "indeterminate", "completed_unverified", "unavailable", "cleared", "open", "abandoned", "settled"]);
 type Availability = "available" | "unavailable";
-type AuditKind = "refusal" | "verification" | "tool_protocol" | "budget_permission" | "retry_permission" | "human_intervention" | "process_obligation" | "watchdog" | "recovery" | "goal";
+type AuditKind = "refusal" | "verification" | "tool_protocol" | "budget_permission" | "retry_permission" | "human_intervention" | "process_obligation" | "watchdog" | "recovery" | "goal" | "review_finding";
 
 export interface SessionAuditEvent {
 	kind: AuditKind;
@@ -352,6 +353,18 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
 		add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(goal.taskId), requestId: runtimeId(goal.goalId),
 			status: "goal_continued", evidence: "available", goal: { goalId: goal.goalId, source: goal.source.kind, ...(goal.pause ? { pauseReason: goal.pause.reason } : {}), continuations: goal.continuations, updatedAt: goal.updatedAt },
 			explanation: GOAL_EXPLANATION.goal_continued });
+	}
+
+	// The findings the review lists handed to the human (review-ledger.ts): recommendations and late
+	// findings of the latest recorded process state. Numbers, kind, reason and requirement only, never
+	// the reviewer's wording or locations.
+	const reviewState = latestProcessState(latestProcess === undefined ? [] : [{ customType: "agent-hub-process-state", data: latestProcess }]);
+	for (const record of reviewState.reviewHistory ?? []) for (const item of record.ledger?.findings ?? []) {
+		if (item.disposition !== "recommendation" && item.disposition !== "late") continue;
+		const requirement = runtimeId(item.requirement);
+		add({ kind: "review_finding", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(record.taskId), requestId: runtimeId(item.id),
+			status: item.disposition, evidence: "available",
+			explanation: `${item.disposition === "late" ? "Late finding" : "Recommendation"} for the human from review round ${item.round}: ${redactSecrets(item.why ?? "unconfirmed").slice(0, 120)}${requirement ? `; requirement ${requirement}` : ""}.` });
 	}
 
 	// Trace-only, read-only projection: unknown/interrupted is not guessed into a verdict.

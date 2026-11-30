@@ -184,7 +184,9 @@ revision, coverage, requirement declarations and input-artifact hashes in the
 process journal. An identical covered review returns the retained evidence without
 starting another child. Changed accepted input, source, requirements, task, scope, practices, evidence,
 concurrent writes or an explicit `review_reason` require a fresh review; unresolved
-questions, blocking findings and rejected reviews cannot supply reusable approval.
+questions, open blocking findings and rejected reviews cannot supply reusable approval. A review
+closes only with a valid, complete findings list (review-ledger.ts) without an open blocking finding;
+there is no cap on the number of findings.
 Only a `reviewer` assigned the `independent-review` practice produces, reuses or replaces
 this evidence. A reviewer with other practices gives advice: its result stays preliminary
 (`review_practice_missing`) and leaves an earlier independent review in place.

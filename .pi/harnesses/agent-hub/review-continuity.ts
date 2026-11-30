@@ -157,7 +157,7 @@ export function compareReviewBaselines(cwd:string,before:ReviewBaseline|null,aft
 }
 
 const listFormat=(requirements:readonly string[])=>"\nGive the list in submit_result's `review` field when you have submit_result; otherwise end your reply with a fenced block:\n```review-findings\n{\"statuses\": [{\"id\": \"F1\", \"status\": \"fixed\"}], \"findings\": [{\"kind\": \"blocking\", \"location\": \"src/file.ts:12\", \"requirement\": \"AF-1\", \"summary\": \"what is wrong and the fix\", \"change\": \"C1\"}]}\n```\n"
- +"A finding: kind blocking or nonblocking; location file[:line]; summary. A blocking finding names the registered requirement it enforces ("+(requirements.length?requirements.join(", "):"none registered")+"); one without goes to the human as a recommendation. The Hub numbers new findings; do not give them ids. Statuses: open, fixed, or withdrawn with a reason.";
+ +"A finding: kind blocking or nonblocking; location file[:line]; summary. A blocking finding names the registered requirement it enforces ("+(requirements.length?requirements.join(", "):"none registered")+"); one without goes to the human as a recommendation. A blocking finding enforces what the task, the plan or the project rules already state; a new requirement, artifact or process step is a recommendation, never a blocker. There is no cap on the number of findings. The Hub numbers new findings; do not give them ids. Statuses: open, fixed, or withdrawn with a reason.";
 
 /**
  * The reviewer's round: the first round of a findings list, or the next round with the previous

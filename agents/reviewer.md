@@ -99,7 +99,7 @@ If no `delegate` tool is available, do the whole review yourself, including the 
 **Suggestion** — consider for improvement (naming, style, optional optimization)
 
 1. Attribute every finding to evidence: `path:line`, plan section, command output or the rule it enforces. Give each Critical and Important finding a specific fix.
-2. Honor the finding budget when the dispatch states one: at most that many **blocking** findings (Critical + Important), the rest under `## Non-blocking (optional)`. Non-blocking findings never gate the artifact and do not return as blockers in a later round. A cap is a forcing function for ranking, not permission to stop looking.
+2. There is no cap on the number of findings: report every real one. Non-blocking findings never gate the artifact and do not return as blockers in a later round.
 3. A blocking finding enforces an invariant the task, the spec, the plan or the project rules **already** state. Requiring a new evidence artifact, script, manifest, fixture or process step is scope growth: record it as a Suggestion and do not block on it.
 4. A finding you closed in an earlier round stays closed. Re-raise it only with a distinct, named regression, not because the fix could have been written differently.
 5. Size the review to the change. If the artifact is larger than the request that produced it, say so as your first finding; conforming to an over-large artifact is not thoroughness. A small documentation change gets a short review.
