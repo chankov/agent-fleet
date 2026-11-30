@@ -1003,6 +1003,7 @@ agent-hub/
 ├── goal-runtime.ts           # goal journal store, confirmation, ledger/task guards, turn source, settle loop, operator pause
 ├── goal-transition.ts        # a confirmed new goal starts a new task: one journal record, and the branch view restore reads through it
 ├── silence-clock.ts          # watchdog silence rule: activity and human-approval holds by agent/dispatch id (spawn.ts runs the clock)
+├── goal-retry.ts             # the goal's one automatic retry after a watchdog stop: proof of a safe retry, RETRY_OF binding to the original operation
 ├── runtime-test-check.ts     # code-owned native bash observer for trusted runtime checks
 ├── tool-protocol.ts          # T3 event/readback correlation and shared diagnostic schema
 ├── recovery-contract.ts      # shared typed failure/recovery policy

@@ -32,7 +32,8 @@ export async function completeNativeRun(run: PreparedNativeRun, outcome: NativeS
 	const lifecycle = explicitProcessLifecycle(res.lifecycle);
 	// Parser-owned capture integrity travels only as an explicit recognized value; anything else stays absent so the parent cannot read it as clean.
 	const captureIntegrity = res.lifecycle?.runtimeCaptureIntegrity;
-	const forwardedLifecycle = lifecycle ? { ...lifecycle, ...(captureIntegrity === "complete" || captureIntegrity === "tainted" ? { runtimeCaptureIntegrity: captureIntegrity } : {}) } : undefined;
+	const groupGone = res.lifecycle?.groupGone;
+	const forwardedLifecycle = lifecycle ? { ...lifecycle, ...(captureIntegrity === "complete" || captureIntegrity === "tainted" ? { runtimeCaptureIntegrity: captureIntegrity } : {}), ...(typeof groupGone === "boolean" ? { groupGone } : {}) } : undefined;
 	const finish = (result: NativeDispatchResult): NativeDispatchResult => {
 		const combined = result.output + diagnosticText;
 		const parent = res.boundedOutput ? boundOutput({ content: combined, retentionDir: safePathWithin(run.evidenceDir, "bounded-output", "parent"), label: "parent-summary" }) : null;

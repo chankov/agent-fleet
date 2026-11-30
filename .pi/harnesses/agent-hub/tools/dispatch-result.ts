@@ -5,6 +5,7 @@ import { ORCHESTRATOR_CLARIFICATION } from "../../lib/clarification-policy.ts";
 import { decisionQuestionNotice, extractDecisionQuestions } from "../decision-questions.ts";
 import { extractSystem1Questions, system1QuestionNotice } from "../system1-questions.ts";
 import { docsLaneNotice } from "../docs-lane.js";
+import { isInspectionAccess } from "../dispatch-access.ts";
 import { safePathWithin } from "../helpers.ts";
 import { activeOrchestrationHandoff } from "../orchestration-activation.ts";
 import { MAX_AUTO_RESEARCH_ROUNDS } from "../research/runtime.ts";
@@ -160,6 +161,8 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 			diagnostics: result.diagnostics ?? null,
 			evidencePath: result.evidencePath ?? null,
 			lifecycle: (result as any).lifecycle ?? null,
+			/** Read tools only: no shell, no write, no delegation. Its stopped attempt changed nothing (goal-retry.ts). */
+			inspectionOnly: isInspectionAccess(p.access),
 			termination: (result as any).termination ?? (result.diagnostics as any)?.termination ?? null,
 			spawnError: (result.diagnostics as any)?.spawnError ?? null,
 			compilerDiagnostics,

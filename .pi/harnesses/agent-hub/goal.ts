@@ -206,6 +206,8 @@ export interface GoalSettleInput {
 	revisionObservable?: boolean;
 	/** A hold that must be lifted elsewhere first, with the command that lifts it. */
 	block: { reason: string; detail: string } | null;
+	/** Runtime instructions the follow-up carries, e.g. the goal's one automatic retry. */
+	notes?: readonly string[];
 	now: number;
 }
 export type GoalSettleDecision =
@@ -217,7 +219,7 @@ export type GoalSettleDecision =
 const openRowText = (row: GoalRow) => row.kind === "assertion" ? `${row.key} (${row.tag ?? "?"}, ${row.status === "needs_human" ? "needs human" : row.status})` : `${row.label} (${row.detail ?? row.status})`;
 
 /** The follow-up the operator receives. Text only; it authorizes nothing new. */
-export function goalContinuationText(goal: GoalRecord, evaluation: GoalEvaluation, verdict: GoalVerdictInput): string {
+export function goalContinuationText(goal: GoalRecord, evaluation: GoalEvaluation, verdict: GoalVerdictInput, notes: readonly string[] = []): string {
 	const open = evaluation.open.slice(0, 12).map(openRowText);
 	if (evaluation.open.length > open.length) open.push(`+${evaluation.open.length - open.length} more`);
 	return [
@@ -225,6 +227,7 @@ export function goalContinuationText(goal: GoalRecord, evaluation: GoalEvaluatio
 		`Open: ${open.join(" · ") || "none"}`,
 		`Process next step: ${verdict.admissibleNextAction}`,
 		"Continue the same authorized task. Do not restart finished work or redispatch pending operations.",
+		...notes,
 		"If you need a human decision, ask it with ask_user; if you cannot make progress, call pause_goal with the reason instead of ending the turn.",
 	].join("\n");
 }
@@ -262,7 +265,7 @@ export function decideGoalSettle(input: GoalSettleInput): GoalSettleDecision {
 	if (unchangedTurns >= GOAL_UNCHANGED_TURN_LIMIT)
 		return { kind: "commit", goal: pausedGoal({ ...goal, unchangedTurns }, "no_recorded_progress", `${unchangedTurns} Hub-started turns in a row changed no checklist row, process obligation or revision. Look at what blocks it, then /af-goal resume.`, input.now), notice: "Hub goal paused: no recorded progress in the last Hub-started turns." };
 	const next: GoalRecord = { ...goal, continuations: goal.continuations + 1, unchangedTurns, lastFingerprint: input.fingerprint, updatedAt: input.now };
-	return { kind: "continue", goal: next, message: goalContinuationText(next, input.evaluation, input.verdict) };
+	return { kind: "continue", goal: next, message: goalContinuationText(next, input.evaluation, input.verdict, input.notes) };
 }
 
 // ── A new task keeps a row's proof only for the same check at the same revision ──

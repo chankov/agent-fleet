@@ -418,14 +418,14 @@ import { createGoalLoop } from "./goal-runtime.ts";
 import { evaluateGoal, goalFingerprint, GOAL_CONDITION_MAX_CHARS, GOAL_CONTINUATION_MARKER } from "./goal.ts";
 import { createTurnLifecycleHandlers, registerTurnSettlement } from "./lifecycle/turn-handlers.ts";
 
-function loopHarness(over: { failAppend?: boolean; sendThrows?: boolean; progress?: () => string; idle?: boolean } = {}) {
+function loopHarness(over: { failAppend?: boolean; sendThrows?: boolean; progress?: () => string; idle?: boolean; runtimeNotes?: () => string[] } = {}) {
 	const { s, appended } = store(over.failAppend);
 	const sent: string[] = [], notes: Array<[string, string]> = [];
 	const verdictOpen = { accepted: false, currentStage: "review" as const, admissibleNextAction: "dispatch a reviewer", obligations: { risk: { status: "satisfied" as const }, acceptance: { status: "satisfied" as const }, review: { status: "open" as const }, plan: { status: "satisfied" as const } } };
 	const loop = createGoalLoop({
 		store: s, taskId: () => TASK, assertions: () => ledger,
 		evaluate: () => { const evaluation = evaluateGoal({ assertions: ledger, verdict: verdictOpen, taskId: TASK, revision: "r" }); return { evaluation, verdict: verdictOpen, fingerprint: over.progress?.() ?? goalFingerprint(evaluation.rows, verdictOpen, "r") }; },
-		block: () => null,
+		block: () => null, ...(over.runtimeNotes ? { notes: over.runtimeNotes } : {}),
 		send: message => { if (over.sendThrows) throw new Error("no session"); sent.push(message); },
 		notify: (_ctx, message, level) => notes.push([level, message]), now: () => 1000,
 	});
@@ -453,6 +453,18 @@ test("loop: an unmet active goal sends one continuation and then waits for it", 
 	assert.equal(h.loop.outstanding(), false);
 	h.loop.settle(h.ctx, false);
 	assert.equal(h.sent.length, 2);
+});
+
+test("loop: the follow-up carries the runtime notes of that moment, e.g. the goal's pending automatic retry", () => {
+	let pending = ["Automatic retry authorized once by the confirmed goal for operation op-1 (reviewer)."];
+	const h = loopHarness({ runtimeNotes: () => pending });
+	h.s.commit(goal());
+	h.loop.settle(h.ctx, false);
+	assert.match(h.sent[0], /redispatch pending operations\.\nAutomatic retry authorized once by the confirmed goal for operation op-1 \(reviewer\)\./);
+	pending = [];
+	startFollowUp(h.loop, h.sent[0]);
+	h.loop.settle(h.ctx, false);
+	assert.doesNotMatch(h.sent[1], /Automatic retry/);
 });
 
 test("loop: two of its own turns with no recorded progress pause it and notify", () => {

@@ -207,6 +207,7 @@ import { GOAL_TRANSITION_ENTRY, GOAL_TRANSITION_SCHEMA, projectTaskTransition, t
 import { registerGoalTools } from "./tools/goal.ts";
 import { goalRequestText, registerGoalCommand } from "./commands/goal.ts";
 import { evaluateGoal, goalFingerprint, type GoalEvaluation, type GoalRecord } from "./goal.ts";
+import { goalRetryInstruction, recoveryHold } from "./goal-retry.ts";
 import { goalHeaderBadge, goalOpenSummary, type GoalViewModel } from "../lib/goal-view.ts";
 import { createModelPolicy } from "./policy/models.ts";
 import { createRosterPolicy } from "./policy/roster.ts";
@@ -1223,6 +1224,8 @@ export default function (pi: ExtensionAPI) {
 			extractNeedsResearch, extractAskUserQuestions, contextPressure: percent => percent >= CONTEXT_WARN_THRESHOLD, displayName, isAskSystem1Active: () => agenticHubEnabled(pi),
 			resolvedAgentModel: (def, ctx, practices) => resolvedModel(def as AgentDef, practices) ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
 			getToolCatalogVersion: () => toolCatalogRuntime.catalogForMessage().catalogVersion,
+			// Only a running goal grants the automatic retry; a paused goal leaves recovery to the human.
+			activeGoalId: () => { const goal = goalStore.current(); return goal?.status === "active" && goal.taskId === noProgress.taskId() ? goal.goalId : null; },
 		},
 		actions: {
 			budget: budgetCtx, artifacts: assertionsArtifactsCtx, hubState: hubStateCtx,
@@ -1465,13 +1468,16 @@ export default function (pi: ExtensionAPI) {
 		if (processPersistenceBlocked) return { reason: "process_state_corrupt", detail: "Process persistence is blocked; run /af-task-triage-recover, then /af-goal resume." };
 		if (pendingTaskTransition) return { reason: "task_transition_pending", detail: "A task transition is pending: the operator must bind it with set_task_tier first. Then /af-goal resume." };
 		if (externalBlockers.length && !externalBlockerAcknowledged) return { reason: "external_blocker", detail: `A specialist reported ${externalBlockers.length} external blocker${externalBlockers.length === 1 ? "" : "s"} that need your confirmation; then /af-goal resume.` };
-		if (noProgress.hasRecoverableOperations()) return { reason: "recovery_pending", detail: "An interrupted operation awaits a recovery decision; inspect it with /af-recover, then /af-goal resume." };
+		// An operation the goal already granted its one retry is not waiting for a human (goal-retry.ts).
+		const recovery = recoveryHold(noProgress);
+		if (recovery) return recovery;
 		if (pressureRootState.pressure.phase === "failed") return { reason: "compaction_failed", detail: "Context compaction failed; run /compact or switch to a larger-context model, then /af-goal resume." };
 		return null;
 	}
 	const goalLoop = createGoalLoop({
 		// A settlement decides (achieved, continue): it observes the workspace now, never a display memo.
 		store: goalStore, taskId: () => noProgress.taskId(), assertions: () => assertions, evaluate: () => goalState(true), block: goalBlock,
+		notes: () => noProgress.goalRetries().map(retry => goalRetryInstruction({ operationId: retry.operationId, agent: retry.agent ?? "the specialist" })),
 		// Pi refuses a prompt while compaction runs, before any input handler sees it; a
 		// queued recovery turn (continuation or replayed input) already carries the task on.
 		compacting: ctx => pressureRootState.automaticPending || pressureRootState.automaticRunning || pressureLifecycle.recoveryTurnPending() || !ctx.isIdle(),

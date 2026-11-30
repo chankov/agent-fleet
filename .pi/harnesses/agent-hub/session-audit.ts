@@ -220,7 +220,9 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
             status: type === 'technical' ? technicalBlock ?? 'unavailable' : type === 'grant' ? 'authorized_once' : type === 'abandon' ? 'abandoned' : type === 'settled' ? 'settled' : type === 'failure' ? 'failed' : 'open',
             technicalBlock, openRequirements: type === 'technical' && dispatchId ? attemptRequirements.get(dispatchId) ?? [] : undefined,
             evidence: type === 'technical' || type === 'settled' ? 'available' : 'available',
-            explanation: type === 'grant' ? 'Human-authorized one-use indeterminate retry; partial side effects and duplicate effects were warned; no automatic execution.' : type === 'technical' ? 'Technical assessment only; failed execution and parent acceptance remain independent.' : undefined });
+            explanation: type === 'grant' ? (event?.source === 'goal'
+                ? `Goal-authorized one automatic retry${runtimeId(event?.goalId) ? ` (goal ${runtimeId(event?.goalId)})` : ''}: the watchdog stopped a read-only attempt whose whole process tree ended; the retry stays within the original scope and deliverables.`
+                : 'Human-authorized one-use indeterminate retry; partial side effects and duplicate effects were warned; no automatic execution.') : type === 'technical' ? 'Technical assessment only; failed execution and parent acceptance remain independent.' : undefined });
     }
 	let latestProcess: unknown;
 	// Latest record of each goal in file order: the closing continuation count.

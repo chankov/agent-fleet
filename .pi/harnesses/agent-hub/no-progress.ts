@@ -12,6 +12,7 @@ import { reconcileTechnical, type TechnicalEvidence } from './reconcile.ts';
 import { renderRecoverCommands, renderNextInvocation } from './recover-policy.ts';
 import type { ToolExecutor, DispatchAgentParams, SpawnResearchParams } from "./tools/context.ts";
 import { assignmentPracticeKey } from "./config/roles.ts";
+import { goalRetryEligibility, goalRetryInstruction, retryWidens, RETRY_OF_LINE } from "./goal-retry.ts";
 
 interface Failure {
 	questions?: string[];
@@ -549,11 +550,21 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
         isIdle(executor: string) { return !pendingExecutors.has(executor); },
 		/** Only independent runtime process settlement evidence may call this port. */
 		settle(operationId: string, attemptId: string, evidence: string) { return recovery.settle(operationId, attemptId, evidence); },
-		authorizeIndeterminate(operationId: string, attemptId: string, nonce: string): boolean {
+		/** `goalId`: the confirmed goal grants its one automatic retry (goal-retry.ts); absent, a human grants it. */
+		authorizeIndeterminate(operationId: string, attemptId: string, nonce: string, goalId?: string): boolean {
             const op = recovery.inspect(operationId);
             if (!op || op.attempts.at(-1)?.attemptId !== attemptId || !op.attempts.at(-1)?.settled || pendingExecutors.has(op.executor) || op.abandoned || op.indeterminateGrantUsed) return false;
-			return recovery.grant(operationId, attemptId, nonce);
+			return recovery.grant(operationId, attemptId, nonce, goalId);
 		},
+        /** The goal's one retry of this operation, granted and not yet started; null otherwise. */
+        goalRetry(operationId: string): { operationId: string; attemptId: string; goalId: string; contract: string; executor: string; agent: string | null; params: unknown } | null {
+            const op = recovery.inspect(operationId), latest = op?.attempts.at(-1);
+            if (!op || !latest || op.abandoned || op.taskId !== taskId || !op.grantGoalId || op.grantedAttemptId !== latest.attemptId || latest.category !== 'indeterminate' || pendingExecutors.has(op.executor)) return null;
+            const invocation = invocations.get(latest.attemptId);
+            const params = invocation?.tool === 'dispatch_agent' ? invocation.params as unknown as Record<string, unknown> : null;
+            return { operationId, attemptId: latest.attemptId, goalId: op.grantGoalId, contract: op.contract, executor: op.executor, agent: typeof params?.agent === 'string' ? params.agent : null, params: params ? structuredClone(params) : null };
+        },
+        goalRetries() { return [...new Set(recovery.events().flatMap(event => event.type === 'start' ? [event.operationId] : []))].map(id => this.goalRetry(id)).filter(item => !!item); },
         canAuthorize(operationId: string, attemptId: string) {
             const op = recovery.inspect(operationId), attempt = op?.attempts.at(-1);
             // A cancellation fence follows the agent identity across task resets (adopt keeps it), so its one-use human
@@ -568,12 +579,15 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
         continuationBasis(operationId: string, attemptId: string) { return recovery.continuationBasis(operationId, attemptId); },
         /** This process started a dispatch attempt that has not settled; restore refuses meanwhile. */
         ownsAttempts(): boolean { return ownedAttempts.size > 0; },
-        hasRecoverableOperations(): boolean {
-            return [...new Set(recovery.events().flatMap(event => event.type === 'start' ? [event.operationId] : []))].some(operationId => {
-                const latest = recovery.inspect(operationId)?.attempts.at(-1);
-                return !!latest && this.canContinue(operationId, latest.attemptId);
+        /** Operations awaiting a recovery decision. `exceptGoalRetries`: one the goal already granted its retry is not waiting. */
+        recoverableOperations(exceptGoalRetries = false): { operationId: string; goalRetried: boolean }[] {
+            return [...new Set(recovery.events().flatMap(event => event.type === 'start' ? [event.operationId] : []))].flatMap(operationId => {
+                const op = recovery.inspect(operationId), latest = op?.attempts.at(-1);
+                if (!op || !latest || !this.canContinue(operationId, latest.attemptId) || (exceptGoalRetries && this.goalRetry(operationId))) return [];
+                return [{ operationId, goalRetried: !!op.grantGoalId }];
             });
         },
+        hasRecoverableOperations(exceptGoalRetries = false): boolean { return this.recoverableOperations(exceptGoalRetries).length > 0; },
         /** An operation whose latest attempt awaits a human recovery decision: continue it, or authorize a retry. */
         awaitsDecision(): boolean {
             return [...new Set(recovery.events().flatMap(event => event.type === 'start' ? [event.operationId] : []))].some(operationId => {
@@ -698,13 +712,16 @@ function canonical(value: unknown): string {
  *  correction (the heavy-practice gate reads them, run-budget.js), a tier correction or a catalog
  *  change is a material prerequisite change that must unblock a not_started retry (T1). */
 export function withNoProgress<P extends DispatchAgentParams | SpawnResearchParams>(
-	d: Pick<DispatchExecutorDeps, "noProgress" | "artifacts"> & Partial<Pick<DispatchExecutorDeps, "budget" | "state" | "getToolCatalogVersion">>,
+	d: Pick<DispatchExecutorDeps, "noProgress" | "artifacts"> & Partial<Pick<DispatchExecutorDeps, "budget" | "state" | "getToolCatalogVersion" | "activeGoalId">>,
 	kind: "dispatch" | "research",
 	execute: ToolExecutor<P>,
 	executionConditions: (params: P, ctx: any, result?: any) => Record<string, unknown> = () => ({}),
 ): ToolExecutor<P> {
-	return async (id, params, signal, onUpdate, ctx) => {
+	return async (id, requested, signal, onUpdate, ctx) => {
 		const cwd = ctx.cwd || process.cwd();
+		// A retry names the operation it continues on its own task line (goal-retry.ts); the child never sees that line.
+		const retryOf = kind === "dispatch" && "agent" in requested && typeof requested.task === "string" ? requested.task.match(RETRY_OF_LINE)?.[1] : undefined;
+		const params = (retryOf ? { ...requested, task: (requested as DispatchAgentParams).task.replace(RETRY_OF_LINE, "").trim() } : requested) as P;
   const invocation = { tool: kind === 'dispatch' ? 'dispatch_agent' : 'spawn_research', params } as NonNullable<GuardHistory['invocation']>;
   const diagnostics = invocationDiagnostics(invocation);
   if (diagnostics.length) return invocationRefusal('invalid_invocation_shape', diagnostics);
@@ -750,7 +767,20 @@ export function withNoProgress<P extends DispatchAgentParams | SpawnResearchPara
 		// punctuation, spacing) is the same question; Poll asks one question of several voices
 		// through its own workflow and is not guarded here.
 		const question = research ? researchQuestionIdentity(params.task, research.goal, research.expectedResult) : undefined;
-		const key = canonical([kind, resolve(cwd), actor, scope, inputs.map(input => input.path).sort(), contractIdentity, ...practiceIdentity, ...(question ? [{ question }] : [])]);
+		let key = canonical([kind, resolve(cwd), actor, scope, inputs.map(input => input.path).sort(), contractIdentity, ...practiceIdentity, ...(question ? [{ question }] : [])]);
+		if (retryOf) {
+			// The goal's retry continues the original operation: its guard key, its one grant. The retry may
+			// narrow the work and reword it, never widen it; the key is not its identity (goal-retry.ts).
+			const granted = d.noProgress.goalRetry(retryOf), original = granted?.params as DispatchAgentParams | null | undefined;
+			const refuse = (reason: string, text: string) => ({ content: [{ type: "text" as const, text: `${text} Nothing was launched, queued or retried.` }], details: { status: "no_progress_refused", reason, recoveryCategory: "not_started" as const, operationId: retryOf, exitCode: 1, started: false, notStarted: true, effects: "none" } });
+			if (!granted || !original) return refuse("retry_not_authorized", `RETRY_OF ${retryOf}: no automatic retry of that operation is waiting (it was never granted, already ran, or belongs to another task). Use /af-recover for it.`);
+			const originalKey = canonical([kind, resolve(cwd), actor, normalizePaths(original.scope), inputs.map(input => input.path).sort(), normalizePaths(original.deliverables), ...practiceIdentity]);
+			if (originalKey !== granted.contract) return refuse("retry_contract_changed", `RETRY_OF ${retryOf}: the retry must use the same specialist, working directory, input artifacts and practices as the original operation.`);
+			const contractOf = (p: DispatchAgentParams) => ({ scope: normalizePaths(p.scope), deliverables: normalizePaths(p.deliverables), scopeMode: p.scope_mode, reviewMode: p.review_mode, privateFiles: p.private_config_files, verifierSources: p.verifier_sources });
+			const widened = retryWidens(contractOf(original), contractOf(dispatch!));
+			if (widened) return refuse("retry_widens_scope", `RETRY_OF ${retryOf}: the retry is not narrower than the original (${widened}). Dispatch it within the original scope and deliverables, or use /af-recover.`);
+			key = granted.contract;
+		}
 		const conditions = executionConditions(params, ctx);
 		const fingerprint = () => canonical({
 			worktree: worktreeRevision(cwd, scope),
@@ -861,6 +891,22 @@ export function withNoProgress<P extends DispatchAgentParams | SpawnResearchPara
             const lifecycle = explicitProcessLifecycle((result?.details as any)?.lifecycle);
             if (failure?.category === 'indeterminate' && ticket.operationId && ticket.attemptId && result?.details?.pending !== true && lifecycle?.launched === true && lifecycle.closeSeen === true) {
                 d.noProgress.settle(ticket.operationId, ticket.attemptId, `runtime-lifecycle:${result.details.dispatchId}:launched:${lifecycle.launched}:closeSeen:${lifecycle.closeSeen}`);
+            }
+            // The confirmed goal's one automatic retry (goal-retry.ts). Issued only here, when the stop is
+            // observed, so a restart or resume never issues it again.
+            const goalId = kind === 'dispatch' && failure?.category === 'indeterminate' && ticket.operationId && ticket.attemptId && result?.details ? d.activeGoalId?.() ?? null : null;
+            if (goalId && ticket.operationId && ticket.attemptId) {
+                const verdict = goalRetryEligibility(result.details), op = d.noProgress.inspect(ticket.operationId);
+                const recover = `Use /af-recover inspect ${ticket.operationId}; the goal pauses until it is decided.`;
+                let note: string, granted = false;
+                if (!verdict.eligible) note = `No automatic retry under the goal: ${verdict.reason}. ${recover}`;
+                else if (op?.indeterminateGrantUsed) note = `No automatic retry under the goal: the one retry of operation ${ticket.operationId} was already used. ${recover}`;
+                else if (d.noProgress.canAuthorize(ticket.operationId, ticket.attemptId) && d.noProgress.authorizeIndeterminate(ticket.operationId, ticket.attemptId, randomUUID(), goalId)) {
+                    granted = true;
+                    note = goalRetryInstruction({ operationId: ticket.operationId, agent: (params as DispatchAgentParams).agent, stop: verdict.stop });
+                } else note = `No automatic retry under the goal: the recovery ledger did not record the grant. ${recover}`;
+                result.content = [...(Array.isArray(result.content) ? result.content : []), { type: 'text', text: note }];
+                result.details = { ...result.details, goalRetry: { granted, operationId: ticket.operationId, ...(granted ? { goalId } : { reason: !verdict.eligible ? verdict.reason : op?.indeterminateGrantUsed ? 'retry_already_used' : 'grant_unavailable' }) } };
             }
 			const effectsRef = (result?.details as any)?.protocolEffectsEvidenceRef;
 			if (failure?.category === "tool_protocol_error" && typeof effectsRef === "string") {

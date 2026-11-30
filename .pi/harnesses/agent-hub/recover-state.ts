@@ -9,14 +9,14 @@ export type RecoverEvent =
  | { type: 'settled'; operationId: string; attemptId: string; evidence: string }
  | { type: 'dispatch'; operationId: string; attemptId: string; dispatchId: string }
  | { type: 'abandon'; operationId: string; attemptId: string; nonce: string }
- | { type: 'grant'; operationId: string; attemptId: string; nonce: string }
+ | { type: 'grant'; operationId: string; attemptId: string; nonce: string; /** Absent: a human granted it (/af-recover). 'goal': the confirmed goal granted its one automatic retry. */ source?: 'goal'; goalId?: string }
  | { type: 'continuation'; operationId: string; attemptId: string; record: ContinuationRecord }
  | { type: 'technical'; operationId: string; attemptId: string; revision: string; status: 'open' | 'cleared'; evidence: string };
 /** `interrupted` marks restore-time uncertainty; the original owner may still append its own
  * outcome later (sessions are not locked). That late outcome is retained for inspection only
  * and never turns the uncertainty into settlement or completion. */
 type Attempt = { attemptId: string; dispatchId: string; category?: RecoveryCategory; completed?: boolean; settled?: string; continuations?: ContinuationRecord[]; interrupted?: boolean; lateDispatchId?: string; lateOutcome?: RecoveryCategory | 'completed' };
-type Operation = { operationId: string; taskId: string; contract: string; executor: string; attempts: Attempt[]; indeterminateGrantUsed: boolean; grantedAttemptId?: string; abandoned?: boolean; technical?: { attemptId: string; status: 'open' | 'cleared'; revision: string; evidence: string } };
+type Operation = { operationId: string; taskId: string; contract: string; executor: string; attempts: Attempt[]; indeterminateGrantUsed: boolean; grantedAttemptId?: string; /** Set when the confirmed goal, not a human, granted the one retry. */ grantGoalId?: string; abandoned?: boolean; technical?: { attemptId: string; status: 'open' | 'cleared'; revision: string; evidence: string } };
 
 /** No-launch successors retain the earlier uncertainty; other outcomes keep their own recovery policy. */
 function continuationBasis(op: Operation | undefined, attemptId: string): Attempt | null {
@@ -80,7 +80,8 @@ export function createRecoverState(history: readonly RecoverEvent[] = [], append
     attempt.settled = event.evidence; return;
    case 'grant':
     if (attempt.category !== 'indeterminate' || !attempt.settled || active.has(op.executor) || op.indeterminateGrantUsed || op.attempts.at(-1) !== attempt || !nonempty(event.nonce) || usedNonces.has(event.nonce)) throw new Error('Invalid recovery history');
-    usedNonces.add(event.nonce); op.indeterminateGrantUsed = true; op.grantedAttemptId = attempt.attemptId; return;
+    if (event.source !== undefined && (event.source !== 'goal' || !nonempty(event.goalId)) || event.source === undefined && event.goalId !== undefined) throw new Error('Invalid recovery history');
+    usedNonces.add(event.nonce); op.indeterminateGrantUsed = true; op.grantedAttemptId = attempt.attemptId; if (event.source === 'goal') op.grantGoalId = event.goalId; return;
    case 'continuation': {
     const record = event.record, basis = continuationBasis(op, attempt.attemptId);
     if (!basis || op.abandoned || active.has(op.executor) || !record || ![record.nonce, record.revision, record.reportRef].every(nonempty) || !/^[a-f0-9]{64}$/.test(record.reportHash) || !['runtime', 'operator_attested'].includes(record.settlement) || (record.settlement === 'runtime' && !basis.settled) || (record.uncertaintyAttemptId !== undefined && record.uncertaintyAttemptId !== basis.attemptId) || usedNonces.has(record.nonce)) throw new Error('Invalid recovery history');
@@ -119,7 +120,7 @@ export function createRecoverState(history: readonly RecoverEvent[] = [], append
   /** Restore-only: another owner's unfinished attempt becomes uncertainty without settlement. */
   interrupt(operationId: string, attemptId: string) { return record({ type: 'failure', operationId, attemptId, category: 'indeterminate', interrupted: true }); },
   settle(operationId: string, attemptId: string, evidence: string) { return record({ type: 'settled', operationId, attemptId, evidence }); },
-  grant(operationId: string, attemptId: string, nonce: string) { return record({ type: 'grant', operationId, attemptId, nonce }); },
+  grant(operationId: string, attemptId: string, nonce: string, goalId?: string) { return record({ type: 'grant', operationId, attemptId, nonce, ...(goalId ? { source: 'goal' as const, goalId } : {}) }); },
   continuationBasis(operationId: string, attemptId: string) { return structuredClone(continuationBasis(operations.get(operationId), attemptId)); },
   recordContinuation(operationId: string, attemptId: string, continuation: ContinuationRecord) {
    const basis = continuationBasis(operations.get(operationId), attemptId);

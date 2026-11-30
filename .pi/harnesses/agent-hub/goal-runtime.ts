@@ -343,6 +343,8 @@ export interface GoalLoopPorts {
 	evaluate(): GoalLoopState;
 	/** A hold that must be lifted elsewhere first, or null. */
 	block(): { reason: string; detail: string } | null;
+	/** What the next follow-up must also tell the operator, e.g. the goal's one automatic retry (goal-retry.ts). */
+	notes?(): readonly string[];
 	/**
 	 * Context compaction is pending or running, or its recovery turn is queued: Pi
 	 * refuses a prompt sent during compaction, and a recovery turn already continues.
@@ -455,7 +457,7 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 		const state = ports.evaluate();
 		const decision = decideGoalSettle({ goal, taskId: ports.taskId(), assertions: ports.assertions(), evaluation: state.evaluation, verdict: state.verdict,
 			fingerprint: state.fingerprint, aborted: aborted && !ownAbort, goalTurn: wasGoalTurn, outstanding, compacting: ports.compacting?.(ctx) === true,
-			revisionObservable: state.revisionObservable, block: ports.block(), now: ports.now() });
+			revisionObservable: state.revisionObservable, block: ports.block(), notes: ports.notes?.() ?? [], now: ports.now() });
 		if (decision.kind === "wait") { carried = wasGoalTurn; if (!outstanding) recheckAfterWait(ctx); }
 		apply(decision, ctx);
 	}

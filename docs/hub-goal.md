@@ -109,7 +109,7 @@ The goal step runs last in `agent_settled`, after peer settlement, context press
    - process persistence is blocked;
    - a task transition is pending;
    - an external blocker awaits confirmation;
-   - an operation awaits `/af-recover`;
+   - an operation awaits `/af-recover` (one the goal granted its automatic retry does not; see below);
    - context compaction failed (the Hub's own, or any compaction that failed for a real error rather than being cancelled or retried).
 8. The current revision cannot be observed (not a Git repository, or a snapshot gap) → **paused** (`blocked`), since no row can be proven for it.
 9. Only `?` rows are left → **paused** (`needs you`).
@@ -137,6 +137,22 @@ The settlement observes the workspace afresh each time. The checklist under the 
 The no-progress count compares row statuses by row, not by ledger order, so reordering the ledger is not progress.
 
 There is no turn limit. The count of continuations and the elapsed time are shown as accounting.
+
+### One automatic retry
+
+When the watchdog stops a specialist (silence or drift) while a goal is **active**, the Hub may grant one retry of that operation on its own. The confirmed goal is the human's authorization for it (PHILOSOPHY.md, 2026-11-30). The Hub grants it only when the retry is proven safe:
+
+- **The whole process tree ended.** Pi's `close` was seen and the child's own process group has no process left. A descendant that outlives Pi, or a child that did not own its group, gives no grant.
+- **The effects are verifiable.** In this first version that means a read-only attempt: read tools only, no shell, no write, no delegation (`isInspectionAccess`). A writer, or a reviewer that runs checks, gives no grant.
+
+The grant is the recovery ledger's one-use grant on the original operation, marked with the goal (`source: goal`, `goalId`). It is issued only when the stop is observed, never on a resume or a tree move. The dispatch result and the goal's next follow-up tell the operator to dispatch the same specialist once more with `RETRY_OF: <operationId>` as the first line of the task. At that dispatch the Hub checks that the retry stays within the original:
+
+- the same specialist, working directory, input artifacts and practices;
+- every scope entry inside an original one (an empty original scope is unrestricted), every deliverable one of the original deliverables, the same review mode, no new file creation.
+
+A narrower or reworded retry consumes the same grant on the same operation; the child never sees the `RETRY_OF` line. A wider one is refused at dispatch and launches nothing, and the grant keeps waiting. A dispatch that names no operation is other work, with its own operation, as without a goal.
+
+While the grant waits, the operation does not hold the goal. If the retry stops again, there is no second grant: the goal pauses as `blocked` and says that the automatic retry was used. Without a goal, a stop goes to `/af-recover` as before. A human stop (Esc, `/af-agents-kill`), a coms peer that stays `pending` and any missing proof go there too. `/af-audit` shows the grant as goal-authorized with the goal id, and `/af-recover inspect` shows `grantedBy`.
 
 ## Controls
 
@@ -185,6 +201,7 @@ The operator cannot activate, resume, clear or complete a goal.
 |---|---|
 | `agent-hub/goal.ts` | Pure model: record, rows, `evaluateGoal`, digest, fingerprint, `decideGoalSettle` |
 | `agent-hub/goal-runtime.ts` | Journal store, confirmation, guards, source, the settle loop, `operatorPause` |
+| `agent-hub/goal-retry.ts` | The one automatic retry: eligibility, the `RETRY_OF` line, the within-original check, the operator instruction |
 | `agent-hub/tools/goal.ts` | `propose_goal`, `pause_goal` |
 | `agent-hub/commands/goal.ts` | `/af-goal` |
 | `lib/goal-view.ts` | Pure checklist renderer and the Fleet badge |

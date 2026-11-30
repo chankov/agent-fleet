@@ -165,7 +165,9 @@ export interface SpawnPiAgentResult {
 	termination?: Termination;
 	/** T3 runtime lifecycle facts: launched/close/termination are separate dimensions.
 	 *  Safety refusal and spawn failure never launched; timeout without close stays uncertain. */
-	lifecycle: { launched: boolean; closeSeen: boolean; /** Parent-observed tool stream integrity, independent of completed checks. */ runtimeCaptureIntegrity?: "complete" | "tainted" };
+	lifecycle: { launched: boolean; closeSeen: boolean; /** Parent-observed tool stream integrity, independent of completed checks. */ runtimeCaptureIntegrity?: "complete" | "tainted";
+		/** Only for a child that owns its process group: whether that group had no process left at settlement. Absent: not proven. */
+		groupGone?: boolean };
 	boundedOutput?: { truncated: boolean; totalBytes: number; handle: string; contentPath: string; sha256: string };
 	writeIsolation?: Pick<WriteIsolationResult, "applied" | "failClosed" | "mechanism" | "permissionExpansion" | "rollsBackUserEdits" | "protectsConcurrentUserWrites">;
 }
@@ -377,7 +379,7 @@ async function spawnPiAgentUnchecked(
 	const turnDeadlineMs = opts.turnDeadlineMs ?? null;
 	// A watchdog or deadline must own its group: group signalling remains valid even
 	// after the pi leader exits while an inherited-stdio descendant is still alive.
-	const ownsGroup = opts.detached === true || watchdog !== undefined || opts.signal !== undefined || attemptSignal !== undefined || discoveryAttempt !== undefined || damageLease !== undefined || turnDeadlineMs != null || cbs.onControl !== undefined;
+	const ownsGroup = opts.detached === true || watchdog !== undefined || opts.signal !== undefined || attemptSignal !== undefined || discoveryAttempt !== undefined || damageLease !== undefined || turnDeadlineMs != null || (opts.silence != null && Number.isFinite(opts.silence.ms) && opts.silence.ms > 0) || cbs.onControl !== undefined;
 	const watchedTools = new Set(watchdog?.tools ?? WATCHED_TOOLS);
 	const timeoutMs = watchdog?.timeoutMs ?? null;
 	const termGraceMs = watchdog?.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
@@ -460,6 +462,13 @@ async function spawnPiAgentUnchecked(
 			try { proc.stdin?.destroy(); } catch {}
 			try { proc.stdout?.destroy(); } catch {}
 			try { proc.stderr?.destroy(); } catch {}
+			// The whole process tree ended only when the owned group has no process left; Pi's
+			// close alone does not prove it (goal-retry.ts). Once empty, a group cannot refill.
+			const groupGone = (() => {
+				if (!ownsGroup || proc.pid == null) return undefined;
+				try { process.kill(-proc.pid, 0); return false; }
+				catch (error) { return (error as NodeJS.ErrnoException)?.code === "ESRCH"; }
+			})();
 			const rawOutput = textChunks.join("");
 			const bounded = opts.boundedOutputDir ? boundOutput({ content: rawOutput, retentionDir: opts.boundedOutputDir, label: "assistant-reply" }) : null;
 			resolve({
@@ -473,7 +482,7 @@ async function spawnPiAgentUnchecked(
 				modelUsed: opts.model,
 				// T3: explicit lifecycle facts travel with every settlement.
 				// Missing close or an unconfirmed process tree stays uncertain downstream.
-				lifecycle: { launched: true, closeSeen, runtimeCaptureIntegrity: malformedToolOrder ? "tainted" : "complete" },
+				lifecycle: { launched: true, closeSeen, runtimeCaptureIntegrity: malformedToolOrder ? "tainted" : "complete", ...(groupGone !== undefined ? { groupGone } : {}) },
 				...(spawnError ? { spawnError } : {}),
 				...(assistantError ? { assistantError } : {}),
 				...(termination ? { termination } : {}),

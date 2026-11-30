@@ -85,6 +85,8 @@ export interface DispatchExecutorDeps {
 	isAskSystem1Active?(): boolean;
 	displayName(name: string): string;
 	getToolCatalogVersion?(): string;
+	/** The active confirmed goal of the current task, which may grant one automatic retry (goal-retry.ts). Absent or null: none. */
+	activeGoalId?(): string | null;
 	resolvedAgentModel?(def: AgentState["def"], ctx: ExtensionContext, practices?: readonly string[]): string | undefined;
 	diagnoseChangedTypeScript?: typeof diagnoseChangedTypeScript;
 }

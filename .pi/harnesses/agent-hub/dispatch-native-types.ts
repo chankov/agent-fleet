@@ -103,7 +103,7 @@ export interface NativeDispatchResult {
  writeIsolation?: Pick<WriteIsolationResult, "applied" | "failClosed" | "mechanism" | "permissionExpansion" | "rollsBackUserEdits" | "protectsConcurrentUserWrites">;
  toolEvents?: import("./tool-protocol.ts").ToolExecutionEvent[];
 	/** T3 runtime lifecycle facts: launch/close/termination are separate from exit/acceptance. */
-	lifecycle?: { launched: boolean; closeSeen: boolean; runtimeCaptureIntegrity?: SpawnPiAgentResult["lifecycle"]["runtimeCaptureIntegrity"] };
+	lifecycle?: { launched: boolean; closeSeen: boolean; runtimeCaptureIntegrity?: SpawnPiAgentResult["lifecycle"]["runtimeCaptureIntegrity"]; groupGone?: boolean };
 	evidencePath?: string;
 	sessionPath?: string;
 	dispatchId?: string;

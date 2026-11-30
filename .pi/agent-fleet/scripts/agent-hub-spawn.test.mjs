@@ -52,6 +52,11 @@ if (mode === 'normal') {
 } else if (mode === 'hang-no-tool') {
   emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'partial ' } });
   setInterval(() => {}, 1000);
+} else if (mode === 'silent-with-survivor') {
+  // A descendant that outlives the leader without holding its pipes: Pi's close comes, the group does not end.
+  const child = spawn(process.execPath, ['-e', "const fs=require('node:fs'); process.on('SIGTERM', () => {}); fs.writeFileSync(process.env.FAKE_CHILD_PID, String(process.pid)); process.send('ready'); setInterval(() => {}, 1000)"], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  child.once('message', () => { child.disconnect(); emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'partial ' } }); });
+  setInterval(() => {}, 1000);
 } else if (mode === 'ticking') {
   // A run that keeps writing (tool progress), then finishes.
   let n = 0; const tick = setInterval(() => { emit({ type: 'tool_execution_update', toolCallId: 't', toolName: 'bash', partialResult: { content: [] } }); if (++n === 8) { clearInterval(tick); done(); } }, 100);
@@ -445,6 +450,37 @@ test('the silence rule stops a run that writes nothing for the threshold, and sa
     assert.ok(result.termination.silence.quietMs >= 300, JSON.stringify(result.termination));
     assert.equal(result.termination.silence.thresholdMs, 300);
     assert.equal(result.output, 'partial ');
+    // The stopped child owned its group and left no process in it (goal-retry.ts).
+    assert.deepEqual([result.lifecycle.closeSeen, result.lifecycle.groupGone], [true, true]);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('a descendant that outlives the stopped leader leaves the process tree unended, though close was seen', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'agent-hub-silence-survivor-'));
+  const childPidPath = join(tmp, 'child.pid');
+  try {
+    createFakePi(tmp);
+    const result = await spawnPiAgent({
+      ...options(tmp, { FAKE_PI_MODE: 'silent-with-survivor', FAKE_CHILD_PID: childPidPath }),
+      silence: { ms: 300, keys: ['survivor-agent'] },
+      toolWatchdog: { timeoutMs: null, termGraceMs: 2_000, settleGraceMs: 20 },
+    });
+    assert.equal(result.termination?.reason, 'silence_timeout');
+    assert.equal(result.lifecycle.closeSeen, true);
+    assert.equal(result.lifecycle.groupGone, false);
+  } finally {
+    try { process.kill(Number(readFileSync(childPidPath, 'utf8')), 'SIGKILL'); } catch {}
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('a child that does not own a process group carries no claim about its process tree', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'agent-hub-no-group-'));
+  try {
+    createFakePi(tmp);
+    const result = await spawnPiAgent(options(tmp, { FAKE_PI_MODE: 'long-activity' }));
+    assert.equal(result.lifecycle.closeSeen, true);
+    assert.equal('groupGone' in result.lifecycle, false);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 

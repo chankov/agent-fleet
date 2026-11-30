@@ -1649,6 +1649,13 @@ continuations and other extension turns never do, and a kill from the fleet pane
 requiring `/af-retry`. Audit exports IDs/statuses only, never prompts, nonces,
 raw contracts or evidence paths.
 
+Under an active goal, a watchdog stop (silence or drift) of a read-only specialist whose
+whole process group ended gets that one indeterminate grant from the goal instead of a
+human (`goal-retry.ts`, docs/hub-goal.md "One automatic retry"). The operator retries once
+with `RETRY_OF: <operationId>` as the task's first line, within the original scope and
+deliverables; the guard binds it to the original operation and refuses a wider one. A
+second stop, a writer, a human stop or a missing proof goes to `/af-recover`.
+
 Non-busy recovery refusals use separate accounting and never consume turn/task launch
 counters. A `not_started` preflight refusal (runtime-owned, `started:false`, `effects:none`)
 records 0 launches and 0 indeterminate attempts; correcting the prerequisite and re-invoking

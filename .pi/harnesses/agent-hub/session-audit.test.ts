@@ -285,6 +285,19 @@ test('recover ledger audit survives compaction, retains immutable failure and re
  for(const secret of ['hunter2','secret-nonce','private-revision','/private/evidence','private contract','secret failure']) assert.doesNotMatch(rendered,new RegExp(secret));
 });
 
+test('the audit says when the confirmed goal, not a human, granted the one retry', t => {
+ const sessionDir=fixture(t), audit=(goalId?:string)=>{
+  const entries:any[]=[], guard=createNoProgressGuard((type,data)=>entries.push({customType:type,data}));
+  const ticket=guard.begin('contract','before','reviewer');
+  guard.finish(ticket,'before',{dispatchId:'stopped',reason:'silence_timeout',category:'indeterminate'});
+  guard.settle(ticket.operationId!,ticket.attemptId!,'runtime-lifecycle:stopped');
+  assert.equal(guard.authorizeIndeterminate(ticket.operationId!,ticket.attemptId!,'nonce',goalId),true);
+  return buildSessionAudit({entries,sessionDir}).events.find(event=>event.kind==='recovery'&&event.status==='authorized_once')?.explanation;
+ };
+ assert.match(String(audit('goal-42')),/^Goal-authorized one automatic retry \(goal goal-42\): the watchdog stopped a read-only attempt whose whole process tree ended/);
+ assert.match(String(audit()),/^Human-authorized one-use indeterminate retry/);
+});
+
 test("actual /af-audit registration executes against runtime producer records without tool/model execution", async (t) => {
 	const sessionDir = fixture(t), details = runtimeDetails(), notices: string[] = [];
 	let registration: any;
