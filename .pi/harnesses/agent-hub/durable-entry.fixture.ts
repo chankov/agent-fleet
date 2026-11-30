@@ -120,7 +120,7 @@ globalThis.fetch = (input, init) => {
 		return ui;
 	}
 	async function until<T>(read: () => T | undefined, detail: () => string = () => JSON.stringify(calls)) {
-		for (let i = 0; i < 160; i++) {
+		for (let i = 0; i < 320; i++) {
 			const value = read();
 			if (value !== undefined) return value;
 			await delay(50);

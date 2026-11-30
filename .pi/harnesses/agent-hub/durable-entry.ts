@@ -370,7 +370,8 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			return Reflect.get(target, property, receiver);
 		},
 	});
-	let tuiTail: Promise<string | undefined> = Promise.resolve(undefined);
+	let tuiTail: Promise<void> = Promise.resolve();
+    let previousTuiReceipt: string | undefined;
 	return { api, recordFleetPhase(phase: FleetPhase) {
 		const record = lastSubmission;
 		if (dir && record && sameTask(record.command)) writeFleetPhase(dir, record.key, phase);
@@ -380,14 +381,18 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			const send = () => submit(images?.length ? [{ type: "text", text }, ...images] : text);
             // Pi can deliver the next positional input before the detached host has acted.
             // Chain on the preceding receipt, not merely on completion of spawn().
-            const path = next.mode !== 'tui' ? await send() : await (tuiTail = tuiTail.then(async previous => {
+            const scheduled = next.mode !== 'tui' ? send() : tuiTail.then(async () => {
+                const previous=previousTuiReceipt;
                 const deadline = Date.now()+180_000;
                 while(previous && !readRecord(previous)) {
                     if(Date.now() >= deadline) throw Error('Previous Durable input has no receipt; not starting the next input.');
                     await delay(50);
                 }
-                return send();
-            }));
+                previousTuiReceipt = await send();
+                return previousTuiReceipt;
+            });
+            if(next.mode === 'tui') tuiTail = scheduled.then(()=>{},()=>{});
+            const path = await scheduled;
 			if (path && (next.mode === "print" || next.mode === "json")) {
 				const deadline = Date.now() + 180_000;
 				while (!readRecord(path) && Date.now() < deadline) await delay(100);
