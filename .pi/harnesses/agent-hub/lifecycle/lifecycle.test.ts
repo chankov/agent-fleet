@@ -7,7 +7,7 @@ import { createContextPressureLifecycle, createContextPressureRootState } from "
 function turnFixture(order: string[], overrides: Partial<TurnLifecyclePorts> = {}) {
 	return createTurnLifecycleHandlers({
 		setTurnState: state => { order.push(state); }, startMonitorTurn: () => order.push("monitor-start"), finishMonitorTurn: () => order.push("monitor-finish"),
-		startAskUser: () => {}, endAskUser: () => 0, getExternalBlockerMarker: () => "", acknowledgeExternalBlocker: () => {}, addAskUserWait: () => {}, applyWorkMode: () => order.push("work"), closeTurnActiveTime: () => order.push("close-clock"), openTaskClock: () => order.push("open-clock"), startHistoryTurn: () => order.push("history-start"), resetTurnBudgetState: () => order.push("budget-reset"), updateModeStatus: () => order.push("status"), buildPrompt: () => { order.push("prompt"); return { systemPrompt: "p" }; }, endHistoryTurn: () => order.push("history-end"), unaddressedPeerWarning: () => null, settlePeerTurn: async () => { order.push("peer-settle"); }, settlePressure: async () => { order.push("pressure-settle"); }, dispatchQueuedPeerTurn: () => { order.push("peer-dispatch"); },
+		startAskUser: () => {}, endAskUser: () => 0, getExternalBlockerMarker: () => "", acknowledgeExternalBlocker: () => {}, addAskUserWait: () => {}, applyWorkMode: () => order.push("work"), closeTurnActiveTime: () => order.push("close-clock"), openTaskClock: () => order.push("open-clock"), startHistoryTurn: () => order.push("history-start"), resetTurnBudgetState: () => order.push("budget-reset"), buildPrompt: () => { order.push("prompt"); return { systemPrompt: "p" }; }, endHistoryTurn: () => order.push("history-end"), unaddressedPeerWarning: () => null, settlePeerTurn: async () => { order.push("peer-settle"); }, settlePressure: async () => { order.push("pressure-settle"); }, dispatchQueuedPeerTurn: () => { order.push("peer-dispatch"); },
 		...overrides,
 	});
 }
@@ -16,7 +16,7 @@ test("turn lifecycle preserves work, clock, prompt, presence, and closeout order
 	const order: string[] = [];
 	const handlers = turnFixture(order);
 	handlers.beforeAgentPresence(); handlers.beforeAgentStart();
-	assert.deepEqual(order, ["working", "monitor-finish", "monitor-start", "work", "close-clock", "open-clock", "history-start", "budget-reset", "status", "prompt"]);
+	assert.deepEqual(order, ["working", "monitor-finish", "monitor-start", "work", "close-clock", "open-clock", "history-start", "budget-reset", "prompt"]);
 	order.length = 0; await handlers.agentEnd({ ui: { notify() {} } } as any);
 	assert.deepEqual(order, ["close-clock", "history-end"]);
 	await handlers.agentSettled({ ui: { notify() {} } } as any);
@@ -28,7 +28,7 @@ test("an unannounced run gets the turn-start bookkeeping and prompt without a wo
 	const handlers = turnFixture(order);
 	handlers.beforeAgentPresence();
 	assert.deepEqual(handlers.beforeUnannouncedRun(), { systemPrompt: "p" });
-	assert.deepEqual(order, ["working", "monitor-finish", "monitor-start", "close-clock", "open-clock", "history-start", "budget-reset", "status", "prompt"]);
+	assert.deepEqual(order, ["working", "monitor-finish", "monitor-start", "close-clock", "open-clock", "history-start", "budget-reset", "prompt"]);
 });
 
 test("context pressure aborts before compaction, compacts after settle, and replays deferred input", async () => {

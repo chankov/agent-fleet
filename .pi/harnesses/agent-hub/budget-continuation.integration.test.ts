@@ -32,7 +32,7 @@ test("legacy marked ask_user events cannot authorize a runtime budget", () => {
 
 test("prompt turn reset cannot clear task usage or identity", () => {
 	const start = indexSource.indexOf("resetTurnBudgetState: () => {");
-	const end = indexSource.indexOf("\n\t\tupdateModeStatus", start);
+	const end = indexSource.indexOf("\n\t\tbuildPrompt", start);
 	assert.ok(start >= 0 && end > start);
 	const body = indexSource.slice(start, end);
 	assert.doesNotMatch(body, /resetTaskWindow|taskDispatchCount\s*=|taskResearchCount\s*=|taskReviewRounds\s*=/);
