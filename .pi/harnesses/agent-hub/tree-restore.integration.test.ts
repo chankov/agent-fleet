@@ -73,8 +73,13 @@ await emit("session_start", { type: "session_start" });
 await emit("input", { text: "Build the CSV importer", source: "interactive" });
 await call("set_task_tier", { tier: "feature", risk: "low", scope: "small", reason: "synthetic task A" });
 await call("set_assertions", { assertions: [{ id: "A-1", tag: "test", text: "the importer parses CSV", source: "user request" }] });
-const taskA = ledgerTask(), leafA = leaf;
+const taskA = ledgerTask();
 assert.ok(taskA, "task A is journaled");
+// A second short request without a goal stays in the same task: only a confirmed goal (or a new session) starts one.
+await emit("input", { text: "Also accept semicolons as separators", source: "interactive" });
+await call("set_assertions", { assertions: [{ id: "A-1", tag: "test", text: "the importer parses CSV", source: "user request" }] });
+assert.equal(ledgerTask(), taskA, "two requests without a goal are one task");
+const leafA = leaf;
 let state = await prompt();
 assert.match(state, /process: risk low; scope small/);
 assert.match(state, /A-1/);
@@ -106,15 +111,29 @@ assert.equal(ledgerTask(), taskB);
 assert.match(await goalStatus(), /No Hub goal is set/);
 assert.match(await prompt(), /process: risk high; scope wide/);
 
+// "No" changes nothing: the task, ledger and goal stay, after exactly one question.
+let asked = 0;
+ctx.hasUI = true; ctx.ui.select = async (_question, options) => { asked++; return options[1]; };
+notes.length = 0;
+await commands.get("af-goal").handler("--ledger ship the exporter", ctx);
+ctx.hasUI = false; ctx.ui.select = async () => undefined;
+assert.equal(asked, 1, "one question");
+assert.match(notes.join("\\n"), /declined this goal; nothing changed/);
+assert.equal(ledgerTask(), taskB);
+assert.match(await goalStatus(), /No Hub goal is set/);
+assert.match(await prompt(), /process: risk high; scope wide/);
+
 // The human confirms a goal through /af-goal --ledger. While the question waits, the Hub stays.
 let answer;
-ctx.hasUI = true; ctx.ui.select = (_question, options) => new Promise(resolve => { answer = () => resolve(options[0]); });
+asked = 0;
+ctx.hasUI = true; ctx.ui.select = (_question, options) => { asked++; return new Promise(resolve => { answer = () => resolve(options[0]); }); };
 const confirming = commands.get("af-goal").handler("--ledger ship the exporter", ctx);
 await new Promise(resolve => setImmediate(resolve));
 assert.ok(answer, "the confirmation is asked");
 assert.equal(await moveTo(leafA), false);
 assert.match(notes.at(-1), /The Hub stays on this branch: a goal confirmation waits for your answer/);
 answer(); await confirming;
+assert.equal(asked, 1, "the new goal and its new task take one question");
 ctx.hasUI = false; ctx.ui.select = async () => undefined;
 assert.match(await goalStatus(), /ship the exporter[\\s\\S]*active|active[\\s\\S]*ship the exporter/);
 // The confirmed goal started task C: the ledger became its checklist, its process state and capability decisions start fresh.
