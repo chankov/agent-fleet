@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { getAgentDir, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { AssistantEntry, CompactionEntry, Harness, createRegistry } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { admissionPath, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
+import { cancelPath, stoppedPath, findFleetBinding, claimGeneration, processInstance, admissionPath, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
 import { createDurableReadExtension } from "./durable-entry-tools.ts";
 import { requestSubmissionRead } from "./durable-read-channel.ts";
@@ -21,6 +21,8 @@ async function run(dir: string, key: string): Promise<void> {
 		throw Error("Missing or inconsistent admitted command");
 	}
 	const receipt = (value: HubDurableReceipt) => publishRecord(receiptPath(dir, key), value);
+	const cancelled = () => !!readRecord(cancelPath(dir, key));
+	const stopped = () => publishRecord(stoppedPath(dir, key), { confirmedAt: Date.now() });
 	// A separate database provides a process-lifetime lock, released by the OS on
 	// death. Holding a transaction on the transcript DB would block Durable itself.
 	const lock = new DatabaseSync(join(dir, "owner.sqlite"));
@@ -48,21 +50,35 @@ async function run(dir: string, key: string): Promise<void> {
 			receipt({ failure: "worktree_identity_mismatch" });
 			return;
 		}
+		if (cancelled()) { stopped(); receipt({ failure: "cancelled" }); return; }
+		if (command.fleetTask) {
+			const binding = command.fleetJournalFile && findFleetBinding(command.fleetJournalFile, command);
+			if (!binding) { receipt({ failure: "fleet_submission_binding_missing" }); return; }
+		}
+		if (!claimGeneration(dir,key)) { receipt({failure:"superseded_or_unordered"}); return; }
 		if (prior) unlinkSync(active);
 		publishRecord(active, key);
-		publishRecord(join(dir, `${key}.owner.json`), { pid: process.pid });
+		publishRecord(join(dir, `${key}.owner.json`), { pid: process.pid, instance:processInstance(process.pid) });
+		if (cancelled()) { stopped(); receipt({ failure: "cancelled" }); unlinkSync(active); return; }
 		const models = await ModelRuntime.create({ allowModelNetwork: false });
 		if (!models.getModel(command.model.provider, command.model.modelId)) {
 			receipt({ failure: "model_not_available_in_host" });
 			return;
 		}
 		const registry = createRegistry();
-		const read = process.connected && process.send && !command.compact ? createDurableReadExtension(path => requestSubmissionRead(key, path)) : undefined;
+		const read = process.connected && process.send && !command.compact ? createDurableReadExtension(async path => {
+			if (cancelled()) throw Error("Durable request cancelled");
+			const text = await requestSubmissionRead(key, path);
+			if (cancelled()) throw Error("Durable request cancelled");
+			return text;
+		}) : undefined;
 		if (read) registry.install(read);
 		const harness = await Harness.open(await openNodeSqliteStorage(join(dir, "conversation.sqlite")), {
 			models, registry, settings: { retry: { maxRetries: 0 } },
 		}, context);
 		let result: HubDurableReceipt;
+		let monitor: NodeJS.Timeout | undefined;
+		let stopping: Promise<void> | undefined;
 		try {
 			const root = await harness.root(context);
 			await root.configure({
@@ -70,7 +86,18 @@ async function run(dir: string, key: string): Promise<void> {
 				instructions: command.instructions, extensions: read ? [read] : [], maxTurns: 2,
 				compaction: { ...SettingsManager.create(process.cwd(), getAgentDir()).getCompactionSettings({ provider: command.model.provider, id: command.model.modelId }), ...command.compact, backgroundTokens: 0 },
 			}, context);
-			if (command.compact) {
+			// Only the current owner can ask the scheduler to stop. Never open a
+			// harness to cancel an interrupted owner: that could replay an effect.
+			monitor = setInterval(() => {
+				if (cancelled() && !stopping) {
+					if (process.connected) process.disconnect?.();
+					stopping = root.abort(context);
+					void stopping.catch(() => {}); // Await and propagate before confirming stop.
+				}
+			}, 50);
+			if (cancelled()) {
+				result = { failure: "cancelled" };
+			} else if (command.compact) {
 				const task = await root.compact(typeof command.content === "string" ? command.content : undefined, context);
 				publishRecord(admissionPath(dir, key), { compactionTaskId: task });
 				const { outcome } = (await harness.waitForTask(task, context)).state;
@@ -96,7 +123,7 @@ async function run(dir: string, key: string): Promise<void> {
 						conversationUsage: await harness.usage(context),
 					};
 				} else {
-					result = { submissionId: submission.id, inputEntry: settled.status === "unanswered" ? settled.entry : undefined, failure: settled.status === "unanswered" ? settled.reason : settled.status };
+					result = { submissionId: submission.id, inputEntry: settled.status === "unanswered" ? settled.entry : undefined, failure: settled.status === "unanswered" ? settled.reason : settled.status, conversationUsage: await harness.usage(context) };
 				}
 			}
 			// Durable orders the head before its retained suffix, including for
@@ -111,9 +138,18 @@ async function run(dir: string, key: string): Promise<void> {
 				};
 			}
 		} finally {
-			await harness.close(context);
-			await models.settleCredentialWrites();
+			clearInterval(monitor);
+			try { await stopping; }
+			finally { await harness.close(context); await models.settleCredentialWrites(); }
 		}
+		// This registry has no shell/OS worker tools. Stopping the harness and
+		// disconnecting its sole delegated read channel exhausts this host's work.
+		if (cancelled()) {
+			if (process.connected) process.disconnect?.();
+			stopped();
+			result = { failure: "cancelled", submissionId: result.submissionId, conversationUsage: result.conversationUsage };
+		}
+		if (!("failure" in result)) publishRecord(join(dir, `${key}.completed.json`), { submissionId: result.submissionId });
 		receipt(result);
 		unlinkSync(active);
 	} finally { lock.close(); }

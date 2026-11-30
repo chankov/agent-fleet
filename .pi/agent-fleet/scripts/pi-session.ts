@@ -20,8 +20,8 @@ try{
    if (backend !== 'durable' && backend !== 'legacy') throw Error('--hub-backend must be durable or legacy');
   } else forwarded.push(arg);
  }
- const attach = forwarded.includes('--hub-durable-session');
- const legacyHistory = forwarded.some(arg => ['--session', '--continue', '-c', '--resume', '-r'].includes(arg.split('=')[0]));
+ const attach = forwarded.some(arg=>arg.split('=')[0]==='--hub-durable-session');
+ const legacyHistory = forwarded.some(arg => ['--session', '--fork', '--session-id', '--continue', '-c', '--resume', '-r'].includes(arg.split('=')[0]));
  if (hub && attach && (legacyHistory || backend === 'legacy')) throw Error('Do not mix Durable attachment with legacy Hub history');
  if (hub && legacyHistory && backend === 'durable') throw Error('Legacy Pi history cannot be promoted to a Durable Hub session');
  const durable = hub && backend !== 'legacy' && !legacyHistory;
@@ -44,10 +44,8 @@ try{
   };
   sdk('pi-durable');
   const cli = join(sdk('pi-coding-agent'), 'dist/bundle/cli.js');
-  const rpc = forwarded.some((arg,i)=>arg==='--mode' && forwarded[i+1]==='rpc');
-  const pipe = !rpc && (!process.stdin.isTTY || !process.stdout.isTTY);
   if (forwarded.includes('--offline')) launch.env.PI_OFFLINE='1';
-  if (pipe || forwarded.some(arg=>arg.startsWith('@')) || forwarded.some(arg => ['--print','-p','--help','-h','--version','--export'].includes(arg)) || forwarded.some((arg,i)=>arg==='--mode' && ['json','text'].includes(forwarded[i+1]))) launch.command=cli;
+  if (forwarded.some(arg => ['--help','-h','-v','--version','--export','--list-models'].includes(arg.split('=')[0]))) launch.command=cli;
   else { launch.command=process.execPath; launch.args=[...process.execArgv,resolve(launch.cwd,hubPath,'../durable-sdk-ui.ts'),...launch.args]; }
  }
  const result=spawnSync(launch.command,launch.args,{cwd:launch.cwd,env:launch.env,stdio:'inherit'});

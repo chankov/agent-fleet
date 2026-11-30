@@ -301,9 +301,96 @@ def _decision_rows(pane_id, env):
     return rows
 
 
+def _durable_rows(pane_id, env):
+    """Read only small projection records, never the receipt payload or SQLite store."""
+    values = os.environ if env is None else env
+    root = Path(values.get("AGENT_FLEET_MONITOR_RUNTIME_DIR", ""))
+    profile = values.get("AGENT_FLEET_PROFILE_ID")
+    if not pane_id or not root.is_absolute() or not profile:
+        return []
+    panel = root / ("durable-" + hashlib.sha256(f"{profile}\0{pane_id}".encode()).hexdigest())
+
+    def private_dir(path):
+        info = path.lstat()
+        return info.st_uid == os.getuid() and info.st_mode == stat.S_IFDIR | 0o700
+
+    def record(path):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode != stat.S_IFREG | 0o600 or info.st_size > 4096:
+                raise ValueError("invalid Durable projection record")
+            return json.loads(stream.read(4097))
+
+    def present(path):
+        try:
+            info = path.lstat()
+            return info.st_uid == os.getuid() and info.st_mode == stat.S_IFREG | 0o600
+        except FileNotFoundError:
+            return False
+
+    def owner_alive(owner):
+        pid = owner.get("pid")
+        if type(pid) is not int or pid < 1 or not owner.get("instance"):
+            return False
+        try:
+            proc = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            return proc[0] not in (b"Z", b"X") and boot + ":" + proc[19].decode() == owner["instance"]
+        except (OSError, IndexError):
+            return False
+
+    rows = []
+    try:
+        if not private_dir(root) or not private_dir(panel):
+            return rows
+        for file in panel.glob("*.json"):
+            key = file.stem
+            if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+                continue
+            try:
+                pointer = record(file)
+                path = Path(pointer["directory"])
+                if pointer["key"] != key or not path.is_absolute() or path.parent.name != "fleet-durable" or not private_dir(path):
+                    continue
+                def sidecar(name):
+                    return path / f"{key}.{name}.json"
+                phase = record(sidecar("phase")) or {}
+                owner = record(sidecar("owner"))
+                live = owner and owner_alive(owner)
+                uncertain = not live and (owner or record(path / "active.json") == key)
+                settled = present(sidecar("receipt"))
+                wait = record(sidecar("wait"))
+                if present(sidecar("stopped")):
+                    state = "stopped"
+                elif present(sidecar("cancel")):
+                    state = "stopped" if settled else "effect_unknown" if uncertain else "cancelling"
+                elif settled:
+                    state = "accepted" if phase.get("acceptance") and present(sidecar("completed")) else "stopped"
+                elif uncertain:
+                    state = "effect_unknown"
+                elif wait and time.time()*1000 < wait["expiresAt"] and not present(sidecar("wait-end")):
+                    state = "waiting_decision"
+                else:
+                    state = "running" if live else "stopped"
+                row = {"id": key, "generation": 1, "kind": "durable", "state": state,
+                       "specialist": "Durable Hub", "phase": phase.get("phase"), "readOnly": True, "children": []}
+                if state == "accepted":
+                    row["revision"] = phase["acceptance"]["revision"]
+                rows.append(row)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+    except OSError:
+        pass
+    return rows
+
+
 def tasks_for_pane(pane_id, env=None, monitor=None):
     result = _monitor_tasks_for_pane(pane_id, env, monitor)
-    rows = _decision_rows(pane_id, env)
+    rows = _decision_rows(pane_id, env) + _durable_rows(pane_id, env)
     if rows:
         return {"available": True, "reason": "", "tasks": result["tasks"] + rows}
     return result

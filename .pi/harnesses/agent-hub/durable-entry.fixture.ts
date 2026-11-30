@@ -15,8 +15,8 @@ import { commandPath, digest, receiptPath } from "./durable-entry-store.ts";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel'=false) {
-	const panelMode=crash==='panel'||crash==='panel-cancel';
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding'=false) {
+	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tmpdir(), "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
 	const agentDir = join(dir, "agent");
@@ -31,7 +31,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	writeFileSync(join(cwd, ".pi/damage-control-rules.yaml"), "zeroAccessPaths: [protected.txt]\n");
 	writeFileSync(join(cwd, "safe.txt"), "SAFE-SOURCE-FIXTURE");
 	writeFileSync(join(cwd, "protected.txt"), "NEVER-TRANSMIT-FIXTURE");
-	let allowReply = crash === 'before' || crash === 'result';
+	let allowReply = crash === 'batch' || crash === 'stale' || crash === 'before' || crash === 'result';
 	const calls: { messages: unknown; pid: string | undefined; tools: unknown }[] = [];
 	const server = createServer(async (req, res) => {
 		if (req.method !== "POST" || req.url !== "/v1/chat/completions") { res.writeHead(404).end(); return; }
@@ -64,9 +64,14 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	} } }));
 	const preload = join(dir, "fixture-fetch.mjs");
 	writeFileSync(preload, `
-import {appendFileSync} from 'node:fs';
+import {appendFileSync,readFileSync,writeFileSync} from 'node:fs';
+if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash==='journal'}) {
+ const journal=readFileSync(${JSON.stringify(join(dir,'journal-path'))},'utf8');
+ writeFileSync(${JSON.stringify(join(dir,'journal-at-host-entry'))},readFileSync(journal));
+}
 if (process.argv[1]?.endsWith('/durable-entry-host.ts')) appendFileSync(${JSON.stringify(join(dir,'host-starts'))}, String(process.pid)+'\\n');
-if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash === 'before' || crash === 'worktree'} && !process.env.FIXTURE_RECOVERY) process.kill(process.pid,'SIGKILL');
+if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash === 'stale'} && (await import('node:fs')).readFileSync(${JSON.stringify(join(dir,'host-starts'))},'utf8').trim().split('\\n').length===1) process.kill(process.pid,'SIGKILL');
+if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash === 'before' || crash === 'worktree' || crash === 'journal' || crash === 'missing-binding'} && !process.env.FIXTURE_RECOVERY) process.kill(process.pid,'SIGKILL');
 if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${JSON.stringify(crash)} === 'result') {
  const fs=(await import('node:fs')).default, unlink=fs.unlinkSync;
  fs.unlinkSync=path=>{ if(String(path).endsWith('/active.json')) process.kill(process.pid,'SIGKILL'); return unlink(path); };
@@ -148,7 +153,7 @@ globalThis.fetch = (input, init) => {
 		const screen = (name: string) => tmux("capture-pane", "-p", "-t", name);
 		const wait = (name: string, marker: string) => until(() => screen(name).includes(marker) || undefined, () => screen(name));
 		const enter = (text: string) => { tmux("send-keys", "-t", "live", "-l", text); tmux("send-keys", "-t", "live", "Enter"); };
-		launch("live", "short-question-one");
+		launch("live", "short-question-one", "short-question-two");
 		stopTerminal = () => tmux("kill-server");
 		allowReply = true;
 		// Unknown project trust is denied by default by the SDK owner.
@@ -156,7 +161,8 @@ globalThis.fetch = (input, init) => {
 		const id = screen("live").match(/--hub-durable-session\s+([a-f0-9-]{36})/)![1];
 		await wait("live", "result: fixture-original-1");
 		assert.match(JSON.stringify(calls[0].messages), /short-question-one/);
-		enter("short-question-two"); await wait("live", "result: fixture-original-2");
+		await wait("live", "result: fixture-original-2");
+        assert.equal(calls.length,2); assert.match(JSON.stringify((calls[1].messages as unknown[]).at(-1)),/short-question-two/);
 		enter("/hub-compact"); await wait("live", "fixture-original-3");
 		const rows = (name: string) => screen(name).split("\n").map(s => s.trim()).filter(s => /^(input|result|compaction):/.test(s));
 		const live = rows("live");
@@ -208,6 +214,16 @@ globalThis.fetch = (input, init) => {
 		return;
 	}
 
+    if(crash==='batch') {
+        const bin=join(dir,'bin'); mkdirSync(bin); symlinkSync(fileURLToPath(new URL('./bundle/cli.js',import.meta.resolve('@earendil-works/pi-coding-agent'))),join(bin,'pi'));
+        for(const [flags,input] of [[['--print','batch print'],''],[['--mode','json','batch json'],''],[[],'batch pipe']] as [string[],string][]) {
+            const child=spawn('just',['fleet','hub','--model','fixture/offline',...flags],{cwd,env:{PATH:`${bin}:${process.env.PATH}`,HOME:dir,PI_CODING_AGENT_DIR:agentDir,PI_OFFLINE:'1',NODE_OPTIONS:`--import=${preload}`}});
+            const done=once(child,'close'); let out='',err=''; child.stdout.on('data',d=>out+=d); child.stderr.on('data',d=>err+=d); child.stdin.end(input);
+            const count=calls.length; assert.equal((await done)[0],0,err); assert.equal(calls.length,count+1,err);
+            assert.match(out,new RegExp(`fixture-original-${count+1}`)); assert.match(JSON.stringify(calls[count].messages),new RegExp(input||flags.at(-1)!));
+        }
+        return;
+    }
 	if(crash==='decision'||crash==='expiry'||panelMode) {
         allowReply=true;
         const ui=open(); const sid=(await message(ui,'hub-durable-session')).details.sessionId;
@@ -219,6 +235,24 @@ globalThis.fetch = (input, init) => {
           const state=()=>panel('wT:p1').tasks.find((r:any)=>r.id===wait.details.decisionId)?.state;
           assert.equal(state(),'waiting_decision');
           const row=join(dir,'m','decision-'+digest('test\0wT:p1'),wait.details.decisionId+'.json');
+          const key=digest(wait.details.requestId);
+          const durableState=()=>panel('wT:p1').tasks.find((r:any)=>r.id===key)?.state;
+          assert.equal(durableState(),'waiting_decision');
+          if (crash==='request-cancel') {
+            const observer=open('--hub-durable-session',sid);
+            await message(observer,'hub-durable-wait');
+            const starts=readFileSync(join(dir,'host-starts'),'utf8');
+            await observer.rpc('prompt',{message:'/hub-cancel '+wait.details.requestId});
+            const cancelling=await until(()=>observer.events.find(e=>e.message?.customType==='hub-durable-state'&&e.message.details.state==='cancelling'),observer.diagnostics);
+            assert.equal(cancelling.message.details.requestId,wait.details.requestId);
+            ui.answer(dialog.id,'Allow once');
+            await until(()=>durableState()==='stopped',observer.diagnostics);
+            const stopped=await until(()=>observer.events.find(e=>e.message?.customType==='hub-durable-state'&&e.message.details.state==='stopped'),observer.diagnostics);
+            assert.equal(stopped.message.details.requestId,wait.details.requestId);
+            assert.equal(calls.length,1);
+            assert.equal(readFileSync(join(dir,'host-starts'),'utf8'),starts);
+            return;
+          }
           if (crash==='panel-cancel') {
             const observer=open('--hub-durable-session',sid); await message(observer,'hub-durable-wait');
             await observer.rpc('prompt',{message:'/hub-cancel-decision '+wait.details.decisionId});
@@ -251,23 +285,56 @@ globalThis.fetch = (input, init) => {
         await message(ui,'hub-durable-result','fixture-original-2');
         assert.equal(calls.length,2); return;
     }
-    if (crash === 'before' || crash === 'result' || crash === 'worktree') {
+    if (crash === 'journal' || crash === 'stale' || crash === 'before' || crash === 'result' || crash === 'worktree' || crash === 'missing-binding') {
 		const ui=open(); const id=(await message(ui,'hub-durable-session')).details.sessionId;
+		if(crash==='journal') writeFileSync(join(dir,'journal-path'),(await ui.rpc('get_state')).sessionFile);
 		await ui.rpc('prompt',{message:'Apply fixture operation once'});
 		const startsPath=join(dir,'host-starts');
 		const pid=await until(()=>existsSync(startsPath)?Number(readFileSync(startsPath,'utf8').trim()):undefined);
 		await until(()=>{try{process.kill(pid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return true;throw e;}});
 		const rootDir=join(agentDir,'fleet-durable'); const store=join(rootDir,readdirSync(rootDir)[0]);
 		const key=readdirSync(store).find(path=>path.endsWith('.command.json'))!.split('.')[0];
-		assert.equal(existsSync(receiptPath(store,key)),crash==='result');
+		const admitted = JSON.parse(readFileSync(commandPath(store,key),'utf8'));
+        assert.match(admitted.fleetTask.taskId, /^[0-9a-f-]{36}$/);
+        assert.match(admitted.fleetTask.inputRevision, /^[0-9a-f]{64}$/);
+        assert.equal(digest(admitted.requestId), key);
+        if(crash==='journal') {
+        const links = readFileSync(join(dir,'journal-at-host-entry'), 'utf8').trim().split('\n').map(line=>JSON.parse(line))
+            .filter(row => row.type === 'custom' && row.customType === 'agent-hub-durable-submission');
+        assert.deepEqual(links.map(row => row.data), [{...admitted.fleetTask, requestId:admitted.requestId,
+            inputDigest:admitted.inputDigest, worktreeIdentity:admitted.worktreeIdentity, fleetPhase:admitted.fleetPhase}]);
+        assert.equal(admitted.fleetPhase.phase, 'classify-risk');
+        assert.ok(admitted.fleetPhase.budgetTier);
+        await ui.stop(); const attached=open('--hub-durable-session',id);
+        const found=await message(attached,'hub-durable-binding'); assert.deepEqual(found.details,{entryId:links[0].id,journalSessionId:admitted.journalSessionId,...links[0].data});
+        assert.equal(readFileSync(startsPath,'utf8').trim(),String(pid)); assert.equal(calls.length,0); assert.equal(existsSync(join(dir,'effect.journal')),false); return;
+        }
+        assert.equal(existsSync(receiptPath(store,key)),crash==='result');
 		await ui.stop(); const observer=open('--hub-durable-session',id);
 		await message(observer,'hub-durable-session'); await observer.rpc('get_state');
 		if(crash==='result') await message(observer,'hub-durable-result','fixture-original-1');
 		assert.equal(readFileSync(startsPath,'utf8').trim(),String(pid));
 		assert.equal(calls.length,crash==='result'?1:0);
-		const restarts=Array.from({length:2},()=>spawn(process.execPath,[join(root,'.pi/harnesses/agent-hub/durable-entry-host.ts'),store,key],{cwd:crash==='worktree'?dir:cwd,env:{HOME:dir,PI_CODING_AGENT_DIR:agentDir,PI_OFFLINE:'1',FIXTURE_RECOVERY:'1',NODE_OPTIONS:`--import=${preload}`},stdio:'ignore'}));
+        if(crash==='stale') {
+            await observer.rpc('prompt',{message:'Run only the newer operation'});
+            await message(observer,'hub-durable-result','fixture-original-1');
+            assert.equal(calls.length,1); assert.match(JSON.stringify(calls[0].messages),/Run only the newer operation/);
+        }
+		if (crash==='missing-binding') {
+            const file=admitted.fleetJournalFile;
+            writeFileSync(file,readFileSync(file,'utf8').split('\n').filter(line=>!line.includes('agent-hub-durable-submission')).join('\n'));
+        }
+        const restarts=Array.from({length:2},()=>spawn(process.execPath,[join(root,'.pi/harnesses/agent-hub/durable-entry-host.ts'),store,key],{cwd:crash==='worktree'?dir:cwd,env:{HOME:dir,PI_CODING_AGENT_DIR:agentDir,PI_OFFLINE:'1',FIXTURE_RECOVERY:'1',NODE_OPTIONS:`--import=${preload}`},stdio:'ignore'}));
 		assert.deepEqual(await Promise.all(restarts.map(async p=>(await once(p,'exit'))[0])),[0,0]);
-		if (crash==='worktree') {
+        if(crash==='stale') {
+            assert.equal(JSON.parse(readFileSync(receiptPath(store,key),'utf8')).failure,'superseded_or_unordered');
+            assert.equal(calls.length,1); assert.equal(readFileSync(join(dir,'effect.journal'),'utf8'),'applied\n'); return;
+        }
+		if (crash==='missing-binding') {
+            assert.equal(JSON.parse(readFileSync(receiptPath(store,key),'utf8')).failure,'fleet_submission_binding_missing');
+            assert.equal(calls.length,0); assert.ok(!existsSync(join(dir,'effect.journal'))); return;
+        }
+        if (crash==='worktree') {
 			assert.equal(JSON.parse(readFileSync(receiptPath(store,key),'utf8')).failure,'worktree_identity_mismatch');
 			assert.equal(calls.length,0); assert.ok(!existsSync(join(dir,'effect.journal'))); return;
 		}
@@ -286,6 +353,9 @@ globalThis.fetch = (input, init) => {
         assert.equal(effect(),'applied\n'); assert.ok(!existsSync(receiptPath(store,key)));
         process.kill(pid,'SIGKILL');
         await until(()=>{try{process.kill(pid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return true;throw e;}});
+        // Simulate reuse by an existing process whose instance differs from the recorded host.
+        const ownerFile=join(store,`${key}.owner.json`); const owner=JSON.parse(readFileSync(ownerFile,'utf8'));
+        writeFileSync(ownerFile,JSON.stringify({...owner,pid:process.pid,instance:'old-boot:1'}));
         await ui.stop();
         const attached=open('--hub-durable-session',id); await message(attached,'hub-durable-session');
         await message(attached,'hub-durable-admission');

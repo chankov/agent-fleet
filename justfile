@@ -100,8 +100,9 @@ default:
 #   just fleet help
 #
 # Unified guarded Pi, Hub, peers, lifecycle, and conductor entry point.
+[positional-arguments]
 fleet *args:
-    @{{node_ts}} .pi/agent-fleet/scripts/fleet.ts {{args}}
+    @{{node_ts}} .pi/agent-fleet/scripts/fleet.ts "$@"
 
 # Headless workflows plus `flow cleanup` / `flow merge` Worktrunk branch maintenance.
 # Exits 0 accepted/success; 1 rejected/failed; 2 invalid/unknown; 3 refused start.
@@ -128,8 +129,9 @@ _fleet-peer name *args:
 # Hidden Hub launcher. Agent Hub re-loads Damage Control into every native
 # specialist, researcher, and nested delegate even though children use
 # --no-extensions. `solo=true` disables only the embedded coms layer.
+[positional-arguments]
 _fleet-hub solo="false" browser="false" voice="false" all_extensions="false" *args:
-    discovery="--no-extensions"; if [ "{{all_extensions}}" = "true" ]; then discovery=""; fi; browser_ext=""; if [ "{{browser}}" = "true" ]; then browser_ext="{{fleet_browser_extension}}"; fi; voice_ext=""; if [ "{{voice}}" = "true" ]; then voice_ext="{{fleet_voice_extension}}"; fi; solo_flag=""; if [ "{{solo}}" = "true" ]; then solo_flag="--solo"; fi; {{node_ts}} .pi/agent-fleet/scripts/pi-session.ts $discovery {{fleet_core_extensions}} -e .pi/harnesses/agent-hub/index.ts $browser_ext $voice_ext $solo_flag {{args}}
+    discovery="--no-extensions"; if [ "{{all_extensions}}" = "true" ]; then discovery=""; fi; browser_ext=""; if [ "{{browser}}" = "true" ]; then browser_ext="{{fleet_browser_extension}}"; fi; voice_ext=""; if [ "{{voice}}" = "true" ]; then voice_ext="{{fleet_voice_extension}}"; fi; solo_flag=""; if [ "{{solo}}" = "true" ]; then solo_flag="--solo"; fi; shift 4; {{node_ts}} .pi/agent-fleet/scripts/pi-session.ts $discovery $solo_flag {{fleet_core_extensions}} -e .pi/harnesses/agent-hub/index.ts $browser_ext $voice_ext "$@"
 
 # Repair the active standalone Linux Codex release after a group-writable installation.
 _fleet-fix-codex-permissions:

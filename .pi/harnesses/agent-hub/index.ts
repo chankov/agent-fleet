@@ -265,9 +265,9 @@ function resolveTaskTriageTestTransport(): JevTransport | undefined {
 import { createDurableEntry, type SubmissionReadFactory } from "./durable-entry.ts";
 
 export default function (extensionApi: ExtensionAPI) { return registerHub(extensionApi); }
-export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFactory, hostScript?: string) {
+export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFactory, hostScript?: string, persistBinding?: (binding:unknown)=>void) {
 	const durable = process.env.AGENT_FLEET_HUB_DURABLE === "1"
-		? createDurableEntry(extensionApi, async () => { await assessHubInput(); return buildHubSystemPrompt().systemPrompt; }, grant, hostScript)
+		? createDurableEntry(extensionApi, async () => { await assessHubInput(); return buildHubSystemPrompt().systemPrompt; }, grant, hostScript, () => accessTaskIdentity(), persistBinding, () => durableFleetPhase(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() })))
 		: undefined;
 	const pi = durable?.api ?? extensionApi;
 	pi.registerFlag("hub-durable-session", { description: "Reattach a Durable Hub session by id", type: "string" });
@@ -524,9 +524,21 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	let transitionHintDelivered = false;
 	let transitionBatchRefused = false;
 	const processBlock = () => processPersistenceBlocked ? { reason: "process_state_corrupt", message: "Process persistence is blocked; dependent effects remain refused. Ask the human to run /af-task-triage-recover for a checked in-session append/readback; if it refuses, inspect or resume a valid session. Never edit session JSONL or reset obligations." } : pendingTaskTransition ? { reason: "task_transition_pending", message: taskTransitionRecoveryHint } : null;
+	function durableFleetPhase(state: ProcessObligationState, verdict: ProcessVerdict) {
+		const revision = state.acceptance.revision;
+		const evidenceRef = verdict.obligations.acceptance.evidenceRef;
+		return {
+			phase: verdict.currentStage,
+			budgetTier: verdict.budgetTier,
+			...(verdict.accepted && !processBlock() && revision && revision !== "unavailable" && evidenceRef && evidenceRef === state.acceptance.evidenceRef
+				? { acceptance: { revision, evidenceRef } } : {}),
+		};
+	}
 	const persistProcessVerdict = (state: ProcessObligationState, verdict: ProcessVerdict) => {
 		try { pi.appendEntry("agent-hub-process-state", processAuditRecord(state, verdict)); }
-		catch { processPersistenceBlocked = true; }
+		catch { processPersistenceBlocked = true; return; }
+		try { durable?.recordFleetPhase(durableFleetPhase(state, verdict)); }
+		catch { /* Projection failure never changes the authoritative verdict. */ }
 	};
 	// Duplicate-dispatch guard: fingerprints of (agent, task) already dispatched
 	// THIS turn. Auto-research resumes and /af-agents-restart call dispatchAgent

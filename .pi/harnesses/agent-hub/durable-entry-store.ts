@@ -1,11 +1,16 @@
+import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, lstatSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ModelThinkingLevel, UserMessage, Usage } from "@earendil-works/pi-ai";
 import type { UsageState } from "@earendil-works/pi-durable";
 
 export interface HubDurableCommand {
 	requestId: string;
+	journalSessionId?: string;
+	fleetJournalFile?: string;
+	fleetTask?: { taskId: string; inputRevision: string };
+	fleetPhase?: FleetPhase;
 	worktreeIdentity: string;
 	compact?: { keepRecentTokens?: number };
 	inputDigest: string;
@@ -22,7 +27,7 @@ export interface CompactProjection { head: number; summary: string; retained: nu
 export type HubDurableReceipt = (
 	| { submissionId: number; inputEntry?: number; answerEntry?: number; text: string; usage: Usage; conversationUsage: UsageState }
 	| { submissionId: number; summary: string; conversationUsage: UsageState }
-	| { submissionId?: number; inputEntry?: number; failure: string }) & { projection?: CompactProjection };
+	| { submissionId?: number; inputEntry?: number; failure: string; conversationUsage?: UsageState }) & { projection?: CompactProjection };
 
 export function digest(value: string): string {
 	return createHash("sha256").update(value).digest("hex");
@@ -68,5 +73,84 @@ export function publishRecord(path: string, value: unknown): boolean {
 export function commandPath(dir: string, key: string): string { return join(dir, `${key}.command.json`); }
 export function receiptPath(dir: string, key: string): string { return join(dir, `${key}.receipt.json`); }
 
+export interface FleetPhase {
+	phase: string;
+	budgetTier: string;
+	acceptance?: { revision: string; evidenceRef: string };
+}
+
+export function fleetBinding(command: HubDurableCommand) {
+	return { ...command.fleetTask, requestId: command.requestId, inputDigest: command.inputDigest, worktreeIdentity: command.worktreeIdentity };
+}
+
+export function findFleetBinding(file: string, command: HubDurableCommand) {
+	if (!command.fleetTask) return undefined;
+	let journal: string;
+	try { journal = readFileSync(file, "utf8"); }
+	catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
+	const rows = journal.split("\n").flatMap(line => {
+		try { return [JSON.parse(line)]; } catch { return []; }
+	});
+	if (rows[0]?.type !== "session" || rows[0]?.id !== command.journalSessionId) return undefined;
+	return rows.reverse().find(row => row.type === "custom" && row.customType === "agent-hub-durable-submission" &&
+		Object.entries(fleetBinding(command)).every(([key, value]) => row.data?.[key] === value));
+}
+
+export function writeFleetPhase(dir: string, key: string, phase: FleetPhase): void {
+	const path = join(dir, `${key}.phase.json`);
+	const tmp = `${path}.${randomUUID()}.tmp`;
+	writeFileSync(tmp, JSON.stringify(phase), { flag: "wx", mode: 0o600, flush: true });
+	try { renameSync(tmp, path); }
+	catch (error) { unlinkSync(tmp); throw error; }
+}
+
+export function readFleetPhase(dir: string, key: string): FleetPhase | undefined {
+	return readRecord<FleetPhase>(join(dir, `${key}.phase.json`));
+}
+
+export function cancelPath(dir: string, key: string): string { return join(dir, `${key}.cancel.json`); }
+export function stoppedPath(dir: string, key: string): string { return join(dir, `${key}.stopped.json`); }
+
+export type DurableState = "running" | "waiting_decision" | "cancelling" | "stopped" | "effect_unknown" | "accepted";
+
+export function durableState(dir: string, key: string, result: HubDurableReceipt | undefined, fleetPhase: FleetPhase | undefined): DurableState {
+	const owner = readRecord<{ pid: number; instance: string | null }>(join(dir, `${key}.owner.json`));
+	const live = owner?.instance && owner.instance === processInstance(owner.pid);
+	const uncertain = !live && (owner || readRecord(join(dir, "active.json")) === key);
+	if (readRecord(stoppedPath(dir, key))) return "stopped";
+	if (readRecord(cancelPath(dir, key))) return result ? "stopped" : uncertain ? "effect_unknown" : "cancelling";
+	if (result) return !("failure" in result) && fleetPhase?.acceptance ? "accepted" : "stopped";
+	if (uncertain) return "effect_unknown";
+	const wait = readRecord<{ expiresAt: number }>(join(dir, `${key}.wait.json`));
+	if (wait && Date.now() < wait.expiresAt && !readRecord(join(dir, `${key}.wait-end.json`))) return "waiting_decision";
+	return live ? "running" : "stopped";
+}
+
 export type HostAdmission = { submissionId: number } | { compactionTaskId: number };
 export function admissionPath(dir: string, key: string): string { return join(dir, `${key}.admission.json`); }
+
+// Reservation precedes command publication. Its stable rowid orders concurrent
+// UIs independently of wall clocks; gaps from interrupted publication are inert.
+export function reserveCommand(dir: string, key: string): boolean {
+ const db = new DatabaseSync(join(dir, 'order.sqlite'));
+ try {
+  db.exec('PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS commands (generation INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, activated INTEGER NOT NULL DEFAULT 0)');
+  return db.prepare('INSERT OR IGNORE INTO commands(key) VALUES (?)').run(key).changes === 1;
+ } finally { db.close(); }
+}
+// Caller holds the session-wide host lock. Commit before any external work.
+export function claimGeneration(dir: string, key: string): boolean {
+ const db = new DatabaseSync(join(dir,'order.sqlite'));
+ try {
+  db.exec('PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS commands (generation INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, activated INTEGER NOT NULL DEFAULT 0)');
+  return db.prepare('UPDATE commands SET activated=1 WHERE key=? AND generation >= (SELECT coalesce(max(generation),0) FROM commands WHERE activated=1)').run(key).changes === 1;
+ } finally { db.close(); }
+}
+export function processInstance(pid: number): string | null {
+ try {
+  const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  const fields = stat.slice(stat.lastIndexOf(')')+2).split(' ');
+  if (['Z','X'].includes(fields[0]) || !/^\d+$/.test(fields[19])) return null;
+  return readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim()+':'+fields[19];
+ } catch { return null; }
+}
