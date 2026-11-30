@@ -1,5 +1,12 @@
 # Agent Fleet changelog
 
+## 2.3.2
+
+### Patch Changes
+
+- f0fc086: Give Agent Hub turns started by a custom message the Hub operator prompt. Pi 1.1.0 skips `before_agent_start` for `pi.sendMessage(..., { triggerTurn: true })`, so coms inbound, context continuation, Hermes watchdog, handoff, compound learning, restart, poll and debate turns ran on Pi's base prompt. The Hub now projects the same operator prompt onto those requests and runs the same task-clock, history and turn-budget start for them, without a mid-run tool loadout change.
+- a53107c: Close wide independent reviews using revision-bound runtime evidence for the declared checks. Reuse valid receipts, identify the outstanding commands before dispatch, and report an accepted current-state review explicitly. On Linux, run declared Cargo acceptance tests in the configured isolated review environment.
+
 ## 2.3.1
 
 ### Patch Changes
