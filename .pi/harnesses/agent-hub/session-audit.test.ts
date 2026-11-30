@@ -361,3 +361,17 @@ test("goal audit lists each human and Hub transition once, without the condition
  assert.doesNotMatch(text, /PRIVATE_CONDITION|PRIVATE_ROW|PRIVATE_PEER|sk-secret-value/);
  assert.match(goals[1].explanation ?? "", /^The operator paused: needs a /);
 });
+
+test("goal audit ends a live goal when a newer confirmed goal replaces it", async t => {
+ const { createGoalRecord, pausedGoal } = await import("./goal.ts");
+ const sessionDir = fixture(t);
+ const rows = [{ id: "AF-1", tag: "test", text: "x", source: "s", status: "open" as const }];
+ const first = createGoalRecord({ goalId: "goal-a", taskId: "task-1", condition: "A", source: { kind: "prompt", label: "human prompt" }, assertions: rows, now: 1 });
+ const second = createGoalRecord({ goalId: "goal-b", taskId: "task-1", condition: "B", source: { kind: "command", label: "/af-goal --ledger" }, assertions: rows, now: 5 });
+ const entries = [first, pausedGoal({ ...first, continuations: 2 }, "human", "x", 3), second].map(data => ({ type: "custom", customType: "agent-hub-goal", data }));
+ const goals = buildSessionAudit({ entries, sessionDir }).events.filter(event => event.kind === "goal");
+ assert.deepEqual(goals.map(event => [event.requestId, event.status]), [["goal-a", "goal_activated"], ["goal-a", "goal_paused"], ["goal-a", "goal_replaced"], ["goal-b", "goal_activated"]]);
+ assert.equal(goals[2].goal?.continuations, 2);
+ const ended = [first, { ...first, status: "achieved" as const }, second].map(data => ({ type: "custom", customType: "agent-hub-goal", data }));
+ assert.deepEqual(buildSessionAudit({ entries: ended, sessionDir }).events.filter(event => event.kind === "goal").map(event => event.status), ["goal_activated", "goal_achieved", "goal_activated"], "an ended goal is not replaced again");
+});

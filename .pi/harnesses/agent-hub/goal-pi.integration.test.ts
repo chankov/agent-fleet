@@ -9,7 +9,7 @@
 //  - an aborted run settles with aborted: true;
 //  - two requests in one settle both run, and a request from a later settle can run
 //    before an earlier one. A shared "turn already requested" flag prevents both.
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -79,9 +79,10 @@ type ProbeEvent = Record<string, any> & { event: string };
 type Transport = "custom" | "user";
 type Scenario = "plain" | "abort" | "competing-naive" | "competing-arbiter";
 
-function run(transport: Transport, scenario: Scenario): ProbeEvent[] {
+function run(t: TestContext, transport: Transport, scenario: Scenario): ProbeEvent[] {
 	const dir = mkdtempSync(join(tmpdir(), "goal-probe-"));
-	try {
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	{
 		mkdirSync(join(dir, "agent"));
 		writeFileSync(join(dir, "package.json"), '{"type":"module"}');
 		writeFileSync(join(dir, "probe.ts"), fixture);
@@ -97,15 +98,15 @@ function run(transport: Transport, scenario: Scenario): ProbeEvent[] {
 		assert.equal(result.status, 0, result.stderr);
 		const file = join(dir, "events.jsonl");
 		return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line) as ProbeEvent) : [];
-	} finally { rmSync(dir, { recursive: true, force: true }); }
+	}
 }
 
 const pick = (events: ProbeEvent[], name: string) => events.filter(e => e.event === name);
 const modelInputs = (events: ProbeEvent[]) => pick(events, "provider").map(e => e.lastText);
 
-test("each request from agent_settled starts exactly one run, invisible to Pi's queue API", () => {
+test("each request from agent_settled starts exactly one run, invisible to Pi's queue API", t => {
 	for (const transport of ["custom", "user"] as const) {
-		const events = run(transport, "plain"), trace = JSON.stringify(events);
+		const events = run(t, transport, "plain"), trace = JSON.stringify(events);
 		assert.equal(pick(events, "goal_request").length, 2, trace);
 		assert.equal(pick(events, "agent_start").length, 3, trace);
 		assert.deepEqual(modelInputs(events), ["Start the goal probe.", "GOAL_CONTINUE_1", "GOAL_CONTINUE_2"], trace);
@@ -113,33 +114,33 @@ test("each request from agent_settled starts exactly one run, invisible to Pi's 
 	}
 });
 
-test("a custom-message run skips before_agent_start and loses the forced system prompt", () => {
-	const events = run("custom", "plain"), trace = JSON.stringify(events);
+test("a custom-message run skips before_agent_start and loses the forced system prompt", t => {
+	const events = run(t, "custom", "plain"), trace = JSON.stringify(events);
 	assert.equal(pick(events, "before_agent_start").length, 1, trace);
 	assert.deepEqual(pick(events, "turn_start").map(e => e.forcedPrompt), [true, false, false], trace);
 	assert.deepEqual(pick(events, "input").map(e => e.source), ["interactive"], "a custom message is not input");
 });
 
-test("a sendUserMessage run is extension input, runs before_agent_start and keeps the forced prompt", () => {
-	const events = run("user", "plain"), trace = JSON.stringify(events);
+test("a sendUserMessage run is extension input, runs before_agent_start and keeps the forced prompt", t => {
+	const events = run(t, "user", "plain"), trace = JSON.stringify(events);
 	assert.equal(pick(events, "before_agent_start").length, 3, trace);
 	assert.deepEqual(pick(events, "turn_start").map(e => e.forcedPrompt), [true, true, true], trace);
 	assert.deepEqual(pick(events, "input").map(e => [e.source, e.text]), [["interactive", "Start the goal probe."], ["extension", "GOAL_CONTINUE_1"], ["extension", "GOAL_CONTINUE_2"]], trace);
 	assert.deepEqual(pick(events, "provider").map(e => e.lastRole), ["user", "user", "user"], trace);
 });
 
-test("an aborted run settles with aborted: true and nothing more is requested", () => {
-	const events = run("user", "abort"), trace = JSON.stringify(events);
+test("an aborted run settles with aborted: true and nothing more is requested", t => {
+	const events = run(t, "user", "abort"), trace = JSON.stringify(events);
 	assert.equal(pick(events, "abort").length, 1, trace);
 	assert.deepEqual(pick(events, "settled").map(e => e.aborted), [false, true], trace);
 	assert.equal(pick(events, "skip").filter(e => e.reason === "aborted").length, 1, trace);
 	assert.equal(pick(events, "agent_start").length, 2, trace);
 });
 
-test("two requests in one settle both run, out of order; a shared requested flag keeps one", () => {
-	const naive = run("user", "competing-naive");
+test("two requests in one settle both run, out of order; a shared requested flag keeps one", t => {
+	const naive = run(t, "user", "competing-naive");
 	assert.deepEqual(modelInputs(naive), ["Start the goal probe.", "PEER_TURN", "GOAL_CONTINUE_2", "GOAL_CONTINUE_1"], JSON.stringify(naive));
-	const arbiter = run("user", "competing-arbiter"), trace = JSON.stringify(arbiter);
+	const arbiter = run(t, "user", "competing-arbiter"), trace = JSON.stringify(arbiter);
 	assert.equal(pick(arbiter, "skip").filter(e => e.reason === "turn_already_requested").length, 1, trace);
 	assert.deepEqual(modelInputs(arbiter), ["Start the goal probe.", "PEER_TURN", "GOAL_CONTINUE_1", "GOAL_CONTINUE_2"], trace);
 });

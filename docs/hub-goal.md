@@ -18,7 +18,8 @@ Every way of setting a goal ends in the same single confirmation:
 
 The confirmation is one question with two options:
 
-- It shows the condition, the source, every checklist row and which goal it replaces, if any.
+- It shows the whole condition, the source, every checklist row in full and which goal it replaces, if any.
+- A checklist that cannot be stored (duplicate ids, an id over 256 characters) is refused before you are asked.
 - A request from outside the Hub (a peer or a Codex instruction) adds a line that it did not come from you.
 - It uses the same question channel as `ask_user`, so the answer can also come remotely where that is set up.
 - Only a correlated "Yes" for the same task and the same checklist activates the goal.
@@ -65,19 +66,22 @@ The goal step runs last in `agent_settled`, after peer settlement, context press
 
 1. The task changed → the goal is **superseded**.
 2. A confirmed row was removed or edited → **paused** (`checklist changed`).
-3. The goal is met → **achieved**, even while paused.
+3. The goal is met → **achieved**, even while paused. A goal paused because its checklist changed is the exception: it completes only on a checklist you confirmed.
 4. The goal is paused → nothing more.
 5. The run was aborted (Esc, an abort, the watchdog) → **paused** (`interrupted`).
-6. The goal's previous follow-up has not started yet → wait.
+6. The goal's previous follow-up has not started yet, or context compaction is pending or running → wait.
 7. A hold → **paused** (`blocked`), naming what lifts it. Holds are:
    - the task identity is not established;
    - process persistence is blocked;
    - a task transition is pending;
    - an external blocker awaits confirmation;
    - an operation awaits `/af-recover`.
-8. Only `?` rows are left → **paused** (`needs you`).
-9. Two Hub-started turns in a row changed no row, process obligation or revision → **paused** (`no recorded progress`).
-10. Otherwise → one follow-up turn; the count goes into the journal.
+8. The current revision cannot be observed (not a Git repository, or a snapshot gap) → **paused** (`blocked`), since no row can be proven for it.
+9. Only `?` rows are left → **paused** (`needs you`).
+10. Two Hub-started turns in a row changed no row, process obligation or revision → **paused** (`no recorded progress`).
+11. Otherwise → one follow-up turn; the count goes into the journal.
+
+Pi refuses a prompt submitted while compaction runs, before any input handler sees it. So the goal does not send during compaction, and it stops waiting for a follow-up once a compaction ends or you type something.
 
 The follow-up is a user-role message that starts with `[Hub goal — not met]`:
 
@@ -114,6 +118,7 @@ The operator cannot activate, resume, clear or complete a goal.
   - each pause with its reason;
   - resume;
   - achieved, cleared and superseded;
+  - a live goal replaced by a newer confirmed goal;
   - the continuation count.
 
   The condition text and the checklist rows are not part of the audit.

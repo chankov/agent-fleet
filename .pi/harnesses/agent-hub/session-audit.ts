@@ -87,6 +87,7 @@ const GOAL_EXPLANATION: Record<string, string> = {
 	goal_achieved: "Every confirmed row proven for the current revision and the process accepted.",
 	goal_cleared: "Cleared by the human.",
 	goal_superseded: "The task changed.",
+	goal_replaced: "Replaced by a newer human-confirmed goal.",
 };
 const object = (value: unknown): Record<string, any> | null => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : null;
 function readJson(path: string): Record<string, any> | null { try { return object(JSON.parse(readFileSync(path, "utf8"))); } catch { return null; } }
@@ -254,6 +255,14 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
 		if (record.type === GOAL_ENTRY) {
 			const goal = parseGoalRecord(record.data);
 			if (!goal) { unavailable.add("goal_record_integrity"); continue; }
+			// A newly confirmed goal ends the live one it replaces; the journal holds one current goal.
+			for (const [id, prior] of goals) {
+				if (id === goal.goalId || (prior.status !== "active" && prior.status !== "paused")) continue;
+				const ended: GoalRecord = { ...prior, status: "superseded", updatedAt: goal.updatedAt };
+				goals.set(id, ended);
+				add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(prior.taskId), requestId: runtimeId(prior.goalId),
+					status: "goal_replaced", evidence: "available", goal: { goalId: prior.goalId, source: prior.source.kind, continuations: prior.continuations }, explanation: GOAL_EXPLANATION.goal_replaced });
+			}
 			const transition = goalTransition(goals.get(goal.goalId), goal);
 			goals.set(goal.goalId, goal);
 			if (transition) add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(goal.taskId), requestId: runtimeId(goal.goalId),

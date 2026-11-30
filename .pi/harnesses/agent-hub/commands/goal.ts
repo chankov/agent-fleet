@@ -60,8 +60,8 @@ export interface GoalCommandPorts {
 	controller: GoalController;
 	taskId(): string;
 	evaluate(): GoalEvaluation;
-	/** Lease the ledger tools and hand the condition to the operator as a normal turn. */
-	requestFromOperator(condition: string, ctx: ExtensionCommandContext): void;
+	/** Lease the ledger tools and hand the condition to the operator as a normal turn. Returns why it was not sent, or null. */
+	requestFromOperator(condition: string, ctx: ExtensionCommandContext): string | null;
 	/** Why the goal must stay paused (a process hold, an operation awaiting /af-recover), or null. */
 	resumeBlocked(): string | null;
 	/** A goal just became active from a command: evaluate it now if the Hub is idle. */
@@ -73,18 +73,20 @@ export async function handleGoalCommand(args: string | undefined, ctx: Extension
 	const command = parseGoalCommand(args);
 	const goal = ports.store.current();
 	const live = isLiveGoal(goal) && goal.taskId === ports.taskId() ? goal : null;
-	const save = (next: GoalRecord, message: string) => {
-		const saved = ports.store.commit(next);
+	// Pause and clear only remove authority: they take effect even if the journal refuses them.
+	const save = (next: GoalRecord, message: string, adoptOnFailure = false) => {
+		const saved = ports.store.commit(next, { adoptOnFailure });
 		ctx.ui.notify(saved.ok ? message : saved.message, saved.ok ? "info" : "error");
 	};
 	switch (command.kind) {
 		case "status":
 			ctx.ui.notify(goalStatusText(goal, goal && goal.taskId === ports.taskId() ? ports.evaluate() : null, ports.now()), "info");
 			return;
-		case "set":
-			ports.requestFromOperator(command.condition, ctx);
-			ctx.ui.notify("Goal request sent to the operator: it builds the checklist, then asks you to confirm.", "info");
+		case "set": {
+			const refused = ports.requestFromOperator(command.condition, ctx);
+			ctx.ui.notify(refused ?? "Goal request sent to the operator: it builds the checklist, then asks you to confirm.", refused ? "warning" : "info");
 			return;
+		}
 		case "ledger": {
 			const result = await ports.controller.propose({ condition: command.condition, source: { kind: "command", label: "/af-goal --ledger" } }, ctx);
 			if (result.status === "activated") { ctx.ui.notify(goalStatusText(result.goal, ports.evaluate(), ports.now()), "info"); ports.afterActivation?.(ctx); }
@@ -95,7 +97,7 @@ export async function handleGoalCommand(args: string | undefined, ctx: Extension
 		case "pause":
 			if (!live) { ctx.ui.notify("No Hub goal to pause.", "warning"); return; }
 			if (live.status === "paused") { ctx.ui.notify(`The Hub goal is already paused (${PAUSE[live.pause?.reason ?? ""] ?? live.pause?.reason}).`, "info"); return; }
-			save(pausedGoal(live, "human", "Paused with /af-goal pause.", ports.now()), "Hub goal paused. Resume: /af-goal resume");
+			save(pausedGoal(live, "human", "Paused with /af-goal pause.", ports.now()), "Hub goal paused. Resume: /af-goal resume", true);
 			return;
 		case "resume": {
 			if (!live) { ctx.ui.notify("No Hub goal to resume.", "warning"); return; }
@@ -110,7 +112,7 @@ export async function handleGoalCommand(args: string | undefined, ctx: Extension
 		}
 		case "clear":
 			if (!live) { ctx.ui.notify("No Hub goal to clear.", "warning"); return; }
-			{ const { pause: _pause, ...rest } = live; save({ ...rest, status: "cleared", updatedAt: ports.now() }, "Hub goal cleared."); }
+			{ const { pause: _pause, ...rest } = live; save({ ...rest, status: "cleared", updatedAt: ports.now() }, "Hub goal cleared.", true); }
 			return;
 	}
 }

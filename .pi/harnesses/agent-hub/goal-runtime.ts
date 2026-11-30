@@ -193,10 +193,10 @@ function sourceLine(source: GoalSource, bg: boolean): string {
 /** The question the human answers. Exactly two options; the first is the only affirmative. */
 export function goalQuestion(input: { condition: string; source: GoalSource; assertions: readonly Assertion[]; replaces: GoalRecord | null; requestId: string; language: string }): RuntimeQuestion {
 	const bg = bulgarian(input.language);
-	const shown = input.assertions.slice(0, 20).map(a => `- ${a.id} (${a.tag}) ${clip(a.text.replace(/\s+/g, " "), 160)}`);
-	if (input.assertions.length > shown.length) shown.push(bg ? `- … още ${input.assertions.length - shown.length}` : `- … ${input.assertions.length - shown.length} more`);
+	// Everything the record binds is shown in full: the condition and every row.
+	const shown = input.assertions.map(a => `- ${a.id} (${a.tag}) ${a.text.replace(/\s+/g, " ")}`);
 	const context = [
-		`${bg ? "Условие" : "Condition"}: "${clip(input.condition, 600)}"`,
+		`${bg ? "Условие" : "Condition"}: "${input.condition}"`,
 		`${bg ? "Източник" : "Source"}: ${sourceLine(input.source, bg)}`,
 		...(input.source.kind === "peer" || input.source.kind === "codex-instruction"
 			? [bg ? "Заявката идва отвън, не от теб в този терминал. Потвърди само ако ти си я поискал." : "This request came from outside the Hub, not from you in this terminal. Confirm only if you asked for it."] : []),
@@ -241,6 +241,9 @@ export function createGoalController(ports: GoalControllerPorts) {
 			return { status: "refused", reason: "no_checklist", message: "No goal was proposed: the assertion ledger is empty, so there is no checklist to confirm. Turn the condition into sourced assertions with set_assertions (an automated tag with its exact test_command where a check exists; manual or runtime-ui only for what needs a human), then call propose_goal again with the same condition." };
 		}
 		const taskId = ports.taskId(), digest = checklistDigest(assertions), requestId = ports.newId();
+		// The record must be storable before the human is asked, or their Yes is wasted.
+		if (!parseGoalRecord(createGoalRecord({ goalId: requestId, taskId, condition, source: input.source, assertions, now: ports.now() })))
+			return { status: "refused", reason: "invalid_checklist", message: `No goal was proposed: the checklist cannot be stored as a goal (assertion ids must be unique and at most 256 characters; the condition at most ${GOAL_CONDITION_MAX_CHARS} characters). Fix the ledger with set_assertions, then propose again.` };
 		const replaces = isLiveGoal(ports.store.current()) ? ports.store.current() : null;
 		const question = goalQuestion({ condition, source: input.source, assertions, replaces, requestId, language: ports.language() });
 		const controller = new AbortController(), abort = () => controller.abort();
@@ -265,7 +268,7 @@ export type GoalController = ReturnType<typeof createGoalController>;
 
 // ── The loop: settle, continue, recognise its own turn ───────────────────────
 
-export interface GoalLoopState { evaluation: GoalEvaluation; verdict: GoalVerdictInput; fingerprint: string }
+export interface GoalLoopState { evaluation: GoalEvaluation; verdict: GoalVerdictInput; fingerprint: string; revisionObservable: boolean }
 export interface GoalLoopPorts {
 	store: GoalStore;
 	taskId(): string;
@@ -274,6 +277,8 @@ export interface GoalLoopPorts {
 	evaluate(): GoalLoopState;
 	/** A hold that must be lifted elsewhere first, or null. */
 	block(): { reason: string; detail: string } | null;
+	/** Context compaction is pending or running; Pi refuses a prompt sent then. */
+	compacting?(ctx: ExtensionContext): boolean;
 	/** Start the follow-up turn: a user-role message, so the operator prompt applies (goal-pi.integration.test.ts). */
 	send(message: string, ctx: ExtensionContext): void;
 	notify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error"): void;
@@ -318,12 +323,18 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 		if (!isLiveGoal(goal)) return;
 		const state = ports.evaluate();
 		apply(decideGoalSettle({ goal, taskId: ports.taskId(), assertions: ports.assertions(), evaluation: state.evaluation, verdict: state.verdict,
-			fingerprint: state.fingerprint, aborted, goalTurn: wasGoalTurn, outstanding, block: ports.block(), now: ports.now() }), ctx);
+			fingerprint: state.fingerprint, aborted, goalTurn: wasGoalTurn, outstanding, compacting: ports.compacting?.(ctx) === true,
+			revisionObservable: state.revisionObservable, block: ports.block(), now: ports.now() }), ctx);
 	}
 	return {
 		settle,
 		/** A goal that became active while the Hub is idle is evaluated now. */
 		kick(ctx: ExtensionContext): void { if (ctx.isIdle()) settle(ctx, false); },
+		/**
+		 * A compaction finished. Pi refuses a prompt submitted during compaction before
+		 * any input handler runs, so a continuation sent then never reaches onInput.
+		 */
+		compacted(): void { outstanding = false; },
 		/**
 		 * Called from the Hub input handler with the action it chose. Returns the action
 		 * to use: a continuation whose goal is no longer active is dropped here.
@@ -337,9 +348,10 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 				return "continue";
 			}
 			if (source !== "extension") {
-				// The human spoke: what follows is not the goal's own turn, and the
-				// no-progress count starts over.
+				// The human spoke: what follows is not the goal's own turn, the no-progress
+				// count starts over, and a continuation that never arrived is not waited for.
 				if (action === "continue") goalTurn = false;
+				outstanding = false;
 				const goal = ports.store.current();
 				if (isLiveGoal(goal) && goal.unchangedTurns > 0) ports.store.commit({ ...goal, unchangedTurns: 0, updatedAt: ports.now() }, { adoptOnFailure: goal.status === "paused" });
 				ports.humanInput?.();

@@ -73,6 +73,13 @@ function prepare(scene = "plain") {
 	writeFileSync(join(workspace, ".ai/agent-fleet-overrides.md"), "## agent-hub\nwatchdog-system1: off\n", { mode: 0o600 });
 	writeFileSync(join(workspace, "package.json"), '{"type":"module"}');
 	writeFileSync(join(workspace, "probe.ts"), probe);
+	// A goal row can be proven only for an observable revision, so the workspace is a
+	// committed Git repository; the runtime files stay ignored and never move it.
+	writeFileSync(join(workspace, ".gitignore"), "home/\nagent/\n.pi/\nready.json\nevents.ndjson\n");
+	for (const git of [["init", "-q"], ["add", "-A"], ["-c", "user.name=goal-ui", "-c", "user.email=goal-ui@example.invalid", "commit", "-qm", "init"]]) {
+		const result = spawnSync("git", git, { cwd: workspace, encoding: "utf-8" });
+		assert.equal(result.status, 0, `git ${git.join(" ")}: ${result.stderr}`);
+	}
 	const env = { PATH: process.env.PATH, TERM: "xterm-256color", LANG: "C.UTF-8", HOME: join(workspace, "home"), PI_CODING_AGENT_DIR: join(workspace, "agent"),
 		PI_OFFLINE: "1", AGENT_SKILLS_NO_UPDATE_CHECK: "1", GOAL_UI_READY: join(workspace, "ready.json"), GOAL_UI_EVENTS: join(workspace, "events.ndjson"), GOAL_UI_SCENE: scene,
 		NODE_OPTIONS: `--import=${join(root, "bin/test/helpers/system1-no-network.js")}` };

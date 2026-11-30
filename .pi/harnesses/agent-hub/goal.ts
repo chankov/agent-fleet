@@ -8,6 +8,8 @@ import type { ObligationStatus, ProcessVerdict } from "./process-obligations.ts"
 
 export const GOAL_SCHEMA = "agent-fleet.goal/v1" as const;
 export const GOAL_CONDITION_MAX_CHARS = 4000;
+/** Pause details are built from lists and errors; keep them inside the record schema. */
+export const GOAL_PAUSE_DETAIL_MAX_CHARS = 1000;
 
 export type GoalStatus = "active" | "paused" | "achieved" | "cleared" | "superseded";
 export type GoalPauseReason = "interrupted" | "needs_human" | "no_recorded_progress" | "blocked" | "checklist_changed" | "operator_report" | "session_resumed" | "human";
@@ -164,7 +166,8 @@ export function createGoalRecord(input: NewGoalInput): GoalRecord {
 
 /** Pausing never widens authority, so it is the safe direction for any doubt. */
 export function pausedGoal(goal: GoalRecord, reason: GoalPauseReason, detail: string, now: number): GoalRecord {
-	return { ...goal, status: "paused", pause: { reason, detail }, updatedAt: now };
+	const bounded = detail.length > GOAL_PAUSE_DETAIL_MAX_CHARS ? `${detail.slice(0, GOAL_PAUSE_DETAIL_MAX_CHARS - 1)}…` : detail;
+	return { ...goal, status: "paused", pause: { reason, detail: bounded }, updatedAt: now };
 }
 
 // ── After a turn settles (docs/prds/PRD-af-goal.md, 4.2) ─────────────────────
@@ -188,6 +191,10 @@ export interface GoalSettleInput {
 	goalTurn: boolean;
 	/** A continuation was sent and has not started yet. */
 	outstanding: boolean;
+	/** Context compaction is pending or running: a prompt sent now would be refused by Pi. */
+	compacting?: boolean;
+	/** False when the current revision cannot be observed, so no row can be proven for it. */
+	revisionObservable?: boolean;
 	/** A hold that must be lifted elsewhere first, with the command that lifts it. */
 	block: { reason: string; detail: string } | null;
 	now: number;
@@ -223,13 +230,20 @@ export function decideGoalSettle(input: GoalSettleInput): GoalSettleDecision {
 	const goal = input.goal;
 	if (!goal || (goal.status !== "active" && goal.status !== "paused")) return { kind: "none" };
 	if (goal.taskId !== input.taskId) return { kind: "commit", goal: { ...withoutPause(goal), status: "superseded", updatedAt: input.now }, notice: "The Hub goal ended: the task changed." };
-	if (goal.pause?.reason !== "checklist_changed" && checklistChange(goal, input.assertions) === "changed")
+	if (checklistChange(goal, input.assertions) === "changed") {
+		// Nothing completes on a checklist the human has not confirmed.
+		if (goal.pause?.reason === "checklist_changed") return { kind: "none" };
 		return { kind: "commit", goal: pausedGoal(goal, "checklist_changed", "A confirmed checklist row was removed or edited. Confirm the new checklist with /af-goal --ledger.", input.now), notice: "Hub goal paused: the confirmed checklist changed." };
+	}
 	if (input.evaluation.met) return { kind: "commit", goal: { ...withoutPause(goal), status: "achieved", lastFingerprint: input.fingerprint, updatedAt: input.now }, notice: `Hub goal achieved: ${input.evaluation.done}/${input.evaluation.total} proven for the current revision and the process is accepted.` };
 	if (goal.status === "paused") return { kind: "none" };
 	if (input.aborted) return { kind: "commit", goal: pausedGoal(goal, "interrupted", "The turn was interrupted (Esc, an abort or the watchdog). Run /af-goal resume to continue.", input.now), notice: "Hub goal paused: the turn was interrupted. Resume: /af-goal resume" };
-	if (input.outstanding) return { kind: "wait" };
+	if (input.outstanding || input.compacting) return { kind: "wait" };
 	if (input.block) return { kind: "commit", goal: pausedGoal(goal, "blocked", input.block.detail, input.now), notice: `Hub goal paused: ${input.block.detail}` };
+	if (input.revisionObservable === false) {
+		const detail = "The current revision cannot be observed (not a Git repository, or a snapshot gap), so no row can be proven for it. Make the workspace observable, then /af-goal resume.";
+		return { kind: "commit", goal: pausedGoal(goal, "blocked", detail, input.now), notice: `Hub goal paused: ${detail}` };
+	}
 	if (input.evaluation.humanOnly) {
 		const waiting = input.evaluation.open.map(row => row.key).join(", ");
 		return { kind: "commit", goal: pausedGoal(goal, "needs_human", `Waiting for you: ${waiting}. Give the evidence; the goal completes on its own once recorded.`, input.now), notice: `Hub goal waits for you: ${waiting}.` };

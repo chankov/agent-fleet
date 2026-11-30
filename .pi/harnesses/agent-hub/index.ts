@@ -630,6 +630,10 @@ export default function (pi: ExtensionAPI) {
 	let achievedGoalShown: string | null = null;
 	// Whether pause_goal is listed: only while a goal is held for the task.
 	let goalToolsHeld = false;
+	// False until session start has restored the session's own capability state. Before
+	// that, refreshing capabilities would persist a fresh snapshot that the restore then
+	// reads back, losing the saved packs and confirmations.
+	let goalSessionReady = false;
 	// The evaluated goal for painting; refreshed on goal, ledger and process changes and at turn end.
 	let goalViewCache: { view: Omit<GoalViewModel, "elapsedMs">; confirmedAt: number } | null = null;
 	// The task a goal proposal asked the ledger tools for (propose_goal on an empty ledger).
@@ -1364,7 +1368,7 @@ export default function (pi: ExtensionAPI) {
 		const verdict = evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() });
 		const evaluation = evaluateGoal({ assertions, verdict, taskId: noProgress.taskId(), revision,
 			runtimeBlocks: [...(processPersistenceBlocked ? ["process_persistence_blocked"] : []), ...(pendingTaskTransition ? ["task_transition_pending"] : [])] });
-		const state = { evaluation, verdict, fingerprint: goalFingerprint(evaluation.rows, verdict, revision) };
+		const state = { evaluation, verdict, fingerprint: goalFingerprint(evaluation.rows, verdict, revision), revisionObservable: !!revision && revision !== "unavailable" };
 		goalStateMemo = { at: now, key, state };
 		return state;
 	}
@@ -1380,6 +1384,8 @@ export default function (pi: ExtensionAPI) {
 	}
 	const goalLoop = createGoalLoop({
 		store: goalStore, taskId: () => noProgress.taskId(), assertions: () => assertions, evaluate: goalState, block: goalBlock,
+		// Pi refuses a prompt while compaction runs, before any input handler sees it.
+		compacting: ctx => pressureRootState.automaticPending || pressureRootState.automaticRunning || !ctx.isIdle(),
 		send: message => pi.sendUserMessage(message),
 		notify: (ctx, message, level) => { try { ctx.ui.notify(message, level); } catch { /* print mode */ } },
 		humanInput: () => { if (achievedGoalShown) { achievedGoalShown = null; refreshGoalView(); } },
@@ -1397,15 +1403,21 @@ export default function (pi: ExtensionAPI) {
 				rows: evaluation.rows.map(({ key, kind, label, status }) => ({ key, kind, label, status })), done: evaluation.done, total: evaluation.total, continuations: shown.continuations } };
 		}
 		const held = ownTask && isLiveGoal(goal);
-		if (held !== goalToolsHeld) { goalToolsHeld = held; try { workModePolicy.refreshCapabilities(); applyWorkModeTools(); } catch { /* the next turn applies it */ } }
+		if (held !== goalToolsHeld) {
+			goalToolsHeld = held;
+			// At session start the capability step applies the catalog itself (getGoalHeld).
+			if (goalSessionReady) { try { workModePolicy.refreshCapabilities(); applyWorkModeTools(); } catch { /* the next turn applies it */ } }
+		}
 		try { gridUI.updateWidget(); } catch { /* the panel repaints on the next refresh */ }
 	}
 	registerGoalCommand(pi, {
 		store: goalStore, controller: goalController, taskId: () => noProgress.taskId(), evaluate: goalEvaluation, now: () => Date.now(),
 		requestFromOperator: (condition, ctx) => {
+			if (pressureRootState.automaticPending || pressureRootState.automaticRunning) return "Context compaction is running, so the request was not sent. Run /af-goal again when it finishes.";
 			goalLeaseTaskId = noProgress.taskId(); workModePolicy.refreshCapabilities(); applyWorkModeTools();
 			// A user-role turn keeps the operator prompt; a custom message would not (goal-pi.integration.test.ts).
 			if (ctx.isIdle()) pi.sendUserMessage(goalRequestText(condition)); else pi.sendUserMessage(goalRequestText(condition), { deliverAs: "followUp" });
+			return null;
 		},
 		resumeBlocked: () => goalBlock()?.detail ?? null,
 		afterActivation: ctx => goalLoop.kick(ctx),
@@ -2132,7 +2144,8 @@ export default function (pi: ExtensionAPI) {
 		settlePeerTurn: ctx => coms.settleTurn(ctx, { dispatchQueued: false }),
 		settlePressure: ctx => pressureLifecycle.agentSettled(ctx),
 		dispatchQueuedPeerTurn: () => coms.dispatchQueued(),
-		settleGoal: (ctx, aborted) => { goalWatchdogTurn = false; return goalLoop.settle(ctx, aborted); },
+		settleGoal: (ctx, aborted) => goalLoop.settle(ctx, aborted),
+		endGoalTurn: () => { goalWatchdogTurn = false; },
 	});
 	pi.on("before_agent_start", async () => {
 		if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
@@ -2221,6 +2234,8 @@ export default function (pi: ExtensionAPI) {
         if(projection.projected)return {messages:projection.messages};
 	});
 	pi.on("session_compact", async (_event, ctx) => {
+		// A goal continuation submitted during the compaction was refused before input.
+		goalLoop.compacted();
         noProgress.compact(ctx.sessionManager.getEntries());
 		if (!processPersistenceBlocked) persistProcessVerdict(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() }));
 		const result = toolCatalogRuntime.compact({
@@ -2259,7 +2274,7 @@ export default function (pi: ExtensionAPI) {
 			resetAccessApproval: () => {codexControls.resetSession();accessApprovalRouter.reset();permissionRelay.reset();accessEpochs.clear();},
 			terminateResearch: () => { for (const st of researchStates.values()) if (st.proc && st.status === "running") { st.killedByOperator = true; st.proc.kill("SIGTERM"); } },
 			resetResearch: researchRuntime.reset, resetHistory: executionHistory.reset,
-			resetBudgets: () => { hubCapture.reset(); goalStore.reset(); hubTaskText = undefined; restoredTaskInput = undefined; proactiveRuntime = null; proactiveConfig = null; system1Snapshot = normalizeSystem1Config(null);
+			resetBudgets: () => { hubCapture.reset(); goalSessionReady = false; goalStore.reset(); hubTaskText = undefined; restoredTaskInput = undefined; proactiveRuntime = null; proactiveConfig = null; system1Snapshot = normalizeSystem1Config(null);
 			resetAgenticHub(pi); resetDiscoveryHub(pi); proactiveHubDeliveries = 0; taskClock = createTaskClock(); noProgress.prepareSessionRestore(); resetUnknownToolCounterForCurrentTask(); toolCatalogRuntime.restore(catalogSnapshot(getWorkMode(), [])); latestToolCatalogDelta = null; },
 			clearWidgets: _ctx => { fleetUiGeneration++; fleetActions?.reset(); gridUI.dispose(); },
 			closeDelegationWatchers: () => { for (const st of agentStates.values()) { st.delegationsWatcher?.close(); st.delegationsWatcher = undefined; } },
@@ -2459,6 +2474,8 @@ export default function (pi: ExtensionAPI) {
 			workModePolicy.restoreCapabilities({ taskPacks: persistedCapabilities?.taskPacks ?? [], provisional: persistedCapabilities?.provisional ?? [], confirmation: persistedCapabilities?.confirmation ?? {} });
 			resolveIncomingCapabilities("");
 			applyWorkModeTools();
+			// From here a goal change may refresh the catalog; this apply already listed pause_goal if held.
+			goalSessionReady = true;
 			if (pressureLifecycle.observe(_ctx, "session_start") === "compact-now") {
 				setTimeout(() => pressureLifecycle.runCompaction(_ctx, "session_start"), 0);
 			}

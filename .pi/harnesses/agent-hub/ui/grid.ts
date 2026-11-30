@@ -45,12 +45,16 @@ export function createGridUI(deps: GridUIContext) {
 	}
 	/** Agents tick every 500 ms; a goal alone only ages its minute counter. */
 	const GOAL_TICK_MS = 30_000;
+	let timerFast = false;
 	function arm() {
-		if (timer || disposed) return;
+		if (disposed || (timer && timerFast)) return;
 		const now = clock(), rows = snapshot(now);
 		const fast = needsTimer(rows, now);
+		// A slow goal tick gives way as soon as agents need the 500 ms tick.
+		if (timer) { if (!fast) return; cancel(timer); timer = undefined; }
 		if (!fast && !lastGoal) return;
 		const armedEpoch = epoch;
+		timerFast = fast;
 		timer = schedule(() => { timer = undefined; if (disposed || armedEpoch !== epoch) return; const before = lastDisplayKey; refresh(false); if (before !== lastDisplayKey) tui?.requestRender?.(); arm(); }, fast ? 500 : GOAL_TICK_MS);
 	}
 	function displayKey(rows: readonly FleetRow[], now: number): string {
@@ -89,6 +93,7 @@ export function createGridUI(deps: GridUIContext) {
 		epoch++;
 		if (!owner) return;
 		if (timer) { cancel(timer); timer = undefined; }
+		timerFast = false;
 		try { owner.ui.setWidget("agent-running", undefined); } catch {}
 		widgetInstalled = false; tui = undefined;
 		lastRows = []; lastProactive = undefined; lastGoal = null; lastDisplayKey = "";

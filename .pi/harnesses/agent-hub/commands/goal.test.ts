@@ -133,3 +133,30 @@ test("/af-goal resume evaluates the goal at once; a refused resume does not", as
 	await handleGoalCommand("resume", ctx, { store: held.store, controller: {} as never, taskId: () => TASK, evaluate: () => ({}) as never, requestFromOperator() {}, resumeBlocked: () => "a hold", now: () => 1, ...ports });
 	assert.deepEqual([held.store.current()?.status, kicked.length], ["paused", 1]);
 });
+
+test("pause and clear take effect in memory when the journal refuses them; resume does not", async () => {
+	for (const [word, status] of [["pause", "paused"], ["clear", "cleared"]] as const) {
+		let fail = false;
+		const store = createGoalStore({ append: () => { if (fail) throw new Error("disk full"); }, now: () => 1 });
+		store.commit(goal());
+		fail = true;
+		const notes: string[] = [];
+		await handleGoalCommand(word, { ui: { notify: (m: string) => notes.push(m) } } as never, { store, controller: {} as never, taskId: () => TASK, evaluate: () => ({}) as never, requestFromOperator: () => null, resumeBlocked: () => null, now: () => 2 });
+		assert.equal(store.current()?.status, status, word);
+		assert.match(notes[0], /held in memory for this session only/, word);
+	}
+	let fail = false;
+	const store = createGoalStore({ append: () => { if (fail) throw new Error("disk full"); }, now: () => 1 });
+	store.commit(pausedGoal(goal(), "human", "x", 0));
+	fail = true;
+	await handleGoalCommand("resume", { ui: { notify() {} } } as never, { store, controller: {} as never, taskId: () => TASK, evaluate: () => ({}) as never, requestFromOperator: () => null, resumeBlocked: () => null, now: () => 2 });
+	assert.equal(store.current()?.status, "paused", "activation still needs the journal");
+});
+
+test("/af-goal <condition> reports a request that could not be sent", async () => {
+	const notes: Array<[string, string]> = [];
+	const ports = { store: createGoalStore({ append() {}, now: () => 1 }), controller: {} as never, taskId: () => TASK, evaluate: () => ({}) as never, resumeBlocked: () => null, now: () => 1,
+		requestFromOperator: () => "Context compaction is running, so the request was not sent. Run /af-goal again when it finishes." };
+	await handleGoalCommand("ship it", { ui: { notify: (m: string, l: string) => notes.push([l, m]) } } as never, ports);
+	assert.deepEqual(notes, [["warning", "Context compaction is running, so the request was not sent. Run /af-goal again when it finishes."]]);
+});

@@ -193,3 +193,36 @@ test("settle: otherwise one continuation, accounted and described", () => {
 	assert.match(decision.message, /Continue the same authorized task\. Do not restart finished work or redispatch pending operations\./);
 	assert.match(decision.message, /ask_user/);
 });
+
+// ── Review fixes ─────────────────────────────────────────────────────────────
+
+import { GOAL_PAUSE_DETAIL_MAX_CHARS } from "./goal.ts";
+
+test("a goal paused for a changed checklist cannot complete on the unconfirmed one", () => {
+	const reduced = [proven()];
+	const met = { assertions: reduced, verdict: verdict(), evaluation: evaluateGoal({ assertions: reduced, verdict: verdict(), taskId: TASK, revision: REV }) };
+	const paused = pausedGoal(liveGoal(), "checklist_changed", "AF-2 removed", 1);
+	assert.equal(met.evaluation.met, true, "the reduced ledger alone would be met");
+	assert.deepEqual(decideGoalSettle(settleInput({ ...met, goal: paused })), { kind: "none" });
+	const active = decideGoalSettle(settleInput({ ...met, goal: liveGoal() }));
+	assert.equal(active.kind === "commit" && active.goal.pause?.reason, "checklist_changed", "an active goal pauses first; it is not achieved");
+	const restored = [proven(), proven({ id: "AF-2", text: "lint is clean" })];
+	const back = decideGoalSettle(settleInput({ assertions: restored, verdict: verdict(), evaluation: evaluateGoal({ assertions: restored, verdict: verdict(), taskId: TASK, revision: REV }), goal: paused }));
+	assert.equal(back.kind === "commit" && back.goal.status, "achieved", "the confirmed checklist, restored and proven, may complete");
+});
+
+test("a pending compaction waits; an unobservable revision pauses with its real cause", () => {
+	assert.deepEqual(decideGoalSettle(settleInput({ compacting: true })), { kind: "wait" });
+	assert.equal(decideGoalSettle(settleInput({ compacting: true, aborted: true })).kind, "commit", "an abort still pauses first");
+	const blind = decideGoalSettle(settleInput({ revisionObservable: false }));
+	assert.equal(blind.kind === "commit" && blind.goal.pause?.reason, "blocked");
+	assert.match(blind.kind === "commit" ? blind.goal.pause!.detail : "", /revision cannot be observed/);
+	assert.equal(decideGoalSettle(settleInput({ revisionObservable: true })).kind, "continue");
+});
+
+test("pause details are bounded to the record schema", () => {
+	const long = pausedGoal(liveGoal(), "needs_human", `Waiting for you: ${"AF-very-long-id, ".repeat(400)}`, 1);
+	assert.equal(long.pause!.detail.length, GOAL_PAUSE_DETAIL_MAX_CHARS);
+	assert.ok(long.pause!.detail.endsWith("…"));
+	assert.equal(pausedGoal(liveGoal(), "human", "short", 1).pause!.detail, "short");
+});

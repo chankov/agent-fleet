@@ -213,3 +213,21 @@ test("painting reads the cached goal only on refresh, never per render", () => {
 	h.grid.updateWidget();
 	assert.ok(h.goalReads() > before);
 });
+
+test("a slow goal tick gives way to the 500 ms agent tick as soon as agents run", () => {
+	let agents: any[] = [];
+	const scheduled: number[] = [], cancelled: number[] = [];
+	let id = 0;
+	const ui = { setWidget(name: string, value: any) { if (name === "agent-running") value({ terminal: { rows: 18 }, requestRender() {} }, theme); }, getEditorComponent: () => undefined, setEditorComponent() {} };
+	const ctx: any = { mode: "tui", ui };
+	const grid = createGridUI({ getWidgetContext: () => ctx, getRows: () => agents, getGoal: () => goalView(), now: () => 5000,
+		setTimeout: ((_fn: () => void, ms: number) => { scheduled.push(ms); return ++id as any; }) as any,
+		clearTimeout: ((handle: number) => { cancelled.push(handle); }) as any });
+	grid.updateWidget();
+	assert.deepEqual(scheduled, [30_000], "a goal alone: the slow tick");
+	agents = [row()];
+	grid.updateWidget();
+	assert.deepEqual([scheduled, cancelled], [[30_000, 500], [1]], "agents started: the slow timer is replaced by the fast one");
+	grid.updateWidget();
+	assert.equal(scheduled.length, 2, "a fast timer is kept, not re-armed");
+});
