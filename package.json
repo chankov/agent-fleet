@@ -75,6 +75,7 @@
     ".pi/harnesses/lib/safe-source-read.js",
     ".pi/harnesses/agent-hub/agentic-sources-worker.mjs",
     ".pi/harnesses/agent-hub/file-discovery/discovery-worker.mjs",
+    ".pi/harnesses/agent-hub/file-discovery/verified-pi.js",
     ".pi/harnesses/lib/system1/selection.js",
     ".pi/harnesses/*/*.js",
     ".pi/harnesses/*/package.json",
@@ -209,7 +210,7 @@
   },
   "devDependencies": {
     "@changesets/cli": "^2.27.1",
-    "@earendil-works/pi-coding-agent": "1.1.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "@sinclair/typebox": "^0.34.49",
     "@types/node": "22.15.3",
     "marked": "18.0.11",

@@ -2,7 +2,8 @@ import {basename,dirname,isAbsolute,relative,resolve} from 'node:path';
 import {lstatSync,readdirSync,realpathSync} from 'node:fs';
 import {checkedSourcePath} from '../../lib/safe-source-read.js';
 import {exportPathAllowed} from '../agentic-sources.ts';
-export const PINNED_PI_VERSION='1.1.0';
+import {VERIFIED_PI_VERSIONS} from './verified-pi.js';
+export {VERIFIED_PI_VERSIONS};
 export interface CandidateSet {paths:string[];discoveryComplete:boolean;remaining:0|'unknown';reason?:string;hidden?:number;excluded?:number}
 const refused=(reason:string):CandidateSet=>({paths:[],discoveryComplete:false,remaining:'unknown',reason});
 export function canonicalCandidate(root:string,path:string,include:readonly string[]):string|undefined {
@@ -18,7 +19,7 @@ function unambiguous(full:string,grep=false){
 }
 export function adaptDiscovery(options:{tool:string;args:Record<string,unknown>;result:any;cwd:string;root:string;include:readonly string[];piVersion?:string}):CandidateSet {
  const {tool,args,result,root,include}=options;
- if(options.piVersion!==undefined&&options.piVersion!==PINNED_PI_VERSION)return refused('unsupported_pi_version');
+ if(options.piVersion!==undefined&&!VERIFIED_PI_VERSIONS.includes(options.piVersion))return refused('unsupported_pi_version');
  if(result?.isError)return refused('tool_error');
  if(!['find','ls','grep','filesystem'].includes(tool))return refused('unsupported_tool');
  let search:string;

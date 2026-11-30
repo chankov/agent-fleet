@@ -76,7 +76,7 @@ export class ZoomUI {
 	// Render one timeline entry (card + trailing spacer) to its exact lines, so the
 	// scroll math and viewport capping can use real heights — an expanded markdown
 	// entry is many lines, a collapsed one is two. Mirrors the old inline card build.
-	private renderItemBlock(item: TimelineEntry, absoluteIndex: number, width: number, theme: any, mdTheme: any): string[] {
+	private renderItemBlock(item: TimelineEntry, absoluteIndex: number, width: number, theme: any, mdTheme: any): readonly string[] {
 		const isSelected = absoluteIndex === this.selectedIndex;
 		const isExpanded = isSelected && absoluteIndex === this.expandedIndex;
 

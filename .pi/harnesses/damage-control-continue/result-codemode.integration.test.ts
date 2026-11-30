@@ -13,6 +13,7 @@ import {createDamageHubSession} from '../agent-hub/damage-guard-hub.ts';
 import {createDiscoveryRuntime} from '../agent-hub/file-discovery/runtime.ts';
 import {createDiscoveryOwners, discoveryAssignmentEnv} from '../agent-hub/file-discovery/owners.ts';
 import {createDiscoveryBroker} from '../agent-hub/file-discovery/broker.ts';
+import {VERIFIED_PI_VERSIONS} from '../agent-hub/file-discovery/verified-pi.js';
 
 registerHooks({resolve(s, c, next) { return next(s === '@mariozechner/pi-coding-agent' ? '@earendil-works/pi-coding-agent' : s, c); }});
 // Deliberately no fallback/skip: an absent installed SDK, executor or WASM fails proof.
@@ -38,8 +39,8 @@ async function fixture(t: any, structured: boolean, options:Options = {}) {
  const {child=false, mode='severe', d8=true, tool='find', failure, error=false} = options;
  const shape=options.shape??(structured?'object':'absent');
  t.diagnostic(JSON.stringify(versions));
- assert.equal(versions.sdk, '1.1.0');
- assert.equal(versions.codemode, '1.1.0');
+ assert.ok(VERIFIED_PI_VERSIONS.includes(versions.sdk), versions.sdk);
+ assert.equal(versions.codemode, versions.sdk);
  const root = mkdtempSync(join(tmpdir(), 'f10-codemode-'));
  const saved = ['AGENT_HUB_AGENT_ID', 'AGENT_FLEET_AGENTIC_CHILD', 'AF_D9_REGISTERED', 'AF_D9_ROOT', 'AF_D9_READ_ROOTS', 'AF_D9_ENDPOINT', 'AF_D9_CAPABILITY', 'AF_D9_SESSION_ID', 'AF_D9_TASK_ID', 'AF_D9_OWNER_ID', 'AF_D9_ATTEMPT_ID', 'AF_D9_QUERY_HASH'].map(key => [key, process.env[key]]);
  for (const [key] of saved) delete process.env[key!];

@@ -1,8 +1,9 @@
-// Actual pinned Pi find/ls, isolated from the parent environment. No custom traversal or installer.
+// Actual installed Pi find/ls, isolated from the parent environment. No custom traversal or installer.
 import {readFileSync} from 'node:fs';
+import {VERIFIED_PI_VERSIONS} from './verified-pi.js';
 const entry=import.meta.resolve('@earendil-works/pi-coding-agent');
 const pkg=JSON.parse(readFileSync(new URL('../package.json',entry),'utf8'));
-if(pkg.version!=='1.1.0')throw Error('unsupported_pi_version');
+if(!VERIFIED_PI_VERSIONS.includes(pkg.version))throw Error('unsupported_pi_version');
 const {createFindToolDefinition}=await import(new URL('./core/tools/find.js',entry));
 const {createLsToolDefinition}=await import(new URL('./core/tools/ls.js',entry));
 let input='';for await(const chunk of process.stdin){input+=chunk;if(Buffer.byteLength(input)>32768)throw Error('request_too_large');}

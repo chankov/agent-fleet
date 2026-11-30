@@ -196,14 +196,16 @@ review and provision the workspace dependencies separately (these install comman
 may use the network and are **not** part of the offline verification below):
 
 ```sh
+# Also installs the Pi library that optional native directory/pattern discovery uses.
 (cd "$TARGET" && just fleet deps)
-# Optional native directory/pattern discovery requires this exact locally resolvable Pi library.
-npm install --prefix "$TARGET/.pi/harnesses" --no-save --package-lock=false @earendil-works/pi-coding-agent@0.84.2
 node "$FLEET_CHECKOUT/bin/cli.js" doctor --workspace "$TARGET" --json
 ```
 
-For a tarball use its extracted CLI for `doctor` instead. The library must resolve
-from the copied harness, not merely exist as a global Pi executable. Installed-package
+For a tarball use its extracted CLI for `doctor` instead. Native discovery runs the
+`find` and `ls` tools of the Pi library installed in the copied harness
+(`.pi/harnesses/node_modules`), not a global Pi executable, and only for a version
+whose result shapes were checked (`file-discovery/verified-pi.js`: 1.1.0 and 1.7.0).
+With any other version native discovery is unavailable. Installed-package
 tests copy the real already-installed pinned library/dependency closure; they never
 run these network-capable provisioning commands. Without the optional library,
 package imports and explicit paths still work, while native discovery reports

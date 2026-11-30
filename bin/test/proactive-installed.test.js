@@ -83,7 +83,7 @@ test('P13b real installer setup installs all12 proactive runtime files, creates 
  assert.equal(sha16(readFileSync(humanPath)),before,'doctor --fix is non-destructive to human fixture');
 });
 
-test('P13b real installed observer/capture subprocess smoke on INSTALLED paths; repo-local Pi1.1.0 offline',{timeout:180000},t=>{
+test('P13b real installed observer/capture subprocess smoke on INSTALLED paths; repo-local Pi offline',{timeout:180000},t=>{
  const dir=mkdtempSync(join(tmpdir(),'proactive-smoke-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const {extracted}=packAndExtract(dir);
  const ws=join(dir,'installed');

@@ -31,7 +31,9 @@ export function registerOperatorWatchdog(pi: Pick<ExtensionAPI, "on" | "appendEn
   previous.outcomeFor({});
   previous.dispose();
  };
- pi.on("before_agent_start", async event => { prompt = event.prompt; });
+ // Pi 1.7.0 also announces a run started by a custom message (messageType "custom", no prompt);
+ // Pi 1.1.0 only announces prompt runs. Either way a run without a prompt has no task text here.
+ pi.on("before_agent_start", async event => { prompt = "prompt" in event && typeof event.prompt === "string" ? event.prompt : ""; });
  const start = (ctx: ExtensionContext) => {
   finish();
   if (!enabled()) return;
