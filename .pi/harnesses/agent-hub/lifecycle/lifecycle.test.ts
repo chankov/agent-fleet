@@ -23,6 +23,14 @@ test("turn lifecycle preserves work, clock, prompt, presence, and closeout order
 	assert.deepEqual(order, ["close-clock", "history-end", "monitor-finish", "peer-settle", "pressure-settle", "peer-dispatch"]);
 });
 
+test("an unannounced run gets the turn-start bookkeeping and prompt without a work-mode refresh", () => {
+	const order: string[] = [];
+	const handlers = turnFixture(order);
+	handlers.beforeAgentPresence();
+	assert.deepEqual(handlers.beforeUnannouncedRun(), { systemPrompt: "p" });
+	assert.deepEqual(order, ["working", "monitor-finish", "monitor-start", "close-clock", "open-clock", "history-start", "budget-reset", "status", "prompt"]);
+});
+
 test("context pressure aborts before compaction, compacts after settle, and replays deferred input", async () => {
 	const root = createContextPressureRootState(); const sent: any[] = []; const order: string[] = [];
 	let compactOptions: any;

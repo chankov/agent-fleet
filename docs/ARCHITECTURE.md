@@ -1005,7 +1005,7 @@ agent-hub/
 ├── research/                 # helper runtime, spawn transitions, and controls
 ├── ui/                       # grid, dashboard, detail, context, pool, zoom, and history
 ├── input/                    # shortcuts and completion derivation
-├── lifecycle/                # turn, pressure, monitor, session, and shutdown orchestration
+├── lifecycle/                # turn, pressure, monitor, session, and shutdown orchestration; run-prompt.ts gives custom-message runs (no before_agent_start in Pi 1.1.0) the Hub prompt
 ├── prompts/                  # data-oriented system/session templates + HubPromptContext
 ├── session-start.ts          # typed ordered session_start step runner
 ├── presentation.ts           # marker, name, thinking, and delegate-path helpers

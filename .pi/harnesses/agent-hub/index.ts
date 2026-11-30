@@ -177,6 +177,7 @@ import { createResearchControls } from "./research/controls.ts";
 import { currentPiRuntimeVersion } from "./context-continuity-compat.ts";
 import { createContextPressureLifecycle, createContextPressureRootState } from "./lifecycle/context-pressure.ts";
 import { createTurnLifecycleHandlers, registerTurnPresence, registerTurnSettlement } from "./lifecycle/turn-handlers.ts";
+import { createRunPromptDelivery } from "./lifecycle/run-prompt.ts";
 import { createMonitorSession } from "./lifecycle/monitor-session.ts";
 import { applySessionOverrides, registerSessionOrchestration, resetHubSession } from "./lifecycle/session-orchestration.ts";
 import { openZoom, type TimelineEntry, type Zoomable } from "./ui/zoom.ts";
@@ -2031,7 +2032,16 @@ export default function (pi: ExtensionAPI) {
 		settlePressure: ctx => pressureLifecycle.agentSettled(ctx),
 		dispatchQueuedPeerTurn: () => coms.dispatchQueued(),
 	});
+	// Pi 1.1.0 skips before_agent_start for custom-message runs; build the same Hub prompt for them at agent_start.
+	const runPromptDelivery = createRunPromptDelivery({ startUnannouncedRun: () => turnHandlers.beforeUnannouncedRun() });
+	pi.on("agent_start", () => runPromptDelivery.agentStart());
+	pi.on("context_with_system", event => {
+		const messages = runPromptDelivery.project(event.messages);
+		return messages ? { messages } : undefined;
+	});
+	pi.on("agent_settled", () => runPromptDelivery.settle());
 	pi.on("before_agent_start", async () => {
+		runPromptDelivery.announce();
 		if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
 			try { fs.appendFileSync(process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD, JSON.stringify({ pid: process.pid, phase: "before_agent_start", consumerPresent: !!taskTriage, consumerStatus: taskTriage?.status.status ?? null, consumerDetail: taskTriage?.status.detail ?? null, calls: taskTriage?.calls ?? null, processPersistenceBlocked, rosterBlocked: false, pendingTaskTransition }) + "\n"); } catch { /* diagnostic only */ }
 		}
