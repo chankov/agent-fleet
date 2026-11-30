@@ -8,7 +8,7 @@ import { finishPrivateConfigReview, privateClassification, privateDeclarationHas
 import { evaluateProcessObligations, noteProcessStage, recordChangeAuthors, type ProcessVerdict } from "../process-obligations.ts";
 import { comsAuthor, nativeAuthor, OPERATOR_AUTHOR, selfAuthoredPaths } from "../review-closure.ts";
 import { comsRouteIdentity } from "../dispatch-coms.ts";
-import { retainReviewHistory, type ReviewRound } from "../review-continuity.ts";
+import { ledgerVersion, retainReviewHistory, type ReviewRound } from "../review-continuity.ts";
 import { evaluateReviewReport, extractReviewReport, type ReviewVerdict } from "../review-ledger.ts";
 import type { ReviewInput } from "../review-reuse.ts";
 import { retainReview, reviewInput } from "../review-reuse.ts";
@@ -58,6 +58,12 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
   runtimeResult.acceptance = { status: "not_accepted", accepted: false, reasons: [...runtimeResult.acceptance.reasons, "specialist_" + submission.status] };
   runtimeResult.compatibility = { hubAcceptanceStatus: "needs_verification", flowStatus: "rejected" };
  }
+ // A private-configuration review closes on a valid, complete findings list without an open blocking finding.
+ const privateList = p.privateConfig && p.reviewRound ? (() => {
+  const extracted = extractReviewReport({ submitted: submission, output: result.output });
+  return evaluateReviewReport({ prior: null, report: extracted ? extracted.raw : { missing: true }, requirements: p.reviewRound!.requirements, changes: null,
+   binding: { taskId: p.taskId, baseRevision: null, revision: afterRevision, scope: [...p.privateConfig!.sources], requirementsVersion: "" } });
+ })() : null;
  const privateConfigVerification = p.privateConfig ? finishPrivateConfigReview({
   cwd, binding: p.privateConfig, beforeRevision: p.beforeRevision, revision: afterRevision, sameTask: sameTaskNow(), native: backendUsed === 'native',
   reviewerValid: isReviewerRole(state?.def.name ?? '') && !String(state?.def.tools ?? '').split(',').some(t => ['edit','write'].includes(t.trim())),
@@ -67,6 +73,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
    && tracking.receiptCapture?.declarationHash === privateDeclarationHash(s.getAssertions() as AcceptanceRequirement[], s.getAcceptedUserInput?.()),
   exclusive, captureCurrent,
   delivered: disposition.delivered, exitCode: result.exitCode, dispatchId: result.dispatchId, submission, protocolDiagnostic, output: result.output, parsedReturn,
+  findingsListPasses: privateList?.passes === true,
   questions: d.extractAskUserQuestions(result.output), research: d.extractNeedsResearch(result.output), verification: runtimeResult.verification, anchored,
   sourceDelta: !!observation?.skipped || !!observation?.paths.length || !!observation?.gaps?.length,
   sourceObligations: !!s.getProcessState?.().changedFiles.length || !!s.getProcessState?.().workOrigin || !!s.getProcessState?.().acceptance.evidenceRef || !!s.getProcessState?.().review.evidenceRef || !!s.getProcessState?.().additions?.some(a => a.status === 'active' && a.reason !== 'irreversible_execution'), returnPath: runPath, writer: d.artifacts.writeRunArtifact, runCount: state?.runCount ?? 0,
@@ -95,17 +102,18 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
 		// Candidate registration happens only after independent review and actual
         // same-revision runtime checks, never from reported past edits.
         const candidateReviewInput=stage==='review'?reviewInput(cwd,p.taskId,p.agent,p.scopeGlobs,operatorReviewState(processState,p.operatorCandidate),s.getAssertions(),p.inputArtifacts,s.getAcceptedUserInput?.(),p.assignment?assignmentPracticeIds(p.assignment):[]):null;
+        // Review evidence needs the reviewer role AND the assigned independent-review practice: a reviewer
+        // consulted with another practice (testing, security, ...) gives advice, not review evidence, and
+        // never changes the findings list.
+        const reviewPracticeAssigned = !!p.assignment && assignmentPracticeIds(p.assignment).includes("independent-review");
         // The findings list (review-ledger.ts), decided against the round the reviewer was given.
-        if(stage === "review" && disposition.delivered && sameTask && p.reviewRound && p.reviewInput){
+        if(stage === "review" && reviewPracticeAssigned && disposition.delivered && sameTask && p.reviewRound && p.reviewInput){
             const previous=(processState.reviewHistory??[]).find(r=>r.agent===p.reviewInput!.agent&&r.taskId===p.taskId);
-            reviewFindings=decideReviewFindings(p.reviewRound,p.reviewInput,submission,result.output,previous?.invalidLists??0);
+            reviewFindings=decideReviewFindings(p.reviewRound,p.reviewInput,submission,result.output,previous?.invalidLists??0,ledgerVersion(processState,p.taskId));
         }
         const findingsList = reviewFindings?.verdict;
         // Named, ordered qualifiers: the same conjunction as before, so a refusal can
         // say which one failed. Diagnostics never relax or reorder a gate.
-        // Review evidence needs the reviewer role AND the assigned independent-review practice: a reviewer
-        // consulted with another practice (testing, security, ...) gives advice, not review evidence.
-        const reviewPracticeAssigned = !!p.assignment && assignmentPracticeIds(p.assignment).includes("independent-review");
         const reviewQualifiers: Array<[string, boolean]> = [
             ["review_practice_missing", reviewPracticeAssigned],
             ["review_self_authored", selfAuthored.length === 0],
@@ -114,7 +122,8 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
             ["submission_incomplete", !submission || submission.status === "completed"],
             // The findings list replaces counting findings in the prose: a valid, complete list
             // without an open blocking finding. Every other qualifier stays.
-            ["findings_list_invalid", findingsList?.valid === true],
+            // An advisory run (no independent-review) has no list to judge; review_practice_missing already refuses it.
+            ["findings_list_invalid", !reviewPracticeAssigned || findingsList?.valid === true],
             ["findings_list_incomplete", findingsList?.valid !== true || findingsList.complete],
             ["blocking_findings", findingsList?.valid !== true || findingsList.openBlocking.length === 0],
             ["assertions_failed", !(parsedReturn?.assertions_failed ?? []).length],
@@ -206,7 +215,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
             if(stage === "review" && !tracking.writable) processState=retainReview(processState,candidateReviewInput,runPath,cwd,executor);
 		}
         // An ineligible (self-authored) review is not review history either.
-        if(stage === "review" && disposition.delivered && sameTask && runPath && p.reviewInput
+        if(stage === "review" && reviewPracticeAssigned && disposition.delivered && sameTask && runPath && p.reviewInput
             && !tracking.writable && !reviewOverlapped && reviewRevisionStable && !selfAuthored.length
             && JSON.stringify(p.reviewInput) === JSON.stringify(candidateReviewInput)){
             let baselineRef:string|null=null;
@@ -249,17 +258,24 @@ export type DispatchDecision = ReturnType<typeof decideDispatch>;
 export interface ReviewFindingsOutcome { verdict: ReviewVerdict; mode: "first" | "follow-up"; source: "submit_result" | "block" | null; askAgain: boolean; comparison: { complete: boolean; reason?: string; changes: number } | null; retained?: boolean }
 
 /** Evaluates the list against the round the reviewer was given: the same previous list, the same comparison. */
-export function decideReviewFindings(round: ReviewRound, input: ReviewInput, submission: unknown, output: string, invalidBefore: number): ReviewFindingsOutcome {
+/** `currentVersion`: the task's findings list version when the reviewer finished (review-continuity.ts ledgerVersion). */
+export function decideReviewFindings(round: ReviewRound, input: ReviewInput, submission: unknown, output: string, invalidBefore: number, currentVersion = round.version): ReviewFindingsOutcome {
 	const extracted = extractReviewReport({ submitted: submission, output });
 	const prior = round.prior;
+	const comparison = round.comparison ? { complete: round.comparison.complete, ...(round.comparison.reason ? { reason: round.comparison.reason } : {}), changes: round.comparison.changes.length } : null;
+	// Another review changed the list while this reviewer worked: its statuses answer an older version.
+	if (currentVersion !== round.version) {
+		const openBlocking = (prior?.findings ?? []).filter(item => item.status === "open" && item.disposition === "blocking").map(item => item.id);
+		return { mode: round.mode, source: extracted?.source ?? null, askAgain: invalidBefore === 0, comparison,
+			verdict: { valid: false, complete: false, problems: [{ kind: "stale_list", detail: `another review changed the findings list (version ${round.version} → ${currentVersion}) while this reviewer worked` }], ledger: prior, accepted: [], toHuman: [], openBlocking, passes: false } };
+	}
 	const verdict = evaluateReviewReport({
 		prior, report: extracted ? extracted.raw : { missing: true }, requirements: round.requirements,
 		binding: { taskId: input.taskId, baseRevision: prior?.binding.revision ?? null, revision: input.scopeRevision, scope: input.scope, requirementsVersion: input.requirementsVersion ?? "" },
 		changes: round.comparison?.changes ?? null, comparisonComplete: round.comparison?.complete, fresh: round.mode === "first",
 	});
 	if (!extracted) verdict.problems = [{ kind: "malformed_report", detail: "no findings list was returned" }];
-	return { verdict, mode: round.mode, source: extracted?.source ?? null, askAgain: !verdict.valid && invalidBefore === 0,
-		comparison: round.comparison ? { complete: round.comparison.complete, ...(round.comparison.reason ? { reason: round.comparison.reason } : {}), changes: round.comparison.changes.length } : null };
+	return { verdict, mode: round.mode, source: extracted?.source ?? null, askAgain: !verdict.valid && invalidBefore === 0, comparison };
 }
 
 export function recordDispatchRecoveryEvidence(d: DispatchExecutorDeps, p: PreparedDispatch, result: DispatchResult, evidence: DispatchEvidence, receipts: DispatchReceipts, decision: DispatchDecision, cwd: string): void {

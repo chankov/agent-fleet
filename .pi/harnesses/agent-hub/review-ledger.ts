@@ -59,7 +59,8 @@ export type ReportProblem =
 	| { kind: "duplicate_id"; id: string }
 	| { kind: "unknown_id"; id: string }
 	| { kind: "binding_mismatch"; detail: string }
-	| { kind: "missing_status"; id: string };
+	| { kind: "missing_status"; id: string }
+	| { kind: "stale_list"; detail: string };
 
 export interface ReviewVerdict {
 	/** No duplicated, unknown or malformed entry, and the ledger may continue. */
@@ -77,7 +78,8 @@ export interface ReviewVerdict {
 	passes: boolean;
 }
 
-export const MAX_REPORTED_FINDINGS = 200;
+/** No cap on the number of findings: only the whole list is bounded, by its serialized size, so it fits the journal. */
+export const MAX_REPORT_BYTES = 1024 * 1024;
 const MAX_SUMMARY = 2000;
 const FINDING_ID = /^F[1-9]\d{0,5}$/;
 const CHANGE_ID = /^C[1-9]\d{0,5}$/;
@@ -100,7 +102,8 @@ export function parseReviewReport(raw: unknown): { report: ReviewReport } | { pr
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { problems: [{ kind: "malformed_report", detail: "the report must be an object with statuses and findings" }] };
 	const { statuses = [], findings } = raw as Record<string, unknown>;
 	if (!Array.isArray(statuses) || !Array.isArray(findings)) return { problems: [{ kind: "malformed_report", detail: "statuses and findings must be arrays" }] };
-	if (findings.length > MAX_REPORTED_FINDINGS) return { problems: [{ kind: "malformed_report", detail: `more than ${MAX_REPORTED_FINDINGS} findings` }] };
+	const bytes = Buffer.byteLength(JSON.stringify(raw) ?? "", "utf8");
+	if (bytes > MAX_REPORT_BYTES) return { problems: [{ kind: "malformed_report", detail: `the list is ${bytes} bytes, over the ${MAX_REPORT_BYTES}-byte limit for one list; nothing of it was applied. Shorten the summaries (every finding still counts) and return the whole list again` }] };
 	const problems: ReportProblem[] = [];
 	const report: ReviewReport = { statuses: [], findings: [] };
 	statuses.forEach(item => {
@@ -253,7 +256,7 @@ const DISPOSITIONS: readonly FindingDisposition[] = ["blocking", "nonblocking", 
 /** A ledger read back from the journal: whole or not at all. */
 export function isFindingsLedger(value: unknown): value is FindingsLedger {
 	const ledger = value as FindingsLedger | null;
-	if (!ledger || typeof ledger !== "object" || !Number.isSafeInteger(ledger.round) || ledger.round < 1 || !Array.isArray(ledger.findings) || ledger.findings.length > 10_000) return false;
+	if (!ledger || typeof ledger !== "object" || !Number.isSafeInteger(ledger.round) || ledger.round < 1 || !Array.isArray(ledger.findings)) return false;
 	const b = ledger.binding;
 	if (!b || typeof b.taskId !== "string" || !b.taskId || typeof b.revision !== "string" || typeof b.requirementsVersion !== "string" || !(b.baseRevision === null || typeof b.baseRevision === "string") || !Array.isArray(b.scope) || !b.scope.every(path => typeof path === "string")) return false;
 	const ids = new Set<string>();

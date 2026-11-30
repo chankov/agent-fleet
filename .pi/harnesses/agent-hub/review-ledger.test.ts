@@ -32,7 +32,10 @@ test("a malformed report is rejected whole: shape, kind, location, summary, requ
 	const problems = (raw: unknown) => { const parsed = parseReviewReport(raw); assert.ok("problems" in parsed, JSON.stringify(raw)); return parsed.problems.map(problem => problem.kind); };
 	assert.deepEqual(problems(null), ["malformed_report"]);
 	assert.deepEqual(problems({ findings: "x" }), ["malformed_report"]);
-	assert.deepEqual(problems({ findings: Array(201).fill(blocking("a.ts")) }), ["malformed_report"]);
+	// No cap on the number of findings; only the whole list's size is bounded, with a diagnostic.
+	assert.equal("report" in parseReviewReport({ statuses: [], findings: Array(250).fill(blocking("a.ts")) }), true, "250 findings are one valid list");
+	const oversized = parseReviewReport({ statuses: [], findings: Array(600).fill(blocking("a.ts", { summary: "x".repeat(2000) })) });
+	assert.match(("problems" in oversized ? oversized.problems[0] : null as any)?.detail, /over the 1048576-byte limit for one list; nothing of it was applied/);
 	assert.deepEqual(problems({ findings: [{ ...blocking("a.ts"), kind: "critical" }] }), ["invalid_finding"]);
 	assert.deepEqual(problems({ findings: [blocking("../a.ts")] }), ["invalid_finding"]);
 	assert.deepEqual(problems({ findings: [blocking("a.ts", { summary: " " })] }), ["invalid_finding"]);

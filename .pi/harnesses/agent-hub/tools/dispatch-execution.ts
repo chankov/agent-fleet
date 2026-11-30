@@ -766,6 +766,13 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
             prepared.task+=round.text;
             if(round.mode==="follow-up")prepared.task+="\nRecorded verification evidence (check its revision and applicability; not automatic proof of a fix): "+JSON.stringify(state.acceptance);
             prepared.resumeContract.instructions=prepared.task;
+        } else if (prepared.privateConfig && isReviewPersona(agent) && d.state.getProcessState) {
+            // A private-configuration review closes on a findings list too: a first round, with no reuse.
+            const registered=[...d.state.getAssertions().map(a=>a.id),...prepared.requirements.map(r=>r.id),...(prepared.staticReviewRequirements??[]).map(r=>r.id)];
+            const round=reviewRound(d.state.getProcessState(),null,null,ctx.cwd,registered);
+            prepared.reviewRound=round;
+            prepared.task+=round.text;
+            prepared.resumeContract.instructions=prepared.task;
         }
         let tracking: Tracking;
         try { tracking = startTracking(d, prepared, ctx); }

@@ -31,7 +31,7 @@ async function scenario(t: TestContext) {
 		return { output: reply(task), exitCode: 0, elapsed: 1, dispatchId: `review-${runs}` };
 	};
 	const editor = async (files: Record<string, string>) => { edit = files; return execute(`edit-${runs}`, { agent: "editor", task: "change the API" } as any, undefined, undefined, { cwd } as any) as Promise<any>; };
-	const review = async (answer: (task: string) => string, scope = ["src"], backend?: "coms") => { reply = answer; if (backend) d._agents.get("reviewer")!.lastBackend = backend; return execute(`review-${runs}`, { agent: "reviewer", task: "Review the change", scope, ...(backend ? { backend } : {}) } as any, undefined, undefined, { cwd } as any) as Promise<any>; };
+	const review = async (answer: (task: string) => string, scope = ["src"], backend?: "coms", extra: Record<string, unknown> = {}) => { reply = answer; if (backend) d._agents.get("reviewer")!.lastBackend = backend; return execute(`review-${runs}`, { agent: "reviewer", task: "Review the change", scope, ...(backend ? { backend } : {}), ...extra } as any, undefined, undefined, { cwd } as any) as Promise<any>; };
 	await editor({ "src/api.ts": "export const value = 9;\nexport const other = 1;\nexport const third = 1;\n" });
 	return { cwd, d, process, editor, review, tasks };
 }
@@ -139,3 +139,30 @@ test("an approval without a findings list does not close the review; the operato
 	assert.equal(again.details.reviewFindings.askAgain, false);
 	assert.match(again.content[0].text, /invalid list twice in a row: show the human/);
 });
+
+test("a reviewer consulted with another practice never changes the list: F1 stays open for the next independent review", async t => {
+	const s = await scenario(t);
+	await s.review(() => "**Verdict:** REQUEST CHANGES" + list({}, [blocking("src/api.ts:1")]));
+	const advice = await s.review(() => "verdict: APPROVE" + list({ F1: "fixed" }), ["src"], undefined, { task: "Check the test coverage", practices: ["testing"] });
+	assert.deepEqual(advice.details.reviewEvidence.reasons, ["review_practice_missing"]);
+	assert.equal(advice.details.reviewFindings, undefined, "advice is not a findings round");
+	const next = await s.review(() => "verdict: APPROVE" + NO_FINDINGS);
+	assert.match(s.tasks.at(-1)!, /\nF1 blocking src\/api\.ts:1 /, "the independent reviewer still sees F1 open");
+	assert.deepEqual([next.details.reviewFindings.complete, next.details.reviewFindings.openBlocking], [false, ["F1"]]);
+	assert.equal(next.details.processVerdict.obligations.review.status, "open");
+});
+
+test("an approval kept before findings lists is not reused: the review runs again and needs a list", async t => {
+	const s = await scenario(t);
+	const closed = await s.review(() => "verdict: APPROVE" + NO_FINDINGS);
+	assert.equal(closed.details.reviewEvidence.status, "final");
+	assert.equal((await s.review(() => "unused")).details.status, "review_reused", "a review closed on its list is reused");
+	// The same record as an older version kept it: no closure marker.
+	const state = s.process();
+	s.d.state.setProcessState!({ ...state, reviews: state.reviews!.map(({ closure: _closure, ...rest }: any) => rest) });
+	const before = s.tasks.length;
+	const again = await s.review(() => "verdict: APPROVE" + NO_FINDINGS);
+	assert.notEqual(again.details.status, "review_reused");
+	assert.equal(s.tasks.length, before + 1, "the reviewer ran again");
+});
+

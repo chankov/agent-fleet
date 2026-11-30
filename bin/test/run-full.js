@@ -177,7 +177,6 @@ const fullTestPatterns = [
   ".pi/harnesses/agent-hub/docs-lane.test.js",
   ".pi/harnesses/agent-hub/external-blocker.test.js",
   ".pi/harnesses/agent-hub/run-namespace.test.js",
-  ".pi/harnesses/agent-hub/review-findings.test.js",
   ".pi/harnesses/agent-hub/assertion-ledger.test.js",
   ".pi/harnesses/agent-hub/provider-semaphore.test.js",
   ".pi/harnesses/lib/spawned-peers.test.js",

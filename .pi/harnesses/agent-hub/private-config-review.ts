@@ -5,7 +5,6 @@ import { minimalChangeRequirement, type AcceptanceRequirement } from './acceptan
 import { receiptDeclarationHash, runtimeReceiptEvidenceCurrent } from './runtime-receipts.ts';
 import type { ProcessObligationState } from './process-obligations.ts';
 import { affirmativeReviewVerdict } from './review-verdict.ts';
-import { countReviewFindings } from './review-findings.js';
 import { reviewMayClose, scopedRegressionCoverage } from './orchestration-activation.ts';
 import { persistOperatorStateProof, type OperatorEvidenceWriter } from './operator-current-state.ts';
 import { worktreeRevision } from './scope-gate.js';
@@ -67,6 +66,8 @@ export function finishPrivateConfigReview(input: {
  native: boolean; reviewerValid: boolean; exclusive: boolean; captureCurrent: boolean; delivered: boolean;
  exitCode: number; dispatchId?: string; submission: any; protocolDiagnostic: unknown;
  output: string; parsedReturn: any; questions: string[]; research: string[];
+ /** The reviewer's findings list is valid, complete and has no open blocking finding (review-ledger.ts). */
+ findingsListPasses: boolean;
  verification: any; anchored: RuntimeReceipt[]; sourceDelta: boolean; sourceObligations: boolean;
  returnPath?: string | null; writer: OperatorEvidenceWriter; runCount: number;
 }) {
@@ -75,7 +76,7 @@ export function finishPrivateConfigReview(input: {
  const ready = input.sameTask && input.native && input.reviewerValid && input.exclusive && input.captureCurrent && input.delivered && input.exitCode === 0
   && !!input.dispatchId && !input.protocolDiagnostic && input.submission?.status === 'completed'
   && !input.sourceDelta && !input.sourceObligations && input.revision !== 'unavailable' && input.revision === input.beforeRevision
-  && affirmativeReviewVerdict(input.output) && countReviewFindings(input.output).blocking === 0
+  && affirmativeReviewVerdict(input.output) && input.findingsListPasses === true
   && !input.questions.length && !input.research.length && !!input.parsedReturn
   && !(input.parsedReturn.assertions_failed ?? []).length && !(input.parsedReturn.assertions_unproven ?? []).length
   && !(input.submission.requires_user_decision ?? []).some((q: string) => q.trim().toLowerCase() !== 'none')

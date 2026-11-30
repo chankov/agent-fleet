@@ -7,10 +7,10 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 
 const text=Type.String({minLength:1,maxLength:4000});
 const strings=Type.Array(text,{maxItems:100});
-/** A reviewer's findings list (review-ledger.ts). The Hub decides what it means; the schema only bounds its shape. */
+/** A reviewer's findings list (review-ledger.ts). The Hub decides what it means; the schema bounds each entry, never their number (the Hub bounds the whole list by size). */
 const reviewList=Type.Object({
- statuses:Type.Array(Type.Object({id:Type.String({pattern:"^F[1-9][0-9]{0,5}$"}),status:Type.Union([Type.Literal("open"),Type.Literal("fixed"),Type.Literal("withdrawn")]),reason:Type.Optional(text)},{additionalProperties:false}),{maxItems:200}),
- findings:Type.Array(Type.Object({kind:Type.Union([Type.Literal("blocking"),Type.Literal("nonblocking")]),location:Type.String({minLength:1,maxLength:500}),requirement:Type.Optional(Type.String({minLength:1,maxLength:100})),summary:Type.String({minLength:1,maxLength:2000}),change:Type.Optional(Type.String({pattern:"^C[1-9][0-9]{0,5}$"}))},{additionalProperties:false}),{maxItems:200}),
+ statuses:Type.Array(Type.Object({id:Type.String({pattern:"^F[1-9][0-9]{0,5}$"}),status:Type.Union([Type.Literal("open"),Type.Literal("fixed"),Type.Literal("withdrawn")]),reason:Type.Optional(text)},{additionalProperties:false})),
+ findings:Type.Array(Type.Object({kind:Type.Union([Type.Literal("blocking"),Type.Literal("nonblocking")]),location:Type.String({minLength:1,maxLength:500}),requirement:Type.Optional(Type.String({minLength:1,maxLength:100})),summary:Type.String({minLength:1,maxLength:2000}),change:Type.Optional(Type.String({pattern:"^C[1-9][0-9]{0,5}$"}))},{additionalProperties:false})),
 },{additionalProperties:false});
 export function specialistResultSchema(boundIds?: readonly string[]) {
  const ids=validateBoundAssertionIds(boundIds);

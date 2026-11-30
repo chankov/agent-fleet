@@ -206,6 +206,23 @@ test("snapshot refuses binary and oversized files instead of emitting a partial 
  assert.equal(captureReviewBaseline(f.cwd,f.input,f.state),null);
 });
 
+test("one list per task: a reviewer whose own record is older gets the newer list another reviewer kept",t=>{
+ const f=fixture(t);
+ const instance={...f.input,agent:"reviewer--p2"};
+ // reviewer--p2 continued the list: F1 still open, F2 added (round 2).
+ const own=f.state.reviewHistory![0].ledger!;
+ const round2=evaluateReviewReport({prior:own,binding:{...own.binding,revision:"r2"},requirements:REQUIREMENTS,changes:[{id:"C1",file:"a.ts",lines:{start:2,end:2}}],
+  report:{statuses:[{id:"F1",status:"open"}],findings:[{kind:"blocking",location:"a.ts:2",requirement:"AF-1",summary:"b must be 2",change:"C1"}]}});
+ writeFileSync(join(f.cwd,"p2.md"),"REJECT");
+ const state=normalizeProcessState(retainReviewHistory(f.state,instance,"p2.md","baseline.json",f.cwd,undefined,{ledger:round2.ledger!}));
+ const back=next(f,state).round;
+ assert.equal(back.version,2);
+ assert.match(back.text,/\nF2 blocking a\.ts:2 \[AF-1\]: b must be 2/,"the reviewer that returns must give F2 a status");
+ // A reviewer that decided against version 1 while version 2 was kept answers an older list.
+ const stale=decideReviewFindings({...back,version:1,prior:own},f.input,null,"verdict: APPROVE\n```review-findings\n{\"statuses\":[{\"id\":\"F1\",\"status\":\"fixed\"}],\"findings\":[]}\n```",0,2);
+ assert.deepEqual([stale.verdict.valid,stale.verdict.passes,stale.verdict.problems[0]?.kind,stale.askAgain],[false,false,"stale_list",true]);
+});
+
 test("another instance of the role receives the same list; its own history, once it has one, comes first",t=>{
  const f=fixture(t);
  writeFileSync(join(f.cwd,"a.ts"),"const a=3;\nconst b=1;\nconst c=1;\n");

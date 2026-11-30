@@ -57,7 +57,11 @@ function dispatchFixture(t: any, scenario = 'pass') {
   const record: any = { ...observed.details.runtimeTest, startedAt: Date.now() - 1, finishedAt: Date.now() };
   if (scenario === 'stale') record.beforeRevision = 'a'.repeat(64);
   if (scenario === 'child-overlap') record.exclusive = false;
-  return { output: scenario === 'reject' ? 'Verdict: REJECT' : 'Verdict: APPROVE\ntests_run: full scoped regression', exitCode: 0, elapsed: 1, dispatchId: 'private-fixture-' + launches,
+  // A private review closes on its findings list too: none, an open blocking finding, or an empty list.
+  const list = scenario === 'no-list' ? '' : scenario === 'blocking-finding'
+   ? '\n```review-findings\n{"statuses":[],"findings":[{"kind":"blocking","location":"config.json:1","requirement":"A4","summary":"the verifier misses a key"}]}\n```'
+   : '\n```review-findings\n{"statuses":[],"findings":[]}\n```';
+  return { output: (scenario === 'reject' ? 'Verdict: REJECT' : 'Verdict: APPROVE\ntests_run: full scoped regression') + list, exitCode: 0, elapsed: 1, dispatchId: 'private-fixture-' + launches,
    specialistResultTool: true, ...(scenario === 'missing-submission' ? {} : { specialistResult: report }),
    ...(scenario === 'missing-capture' ? {} : { lifecycle: { launched: true, closeSeen: true, runtimeCaptureIntegrity: scenario === 'tainted' ? 'tainted' : 'complete' } }),
    runtimeTests: scenario === 'no-checks' ? [] : [record] };
@@ -91,7 +95,7 @@ test('fresh private native checks and independent review accept a configuration 
  assert.equal(proof.includes('loadedCatalog'), false); assert.equal(proof.includes(f.config.approval.binding.fleetOwner), false);
 });
 
-for (const scenario of ['failed','unknown','no-checks','stale','private-mutation','helper-mutation','source-mutation','overlap','child-overlap','declaration','task','generation','epoch','pending','backend','reviewer','source-obligation','reject','partial','missing-submission','assertion-failed','question','tainted','missing-capture']) {
+for (const scenario of ['failed','unknown','no-checks','stale','private-mutation','helper-mutation','source-mutation','overlap','child-overlap','declaration','task','generation','epoch','pending','backend','reviewer','source-obligation','reject','partial','missing-submission','assertion-failed','question','tainted','missing-capture','no-list','blocking-finding']) {
  test(`private review fails closed: ${scenario}`, async t => {
   const f=dispatchFixture(t,scenario), r:any=await f.run();
   assert.equal(r.details.privateConfigVerification?.status,'unproven',JSON.stringify(r));
