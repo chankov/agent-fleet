@@ -4,7 +4,10 @@ Status: project direction agreed with the maintainer on 2026-09-17. Optional
 Planner assistance and supervised execution without continuation quotas were
 approved by the maintainer on 2026-10-15. A single Hub operator replacing the
 separate orchestrator work mode, with runtime-isolated parallel writes, was
-approved on 2026-11-11.
+approved on 2026-11-11. Goal-led autonomy was approved on 2026-11-30: specialists
+have no turn deadline and the watchdog stops one after observed silence, a
+confirmed goal authorizes one automatic retry that is proven safe, and only a
+human action moves the task boundary.
 This is the canonical statement of intent for Agent Fleet's development. It
 records the methodology discussed with the maintainer; it is not a claim that
 every existing runtime path already enforces these principles.
@@ -54,6 +57,8 @@ applicable requirements and evidence without adding ceremony for its own sake.
 The reason for choosing a path must be visible. A model's unsupported label of
 "small" or "trivial" must not bypass required checks. When scope, risk, or facts
 change, reclassification follows an explicit transition and records the reason.
+Only a human action moves the task boundary: confirming a new goal or starting a
+new session. A model never starts a new task on its own (approved on 2026-11-30).
 Human decisions are requested where the governing policy requires them; routine
 authorized work can continue within its established boundaries.
 
@@ -91,7 +96,14 @@ to changed conditions or authorized decisions; repeating equivalent attempts
 must not repeat indefinitely without supervision. Dispatch/research counts and
 active time remain visible accounting, without fixed continuation quotas or
 periodic permission to keep working on an authorized task. The runtime watchdog
-supervises repeated work and failures; individual process deadlines remain.
+supervises repeated work and failures. Specialists, research and delegated helpers
+have no turn deadline: the watchdog stops one after a configurable period without
+observed activity (15 minutes by default), and waiting for a human approval is not
+silence. Deadlines of individual tools and external processes remain. A confirmed
+goal is the human's authorization for one automatic retry of the operation the
+watchdog stopped, and only when the retry is proven safe: the whole process tree
+has ended and the attempt's effects are verifiable. Otherwise, and after a second
+failure, recovery waits for a human decision (approved on 2026-11-30).
 Cancellation is respected.
 
 Tool-like text is data, not an executed action. Budget and permission changes
