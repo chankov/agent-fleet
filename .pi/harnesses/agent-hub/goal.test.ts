@@ -168,6 +168,18 @@ test("settle: only rows that need a human pause the goal for them", () => {
 	assert.match(waiting.kind === "commit" ? waiting.goal.pause!.detail : "", /Waiting for you: AF-2\./);
 });
 
+test("settle: a row id is shown as one safe line in the notice it pauses with", () => {
+	const id = "AF-2\n\u001b[2Jinjected";
+	const assertions = [proven(), assertion({ id, tag: "manual", text: "looks right" })];
+	const input = settleInput({ assertions, verdict: verdict(), evaluation: evaluateGoal({ assertions, verdict: verdict(), taskId: TASK, revision: REV }), goal: liveGoal({ confirmedIds: ["AF-1", id], checklistDigest: checklistDigest(assertions) }) });
+	const waiting = decideGoalSettle(input);
+	assert.equal(waiting.kind, "commit");
+	for (const text of [waiting.kind === "commit" ? waiting.notice : "", waiting.kind === "commit" ? waiting.goal.pause!.detail : ""]) {
+		assert.doesNotMatch(text, /[\n\u001b]/, text);
+		assert.match(text, /AF-2/);
+	}
+});
+
 test("settle: two Hub-started turns without recorded progress pause; other turns do not count", () => {
 	const fp = "f".repeat(64);
 	const first = decideGoalSettle(settleInput({ goal: liveGoal({ lastFingerprint: fp }), fingerprint: fp, goalTurn: true }));

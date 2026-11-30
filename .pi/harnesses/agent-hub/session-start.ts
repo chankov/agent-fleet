@@ -30,9 +30,9 @@ function assertSessionStartDependencies(deps: SessionStartDependencies): void {
 	}
 }
 
-export async function runSessionStart(ctx: SessionStartContext, deps: SessionStartDependencies, skip: ReadonlySet<SessionStartStep> = new Set()): Promise<void> {
+export async function runSessionStart(ctx: SessionStartContext, deps: SessionStartDependencies): Promise<void> {
 	assertSessionStartDependencies(deps);
-	for (const name of SESSION_START_STEP_ORDER) if (!skip.has(name)) await deps[name](ctx);
+	for (const name of SESSION_START_STEP_ORDER) await deps[name](ctx);
 }
 
 /** Register the lifecycle hook while keeping all mutable Hub state composition-owned. */

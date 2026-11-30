@@ -1,7 +1,8 @@
 // /tree moves the session to another leaf of the same file. The Hub rebuilds its
-// journal-backed state (task identity, process state, ledger, goal) from the branch
-// it moved to, as a resume does, and refuses the move while its own work is in flight.
-// The production Hub runs in a child process against a fake Pi with a real tree.
+// journal-backed state (task identity, process state, ledger, goal, capability packs)
+// from the branch it moved to, as a resume does, and refuses the move while its own work
+// is in flight. The production Hub runs in a child process against a fake Pi with a real
+// tree; the fake navigates as Pi 1.1.0 does (tree-pi.integration.test.ts pins that).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -24,18 +25,19 @@ const { createGoalRecord } = await import(${JSON.stringify(goalUrl)});
 
 // A session file holds a tree: every entry hangs under the leaf it was appended at.
 const handlers = new Map(), commands = new Map(), tools = new Map(), entries = [], notes = [];
-let leaf = null, seq = 0, idle = true;
+let leaf = null, seq = 0, running = false, navigating = false;
 const append = (customType, data) => { const id = "e" + (++seq); entries.push({ type: "custom", id, parentId: leaf, customType, data, timestamp: new Date(seq * 1000).toISOString() }); leaf = id; };
 const branch = () => { const byId = new Map(entries.map(e => [e.id, e])); const out = []; for (let id = leaf; id;) { const e = byId.get(id); if (!e) break; out.unshift(e); id = e.parentId; } return out; };
 const pi = new Proxy({
 	events: { on() { return () => {}; }, emit() {} },
 	on(name, fn) { if (!handlers.has(name)) handlers.set(name, []); handlers.get(name).push(fn); },
 	registerCommand(name, value) { commands.set(name, value); }, registerTool(value) { tools.set(value.name, value); },
-	appendEntry: append, getFlag() { return undefined; }, getActiveTools() { return ["read", "bash", "edit", "write"]; }, getAllTools() { return []; },
+	appendEntry: append, getFlag(name) { return name === "solo" ? true : undefined; }, getActiveTools() { return ["read", "bash", "edit", "write"]; }, getAllTools() { return []; },
 	setActiveTools() {}, getThinkingLevel() { return "off"; }, sendUserMessage() {}, sendMessage() {},
 }, { get(target, key) { return key in target ? target[key] : () => {}; } });
+// Like Pi 1.1.0: navigating the tree counts as compaction, so isIdle() is false inside both tree events.
 const ctx = {
-	cwd: process.cwd(), model: { provider: "fake", id: "worker", contextWindow: 100000 }, hasUI: false, isIdle: () => idle, abort() {}, getContextUsage: () => undefined,
+	cwd: process.cwd(), model: { provider: "fake", id: "worker", contextWindow: 100000 }, hasUI: false, isIdle: () => !running && !navigating, abort() {}, getContextUsage: () => undefined,
 	sessionManager: { getEntries: () => entries.slice(), getBranch: () => branch(), getSessionId: () => "tree-fixture", getSessionFile: () => undefined, getLeafId: () => leaf },
 	ui: { notify(message) { notes.push(String(message)); }, select: async () => undefined, setStatus() {}, setWidget() {}, setFooter() {}, setEditorText() {}, getEditorText: () => "", setWorkingMessage() {}, setTitle() {} },
 };
@@ -44,8 +46,21 @@ const emit = async (name, event) => { let last; for (const fn of handlers.get(na
 const prompt = async () => (await emit("before_agent_start", { type: "before_agent_start", prompt: "x", systemPrompt: "" }))?.systemPrompt ?? "";
 const call = async (name, params) => { const result = await tools.get(name).execute(name + "-" + seq, params, undefined, undefined, ctx); assert.notEqual(result.isError, true, name + ": " + JSON.stringify(result.content)); return result; };
 const ledgerTask = () => branch().filter(e => e.customType === "agent-hub-assertion-ledger").at(-1)?.data?.taskId;
+const capabilities = () => branch().filter(e => e.customType === "agent-hub-capability-packs").at(-1)?.data;
 const goalStatus = async () => { notes.length = 0; await commands.get("af-goal").handler("", ctx); return notes.join("\\n"); };
-const moveTo = async target => { const refused = await emit("session_before_tree", { type: "session_before_tree" }); if (refused?.cancel) return false; leaf = target; await emit("session_tree", { type: "session_tree", newLeafId: target }); return true; };
+// Pi's navigateTree: refused before any event during a run; no event for the current leaf.
+const moveTo = async target => {
+	if (running) throw new Error("Wait for the current response to finish before navigating the session tree.");
+	if (target === leaf) return "unchanged";
+	navigating = true;
+	try {
+		const refused = await emit("session_before_tree", { type: "session_before_tree" });
+		if (refused?.cancel) return false;
+		leaf = target;
+		await emit("session_tree", { type: "session_tree", newLeafId: target });
+		return true;
+	} finally { navigating = false; }
+};
 
 // Branch A: task A, low risk, small scope, ledger A-1, no goal.
 await emit("session_start", { type: "session_start" });
@@ -58,7 +73,7 @@ let state = await prompt();
 assert.match(state, /process: risk low; scope small/);
 assert.match(state, /A-1/);
 
-// The same branch goes on with a new task, its own ledger and a confirmed goal.
+// The same branch goes on with a new task, its own ledger and a capability decision.
 await emit("input", { text: "Now build the PDF exporter instead", source: "interactive" });
 // Task A has open obligations, so the human confirms the supersession (first option).
 ctx.hasUI = true; ctx.ui.select = async (_question, options) => options[0];
@@ -68,26 +83,33 @@ assert.notEqual(superseded.details?.status, "refused", JSON.stringify(superseded
 await call("set_assertions", { assertions: [{ id: "B-1", tag: "test", text: "the exporter writes PDF", source: "user request" }] });
 const taskB = ledgerTask();
 assert.ok(taskB && taskB !== taskA, "a new task on this branch");
-append("agent-hub-goal", createGoalRecord({ goalId: "goal-b", taskId: taskB, condition: "ship the exporter", source: { kind: "command", label: "/af-goal" },
-	assertions: [{ id: "B-1", tag: "test", text: "the exporter writes PDF", source: "user request", status: "open" }], now: 1 }));
+append("agent-hub-capability-packs", { ...capabilities(), confirmation: { workspace: "declined" } });
+// A resume adopts the saved decision; startup's own reset does not shadow it with a default.
+await emit("session_start", { type: "session_start" });
+assert.equal(capabilities()?.confirmation?.workspace, "declined", "a resume keeps the saved capability decision");
+assert.equal(ledgerTask(), taskB);
+
+// The human confirms a goal through /af-goal --ledger. While the question waits, the Hub stays.
+let answer;
+ctx.hasUI = true; ctx.ui.select = (_question, options) => new Promise(resolve => { answer = () => resolve(options[0]); });
+const confirming = commands.get("af-goal").handler("--ledger ship the exporter", ctx);
+await new Promise(resolve => setImmediate(resolve));
+assert.ok(answer, "the confirmation is asked");
+assert.equal(await moveTo(leafA), false);
+assert.match(notes.at(-1), /The Hub stays on this branch: a goal confirmation waits for your answer/);
+answer(); await confirming;
+ctx.hasUI = false; ctx.ui.select = async () => undefined;
+assert.match(await goalStatus(), /ship the exporter[\\s\\S]*active|active[\\s\\S]*ship the exporter/);
 const leafB = leaf;
 
-// Moving to the leaf that holds the goal restores it, paused, with the reason.
-assert.equal(await moveTo(leafB), true);
-assert.match(await goalStatus(), /paused: session resumed[\\s\\S]*You moved in the session tree/);
-state = await prompt();
-assert.match(state, /process: risk high; scope wide/);
-assert.match(state, /B-1/);
-assert.doesNotMatch(state, /A-1/);
+// Pi refuses a move during a run before any event; the Hub is not asked.
+running = true;
+await assert.rejects(moveTo(leafA), /Wait for the current response/);
+running = false;
 
-// A move is refused while the Hub is busy, and the state stays.
-idle = false;
-assert.equal(await moveTo(leafA), false);
-assert.match(notes.at(-1), /The Hub stays on this branch: a run or a compaction is in progress/);
-idle = true;
-
-// Back to the earlier leaf: task A, its process state and ledger; no goal.
+// To the earlier leaf: task A, its process state and ledger; no goal.
 assert.equal(await moveTo(leafA), true);
+assert.match(notes.at(-1), /restored its task, ledger, process state and goal/);
 state = await prompt();
 assert.match(state, /process: risk low; scope small/);
 assert.match(state, /A-1/);
@@ -97,13 +119,28 @@ assert.match(await goalStatus(), /No Hub goal is set/);
 await call("set_assertions", { assertions: [{ id: "A-1", tag: "test", text: "the importer parses CSV", source: "user request" }, { id: "A-2", tag: "test", text: "bad rows are reported", source: "user request" }] });
 assert.equal(ledgerTask(), taskA, "work on this branch continues under task A");
 
+// Back to branch B: its task, ledger, capability decision and goal, paused with the reason.
+assert.equal(await moveTo(leafB), true);
+state = await prompt();
+assert.match(state, /process: risk high; scope wide/);
+assert.match(state, /B-1/);
+assert.doesNotMatch(state, /A-2/);
+let status = await goalStatus();
+assert.match(status, /ship the exporter/);
+assert.match(status, /paused: session resumed[\\s\\S]*You moved in the session tree/);
+assert.equal(capabilities()?.confirmation?.workspace, "declined", "a tree move keeps the branch's capability decision");
+
 // A resume left on branch B restores branch B, although branch A's entries are newer in the file.
-leaf = leafB;
 await emit("session_start", { type: "session_start" });
 state = await prompt();
 assert.match(state, /process: risk high; scope wide/);
 assert.match(state, /B-1/);
-assert.match(await goalStatus(), /Hub goal/);
+status = await goalStatus();
+assert.match(status, /ship the exporter/);
+assert.match(status, /paused/);
+assert.equal(capabilities()?.confirmation?.workspace, "declined", "a resume keeps the saved capability decision");
+// Pi closes the session; the Hub releases its endpoints and the process can exit.
+await emit("session_shutdown", { type: "session_shutdown" });
 console.log("TREE_RESTORE_OK");
 `;
 
@@ -113,6 +150,12 @@ test("/tree rebuilds the Hub's task, process state, ledger and goal from the bra
 	mkdirSync(join(root, ".ai"));
 	writeFileSync(join(root, ".ai", "agent-fleet.json"), JSON.stringify({ features: { system1: false } }));
 	mkdirSync(join(root, ".pi", "agents", "personas"), { recursive: true });
+	// An observable revision, so a confirmed goal stays active instead of pausing as blocked.
+	writeFileSync(join(root, ".gitignore"), "home/\n");
+	for (const git of [["init", "-q"], ["add", "-A"], ["-c", "user.name=tree", "-c", "user.email=tree@example.invalid", "commit", "-qm", "init"]]) {
+		const done = spawnSync("git", git, { cwd: root, encoding: "utf8" });
+		assert.equal(done.status, 0, `git ${git.join(" ")}: ${done.stderr}`);
+	}
 	const source = script(new URL("./index.ts", import.meta.url).href, new URL("./goal.ts", import.meta.url).href);
 	const result = spawnSync(process.execPath, ["--experimental-transform-types", "--input-type=module", "--eval", source], {
 		cwd: root, encoding: "utf8", timeout: 50000,

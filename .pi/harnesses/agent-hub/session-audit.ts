@@ -222,7 +222,26 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
             explanation: type === 'grant' ? 'Human-authorized one-use indeterminate retry; partial side effects and duplicate effects were warned; no automatic execution.' : type === 'technical' ? 'Technical assessment only; failed execution and parent acceptance remain independent.' : undefined });
     }
 	let latestProcess: unknown;
+	// Latest record of each goal in file order: the closing continuation count.
 	const goals = new Map<string, GoalRecord>();
+	// Goal transitions follow each entry's own ancestry: goals confirmed on sibling branches of
+	// the session tree never replaced one another. A journal without ids reads in file order.
+	const parents = new Map<string, string | null>();
+	for (const entry of input.entries) { const row = object(entry), id = text(row?.id); if (id) parents.set(id, text(row?.parentId) ?? null); }
+	const lineage = (entry: unknown): Set<string> | null => {
+		const id = text(object(entry)?.id);
+		if (!id || !parents.has(id)) return null;
+		const ids = new Set<string>();
+		for (let at: string | null | undefined = id; at && !ids.has(at); at = parents.get(at)) ids.add(at);
+		return ids;
+	};
+	const goalHistory = new Map<string, { at: string | null; goal: GoalRecord }[]>();
+	const visibleGoal = (goalId: string, seen: Set<string> | null): GoalRecord | undefined => {
+		const history = goalHistory.get(goalId) ?? [];
+		for (let i = history.length - 1; i >= 0; i--) { const at = history[i].at; if (!seen || at === null || seen.has(at)) return history[i].goal; }
+		return undefined;
+	};
+	const recordGoal = (goal: GoalRecord, at: string | null): void => { goalHistory.set(goal.goalId, [...(goalHistory.get(goal.goalId) ?? []), { at, goal }]); };
 	for (const entry of input.entries) {
 		const record = entryData(entry), snapshotId = record.type === "compaction" || record.type === "session_compact" ? record.id : null;
 		if (snapshotId) { snapshots.add(snapshotId); continue; }
@@ -257,15 +276,18 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
 		if (record.type === GOAL_ENTRY) {
 			const goal = parseGoalRecord(record.data);
 			if (!goal) { unavailable.add("goal_record_integrity"); continue; }
-			// A newly confirmed goal ends the live one it replaces; the journal holds one current goal.
-			for (const [id, prior] of goals) {
-				if (id === goal.goalId || (prior.status !== "active" && prior.status !== "paused")) continue;
+			// A newly confirmed goal ends the live one it replaces on its own branch; the journal holds one current goal per branch.
+			const seen = lineage(entry), at = text(object(entry)?.id);
+			for (const id of [...goalHistory.keys()]) {
+				const prior = id === goal.goalId ? undefined : visibleGoal(id, seen);
+				if (!prior || (prior.status !== "active" && prior.status !== "paused")) continue;
 				const ended: GoalRecord = { ...prior, status: "superseded", updatedAt: goal.updatedAt };
-				goals.set(id, ended);
+				recordGoal(ended, at);
 				add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(prior.taskId), requestId: runtimeId(prior.goalId),
 					status: "goal_replaced", evidence: "available", goal: { goalId: prior.goalId, source: prior.source.kind, continuations: prior.continuations, updatedAt: goal.updatedAt }, explanation: GOAL_EXPLANATION.goal_replaced });
 			}
-			const transition = goalTransition(goals.get(goal.goalId), goal);
+			const transition = goalTransition(visibleGoal(goal.goalId, seen), goal);
+			recordGoal(goal, at);
 			goals.set(goal.goalId, goal);
 			if (transition) add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(goal.taskId), requestId: runtimeId(goal.goalId),
 				status: transition, evidence: "available",

@@ -102,11 +102,11 @@ The follow-up is a user-role message that starts with `[Hub goal — not met]`:
 - It is input with `source: "extension"`. The Hub never treats such input as task text, never lifts a no-progress fence with it and never confirms an external blocker with it.
 - Its first line carries a number, `(follow-up N)`. Only the follow-up the Hub is waiting for, of the goal that is active now, is admitted. One that Pi delivers late, after the goal was replaced, paused and resumed, or the session moved in the tree, is dropped and the current goal is evaluated instead.
 
-Pi starts the follow-up on its own schedule and reports a failure only to its error log. If the follow-up's own run has not started 30 seconds after it was sent and Pi is idle, the goal pauses as `blocked`; another run starting first (a queued peer turn) does not count.
+Pi starts the follow-up on its own schedule and reports a failure only to its error log. If the follow-up's own run has not started 30 seconds after it was sent and Pi is idle, the goal pauses as `blocked`. A run is the follow-up's own only when it shows the follow-up's message as its prompt. Another run (a queued peer turn) neither counts as started nor settles as the goal's turn, even when the follow-up failed after it reached input.
 
 Other ways a goal could be left active with nothing running are closed the same way:
 
-- A recovery turn after compaction (its continuation or your replayed input) that has not started within 30 seconds no longer holds the goal: the goal is evaluated again.
+- A recovery turn after compaction (its continuation or your replayed input) that has not started within 30 seconds no longer holds the goal: the goal is evaluated again. Each wait gets its own check, so a second wait within those 30 seconds is not lost.
 - If a settlement step before the goal's own fails, the goal pauses as `blocked` and names the failure.
 - An achievement counts only once it is in the journal. If the journal refuses it, the goal pauses as `blocked` instead.
 
@@ -143,7 +143,7 @@ The operator cannot activate, resume, clear or complete a goal.
   - each pause with its reason;
   - resume;
   - achieved, cleared and superseded;
-  - a live goal replaced by a newer confirmed goal;
+  - a live goal replaced by a newer confirmed goal on the same branch of the session tree;
   - the continuation count: each transition carries it, and a running goal gets one closing `goal_continued` event with its latest count.
 
   The condition text and the checklist rows are not part of the audit.
@@ -153,6 +153,8 @@ The operator cannot activate, resume, clear or complete a goal.
 - Every goal change is appended as an `agent-hub-goal` journal entry before it takes effect. A step that only removes authority (pause, supersede, clear) is held in memory if the journal refuses it.
 - On resume of a session, only the latest entry for the same task is restored. A goal that was active comes back paused (`session resumed`), so a resumed session starts no turn on its own.
 - Moving in the session tree (`/tree`) rebuilds the Hub's state from the branch you moved to, as a resume does (see the Hub README, "Session tree"). A goal confirmed only on the other branch is not carried over, and an active one comes back paused.
+- The Hub refuses `/tree` while a goal confirmation waits for your answer. An answer to a confirmation asked before a resume or a tree move does not activate anything.
+- If a tree restore fails, the failure is a hold: `/af-goal resume` refuses, and a settling goal pauses as `blocked`, until a restore succeeds.
 
 ## Modules
 

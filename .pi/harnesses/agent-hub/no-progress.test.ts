@@ -1018,7 +1018,10 @@ test("a cancel fence stays liftable after a task reset, across restore, and is r
  assert.equal(g.canAuthorize(first.operationId!, first.attemptId!), true, "the human grant is reachable from the next task");
  const resumed = createNoProgressGuard(persist); resumed.restore(entries);
  assert.equal(resumed.canAuthorize(first.operationId!, first.attemptId!), true, "and after resume");
+ // An ungranted cancellation is a recovery decision /tree must not leave behind, although it cannot continue.
+ assert.deepEqual([resumed.hasRecoverableOperations(), resumed.awaitsDecision()], [false, true]);
  assert.equal(resumed.abandon(first.operationId!, first.attemptId!, "nonce-abandon"), true);
+ assert.equal(resumed.awaitsDecision(), false, "abandon decides it");
  assert.equal(resumed.begin("other-work", "x", "builder").allowed, true, "abandon releases the agent identity");
  assert.equal(resumed.begin("work", "r2", "builder").allowed, false, "the abandoned contract itself stays refused");
  const again = createNoProgressGuard(persist); again.restore(entries);

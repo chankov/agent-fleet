@@ -40,10 +40,13 @@ export interface TurnLifecycleHandlers {
 	beforeAgentStart(): { systemPrompt: string };
 	agentEnd(ctx: ExtensionContext): Promise<void>;
 	agentSettled(ctx: ExtensionContext, aborted?: boolean): Promise<void>;
+	/** The Hub's agent_settled is still running. Pi already counts the session as idle by then. */
+	settling(): boolean;
 }
 
 export function createTurnLifecycleHandlers(ports: TurnLifecyclePorts): TurnLifecycleHandlers {
 	const pendingQuestions = new Map<string, string>();
+	let settlements = 0;
 	const resetTurn = () => {
 		ports.applyWorkMode();
 		const startedAt = Date.now();
@@ -78,26 +81,32 @@ export function createTurnLifecycleHandlers(ports: TurnLifecyclePorts): TurnLife
 			if (warning) ctx.ui.notify(warning, "warning");
 		},
 		async agentSettled(ctx, aborted = false) {
-			ports.finishMonitorTurn();
-			ports.beginGoalTurn?.();
+			settlements++;
 			try {
+				ports.finishMonitorTurn();
+				ports.beginGoalTurn?.();
 				try {
-					await ports.settlePeerTurn(ctx);
 					try {
-						await ports.settlePressure(ctx);
-					} finally {
-						ports.dispatchQueuedPeerTurn();
+						await ports.settlePeerTurn(ctx);
+						try {
+							await ports.settlePressure(ctx);
+						} finally {
+							ports.dispatchQueuedPeerTurn();
+						}
+					} catch (error) {
+						ports.goalSettleFailed?.(ctx, error);
+						throw error;
 					}
-				} catch (error) {
-					ports.goalSettleFailed?.(ctx, error);
-					throw error;
+					// After every other step, so a goal turn never jumps ahead of recovery or peer work.
+					await ports.settleGoal?.(ctx, aborted);
+				} finally {
+					ports.endGoalTurn?.();
 				}
-				// After every other step, so a goal turn never jumps ahead of recovery or peer work.
-				await ports.settleGoal?.(ctx, aborted);
 			} finally {
-				ports.endGoalTurn?.();
+				settlements--;
 			}
 		},
+		settling: () => settlements > 0,
 	};
 }
 

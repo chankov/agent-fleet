@@ -376,6 +376,21 @@ test("goal audit ends a live goal when a newer confirmed goal replaces it", asyn
  assert.deepEqual(buildSessionAudit({ entries: ended, sessionDir }).events.filter(event => event.kind === "goal").map(event => event.status), ["goal_activated", "goal_achieved", "goal_activated"], "an ended goal is not replaced again");
 });
 
+test("goal audit follows the session tree: goals on sibling branches never replace one another", async t => {
+	const { createGoalRecord } = await import("./goal.ts");
+	const sessionDir = fixture(t);
+	const rows = [{ id: "AF-1", tag: "test", text: "x", source: "s", status: "open" as const }];
+	const x = createGoalRecord({ goalId: "goal-x", taskId: "task-1", condition: "X", source: { kind: "prompt", label: "human prompt" }, assertions: rows, now: 1 });
+	const y = createGoalRecord({ goalId: "goal-y", taskId: "task-1", condition: "Y", source: { kind: "prompt", label: "human prompt" }, assertions: rows, now: 2 });
+	const z = createGoalRecord({ goalId: "goal-z", taskId: "task-1", condition: "Z", source: { kind: "prompt", label: "human prompt" }, assertions: rows, now: 3 });
+	// root ─┬─ a: goal X ── c: goal Z (replaces X on this branch)
+	//       └─ b: goal Y
+	const entry = (id: string, parentId: string | null, data?: unknown) => data ? { type: "custom", customType: "agent-hub-goal", id, parentId, data } : { type: "message", id, parentId, message: { role: "user", content: "fork" } };
+	const entries = [entry("root", null), entry("a", "root", x), entry("b", "root", y), entry("c", "a", z)];
+	const goals = buildSessionAudit({ entries, sessionDir }).events.filter(event => event.kind === "goal");
+	assert.deepEqual(goals.map(event => [event.requestId, event.status]), [["goal-x", "goal_activated"], ["goal-y", "goal_activated"], ["goal-x", "goal_replaced"], ["goal-z", "goal_activated"]]);
+});
+
 test("goal audit keeps every pause of one goal with its own reason", async t => {
 	const { createGoalRecord, pausedGoal } = await import("./goal.ts");
 	const sessionDir = fixture(t);

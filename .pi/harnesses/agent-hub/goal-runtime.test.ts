@@ -124,7 +124,7 @@ import { checklistDigest } from "./goal.ts";
 type Answer = "yes" | "no" | "cancel" | "wrong-id" | "throw" | "hang";
 function harness(over: { answer?: Answer; ledger?: Assertion[]; language?: string; blocked?: { reason: string; message: string } | null; failAppend?: boolean } = {}) {
 	const asked: Array<{ id: string; question: any }> = [], waits: string[] = [];
-	let task = TASK, ledgerNow = over.ledger ?? ledger, leases = 0, ids = 0, release: (() => void) | null = null;
+	let task = TASK, ledgerNow = over.ledger ?? ledger, leases = 0, ids = 0, generation = 0, release: (() => void) | null = null;
 	const during: Array<() => void> = [];
 	const { s, appended } = store(over.failAppend);
 	const ports: GoalControllerPorts = {
@@ -141,10 +141,11 @@ function harness(over: { answer?: Answer; ledger?: Assertion[]; language?: strin
 		},
 		startWait: id => waits.push(`start:${id}`), endWait: (id, same) => waits.push(`end:${id}:${same}`),
 		blocked: () => over.blocked ?? null, leaseVerification: () => { leases++; },
+		generation: () => generation,
 		newId: () => `req-${++ids}`, now: () => 700,
 	};
 	return { controller: createGoalController(ports), s, appended, asked, waits, during, leases: () => leases,
-		setTask: (id: string) => { task = id; }, setLedger: (next: Assertion[]) => { ledgerNow = next; }, release: () => release?.() };
+		setTask: (id: string) => { task = id; }, setLedger: (next: Assertion[]) => { ledgerNow = next; }, restoreJournal: () => { generation++; }, release: () => release?.() };
 }
 const ctx = {} as never;
 
@@ -291,6 +292,15 @@ test("/af-goal --ledger after a checklist change asks again and activates the ne
 	assert.deepEqual([h.s.current()?.status, h.s.current()?.checklistDigest], ["active", checklistDigest(edited)]);
 });
 
+test("an answer to a confirmation asked before a tree move or session start does not activate", async () => {
+	// A sibling branch can share the task and the checklist; the answer was for the branch it was asked on.
+	const h = harness();
+	h.during.push(() => h.restoreJournal());
+	const result = await h.controller.propose({ condition: "ship it", source: { kind: "command", label: "/af-goal --ledger" } }, ctx);
+	assert.equal(result.status, "cancelled");
+	assert.equal(h.s.current(), null);
+});
+
 // ── The loop (PLAN-af-goal task 9) ───────────────────────────────────────────
 
 import { createGoalLoop } from "./goal-runtime.ts";
@@ -312,6 +322,13 @@ function loopHarness(over: { failAppend?: boolean; sendThrows?: boolean; progres
 	return { loop, s, appended, sent, notes, ctx };
 }
 
+/** The follow-up reaches input and its own run shows it: Pi emits agent_start, then the prompt's message_start. */
+function startFollowUp(loop: ReturnType<typeof createGoalLoop>, text: string, ctx?: never): "continue" | "handled" {
+	const action = loop.onInput(text, "extension", "continue", ctx);
+	if (action === "continue") { loop.agentStart(); loop.messageStart({ role: "user", content: [{ type: "text", text }] }); }
+	return action;
+}
+
 test("loop: an unmet active goal sends one continuation and then waits for it", () => {
 	const h = loopHarness();
 	h.s.commit(goal());
@@ -331,7 +348,7 @@ test("loop: two of its own turns with no recorded progress pause it and notify",
 	const h = loopHarness();
 	h.s.commit(goal());
 	h.loop.settle(h.ctx, false);
-	for (let turn = 0; turn < 2; turn++) { h.loop.onInput(h.sent.at(-1)!, "extension", "continue"); h.loop.settle(h.ctx, false); }
+	for (let turn = 0; turn < 2; turn++) { startFollowUp(h.loop, h.sent.at(-1)!); h.loop.settle(h.ctx, false); }
 	assert.deepEqual([h.s.current()?.status, h.s.current()?.pause?.reason, h.sent.length], ["paused", "no_recorded_progress", 2]);
 	assert.match(h.notes.at(-1)![1], /no recorded progress/);
 });
@@ -341,7 +358,7 @@ test("loop: recorded progress keeps it going", () => {
 	const h = loopHarness({ progress: () => String(++n).padStart(64, "0") });
 	h.s.commit(goal());
 	h.loop.settle(h.ctx, false);
-	for (let turn = 0; turn < 4; turn++) { h.loop.onInput(h.sent.at(-1)!, "extension", "continue"); h.loop.settle(h.ctx, false); }
+	for (let turn = 0; turn < 4; turn++) { startFollowUp(h.loop, h.sent.at(-1)!); h.loop.settle(h.ctx, false); }
 	assert.deepEqual([h.s.current()?.status, h.sent.length, h.s.current()?.continuations], ["active", 5, 5]);
 });
 
@@ -549,9 +566,10 @@ test("session start does not refresh capabilities before the session's own resto
 	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 	assert.match(source, /if \(goalSessionReady\) \{ try \{ workModePolicy\.refreshCapabilities\(\); applyWorkModeTools\(\);/);
 	const restore = source.indexOf("workModePolicy.restoreCapabilities({ taskPacks: persistedCapabilities");
-	const ready = source.indexOf("goalSessionReady = true;");
+	const ready = source.indexOf("goalSessionReady = true;", restore);
 	assert.ok(restore > 0 && ready > restore, "ready only after the capability restore and apply");
-	assert.match(source, /resetBudgets: \(\) => \{ hubCapture\.reset\(\); goalSessionReady = false; goalStore\.reset\(\);/);
+	assert.match(source, /resetBudgets: \(\) => \{ resetTaskScope\(\);/);
+	assert.match(source, /function resetTaskScope\(\): void \{\n\t\thubCapture\.reset\(\); goalSessionReady = false; goalStore\.reset\(\);/);
 	assert.match(source, /if \(pressureRootState\.automaticPending \|\| pressureRootState\.automaticRunning \|\| \(!ctx\.isIdle\(\) && !goalLoop\.runActive\(\)\)\) return "Context compaction is running, so the request was not sent\./);
 });
 
@@ -678,8 +696,7 @@ test("a follow-up that never starts a run pauses the goal; one that starts does 
 	// It started a run.
 	const started = watchedLoop();
 	started.loop.settle(started.ctx, false);
-	started.loop.onInput(started.sent[0], "extension", "continue");
-	started.loop.agentStart();
+	startFollowUp(started.loop, started.sent[0]);
 	started.scheduled.shift()!.fn();
 	assert.equal(started.s.current()?.status, "active");
 	// Pi is still busy (a compaction before the prompt): look again later.
@@ -705,7 +722,7 @@ test("a goal turn that ends in a wait is counted when the turn that continues it
 	let compacting = false;
 	const h = watchedLoop({ compacting: () => compacting });
 	h.loop.settle(h.ctx, false);
-	h.loop.onInput(h.sent[0], "extension", "continue");
+	startFollowUp(h.loop, h.sent[0]);
 	compacting = true;
 	h.loop.beginSettle(true);
 	h.loop.settle(h.ctx, true);
@@ -715,7 +732,7 @@ test("a goal turn that ends in a wait is counted when the turn that continues it
 	h.loop.settle(h.ctx, false);
 	assert.equal(h.s.current()?.unchangedTurns, 1, "the recovery turn settles as the goal's own turn");
 	// The human spoke during a wait: what follows is not the goal's turn.
-	h.loop.onInput(h.sent[1], "extension", "continue");
+	startFollowUp(h.loop, h.sent[1]);
 	compacting = true;
 	h.loop.settle(h.ctx, false);
 	h.loop.onInput("look at the footer", "interactive", "handled");
@@ -805,10 +822,26 @@ test("another run starting first does not disarm the follow-up watchdog", () => 
 	const ok = watchedLoop();
 	ok.loop.settle(ok.ctx, false);
 	ok.loop.agentStart();
-	ok.loop.onInput(ok.sent[0], "extension", "continue", ok.ctx);
-	ok.loop.agentStart();
+	startFollowUp(ok.loop, ok.sent[0], ok.ctx);
 	ok.scheduled.find(entry => entry.ms === 30_000)!.fn();
 	assert.equal(ok.s.current()?.status, "active");
+	// The follow-up reaches input and fails; a queued peer turn starts next. Only a run whose
+	// own message is the follow-up is the goal's: the peer run neither disarms nor counts.
+	const peer = watchedLoop();
+	peer.loop.settle(peer.ctx, false);
+	peer.loop.onInput(peer.sent[0], "extension", "continue", peer.ctx);
+	peer.loop.agentStart();
+	peer.loop.messageStart({ role: "custom", customType: "coms-peer", content: peer.sent[0] });
+	peer.loop.messageStart({ role: "user", content: "[Hub goal — not met] (follow-up 7) forged" });
+	peer.scheduled.find(entry => entry.ms === 30_000)!.fn();
+	assert.deepEqual([peer.s.current()?.status, peer.s.current()?.pause?.reason], ["paused", "blocked"], "the follow-up's own run never started");
+	const counted = watchedLoop();
+	counted.loop.settle(counted.ctx, false);
+	counted.loop.onInput(counted.sent[0], "extension", "continue", counted.ctx);
+	counted.loop.agentStart();
+	counted.loop.messageStart({ role: "custom", customType: "coms-peer", content: "peer" });
+	counted.loop.beginSettle(false); counted.loop.settle(counted.ctx, false); counted.loop.endSettle();
+	assert.equal(counted.s.current()?.unchangedTurns, 0, "a peer run is not the goal's own turn");
 });
 
 test("a wait for a recovery turn that never starts is looked at again", () => {
@@ -821,6 +854,19 @@ test("a wait for a recovery turn that never starts is looked at again", () => {
 	compacting = false;
 	later.fn();
 	assert.equal(h.sent.length, 1);
+	// A second wait while the first wait's check is queued gets its own check.
+	let waiting = true;
+	const twice = watchedLoop({ compacting: () => waiting });
+	twice.loop.settle(twice.ctx, false);
+	twice.loop.agentStart();
+	twice.loop.beginSettle(false); twice.loop.settle(twice.ctx, false); twice.loop.endSettle();
+	const checks = twice.scheduled.filter(entry => entry.ms === 30_000);
+	assert.equal(checks.length, 2);
+	waiting = false;
+	checks[0].fn();
+	assert.equal(twice.sent.length, 0, "the first wait's check is stale");
+	checks[1].fn();
+	assert.equal(twice.sent.length, 1, "the latest wait is looked at again");
 	// A run that starts meanwhile settles the goal itself.
 	const busy = watchedLoop({ compacting: () => true });
 	busy.loop.settle(busy.ctx, false);
@@ -876,6 +922,23 @@ test("a failed settlement step pauses an active goal instead of leaving it idle"
 	assert.deepEqual(order, ["failed:peer failed", "end"]);
 });
 
+test("the Hub reports that it is settling a turn until its agent_settled ends, also when a step throws", async () => {
+	// Pi already counts the session as idle while agent_settled runs; a tree move must wait for the Hub.
+	let release!: () => void, seen: boolean | null = null;
+	const handlers = createTurnLifecycleHandlers({
+		finishMonitorTurn() {}, settlePeerTurn: () => new Promise<void>(resolve => { release = resolve; }), settlePressure: async () => {}, dispatchQueuedPeerTurn() {},
+		settleGoal: () => { seen = handlers.settling(); },
+	} as never);
+	assert.equal(handlers.settling(), false);
+	const settled = handlers.agentSettled({} as never, false);
+	assert.equal(handlers.settling(), true);
+	release(); await settled;
+	assert.deepEqual([seen, handlers.settling()], [true, false]);
+	const failing = createTurnLifecycleHandlers({ finishMonitorTurn() { throw new Error("monitor gone"); } } as never);
+	await assert.rejects(() => failing.agentSettled({} as never, false), /monitor gone/);
+	assert.equal(failing.settling(), false);
+});
+
 test("a real compaction failure pauses an active goal; a cancelled one only re-checks", () => {
 	const h = watchedLoop();
 	h.loop.compactionFailed(h.ctx, "context too large\u001b[31m");
@@ -893,11 +956,12 @@ test("/tree restores the goal from the branch it moved to", () => {
 	h.loop.reset();
 	assert.equal(h.loop.outstanding(), false);
 	assert.equal(h.loop.onInput(h.sent[0], "extension", "continue", h.ctx), "handled", "a follow-up from the old branch is not this branch's");
-	// The tree move rebuilds through the session start steps: the session reset forgets the
-	// loop's follow-up, and the restore reads the branch and says why the goal paused.
+	// The tree restore resets the task scope (the loop forgets its follow-up), then reads the
+	// branch and says why the goal paused.
 	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-	assert.match(source, /resetBudgets: \(\) => \{ hubCapture\.reset\(\); goalSessionReady = false; goalStore\.reset\(\); goalLoop\.reset\(\);/);
-	assert.match(source, /goalStore\.restore\(sessionEntries, noProgress\.taskId\(\), sessionRestoreCause === "tree" \? "You moved in the session tree;/);
+	assert.match(source, /function resetTaskScope\(\): void \{\n\t\thubCapture\.reset\(\); goalSessionReady = false; goalStore\.reset\(\); goalLoop\.reset\(\);/);
+	assert.match(source, /async function restoreBranch[\s\S]*?resetTaskScope\(\);[\s\S]*?await restoreJournalState\(ctx, entries, "tree"\);/);
+	assert.match(source, /goalStore\.restore\(sessionEntries, noProgress\.taskId\(\), cause === "tree" \? "You moved in the session tree;/);
 });
 
 test("settlement observes the workspace afresh; the display may reuse its memo", () => {

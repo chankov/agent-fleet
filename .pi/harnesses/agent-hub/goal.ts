@@ -254,7 +254,8 @@ export function decideGoalSettle(input: GoalSettleInput): GoalSettleDecision {
 		return { kind: "commit", goal: pausedGoal(goal, "blocked", detail, input.now), notice: `Hub goal paused: ${detail}` };
 	}
 	if (input.evaluation.humanOnly) {
-		const waiting = input.evaluation.open.map(row => row.key).join(", ");
+		// Row ids are ledger text: shown in the terminal, they get the same treatment as in the confirmation.
+		const waiting = input.evaluation.open.map(row => safeTerminalText(row.key)).join(", ");
 		return { kind: "commit", goal: pausedGoal(goal, "needs_human", `Waiting for you: ${waiting}. Give the evidence; the goal completes on its own once recorded.`, input.now), notice: `Hub goal waits for you: ${waiting}.` };
 	}
 	const unchangedTurns = input.goalTurn ? (input.fingerprint === goal.lastFingerprint ? goal.unchangedTurns + 1 : 0) : goal.unchangedTurns;

@@ -574,6 +574,13 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
                 return !!latest && this.canContinue(operationId, latest.attemptId);
             });
         },
+        /** An operation whose latest attempt awaits a human recovery decision: continue it, or authorize a retry. */
+        awaitsDecision(): boolean {
+            return [...new Set(recovery.events().flatMap(event => event.type === 'start' ? [event.operationId] : []))].some(operationId => {
+                const latest = recovery.inspect(operationId)?.attempts.at(-1);
+                return !!latest && (this.canContinue(operationId, latest.attemptId) || this.canAuthorize(operationId, latest.attemptId));
+            });
+        },
         authorizeContinuation(operationId: string, attemptId: string, input: ContinuationRecord & { report: string; admit(): boolean }): object | null {
             if (!this.canContinue(operationId, attemptId) || !input.report.trim()) return null;
             try { if (!input.admit()) return null; } catch { return null; }

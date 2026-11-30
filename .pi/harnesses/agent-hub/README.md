@@ -1562,13 +1562,23 @@ Each peer starts on its own; its settings are the flags of `just fleet peer <nam
   state, recovery history, declared tier, assertion ledger, goal, tool catalog and capability
   packs. The damage guard, file discovery and the agentic ask read their turns from the same
   branch. A linear session's branch is the whole file, so this changes nothing there; a session
-  resumed on an older branch now gets that branch's state.
-  - `/tree` rebuilds the same state from the branch you moved to by running the `session_start`
-    steps again, except the monitor restart, which belongs to the process. The tool baseline is
-    kept. Session-scoped grants are reset as on a resume.
-  - The Hub refuses the move while a run or compaction is active, a dispatch or research is
-    running, or an interrupted operation awaits `/af-recover`. Running work would settle into the
-    wrong branch, and an undecided operation would drop out of view.
+  resumed on an older branch now gets that branch's state. A restore reads the branch as it stood
+  before startup appended anything, so a resume keeps the saved capability packs and decisions.
+  - `/tree` rebuilds that state from the branch you moved to, as a resume does, and takes the tool
+    loadout Pi restored from it. The process keeps its monitor, coms identity, evidence directory,
+    configuration and footer, and no startup notice repeats.
+  - The Hub's own task approvals (access approvals, the permission relay, Codex controls) are
+    reset. `/af-allow` exemptions are not: they belong to the process and the workspace, which does
+    not branch, and they also survive `/new` and a resume in the same process. `/af-allowed` lists
+    them; `/af-revoke` removes one.
+  - Pi refuses the move while a run or compaction is active. The Hub also refuses it while it is
+    still settling a turn, a compaction it scheduled or its recovery turn is pending, a dispatch,
+    research, `/af-poll` or `/af-debate` is running, a goal confirmation waits for your answer, or
+    an interrupted operation awaits a continue or retry decision in `/af-recover`. Running work
+    would settle into the wrong branch, and an undecided operation would drop out of view.
+  - If the restore fails after Pi moved the leaf, the Hub says so and refuses dispatch, process
+    changes, ledger changes and the goal until a restore succeeds: move in the tree again, or
+    resume the session.
   - Files in the workspace do not branch: moving in the tree changes the conversation and the
     recorded state, not the working tree.
 - **Dispatcher is also a peer.** `setActiveTools` lists `coms_*` alongside `dispatch_agent` +

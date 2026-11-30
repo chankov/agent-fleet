@@ -516,11 +516,14 @@ export default function (pi: ExtensionAPI) {
 	let taskTriageConfigStatus: "active" | "off" | "invalid" = "off";
 	let taskTriageConfigured = false;
 	let processPersistenceBlocked = false;
+	// Why the last tree restore did not finish, or null. Pi had already moved the leaf, so the
+	// Hub's state may mix two branches: dependent effects stay refused until a restore succeeds.
+	let treeRestoreFailure: string | null = null;
 	let pendingTaskTransition = false;
 	let transitionDiversions = 0;
 	let transitionHintDelivered = false;
 	let transitionBatchRefused = false;
-	const processBlock = () => processPersistenceBlocked ? { reason: "process_state_corrupt", message: "Process persistence is blocked; dependent effects remain refused. Ask the human to run /af-task-triage-recover for a checked in-session append/readback; if it refuses, inspect or resume a valid session. Never edit session JSONL or reset obligations." } : pendingTaskTransition ? { reason: "task_transition_pending", message: taskTransitionRecoveryHint } : null;
+	const processBlock = () => treeRestoreFailure ? { reason: "process_state_corrupt", message: `The Hub did not finish restoring its state from this branch of the session tree (${treeRestoreFailure}); dependent effects remain refused. Ask the human to move in the tree again or resume the session. Never edit session JSONL or reset obligations.` } : processPersistenceBlocked ? { reason: "process_state_corrupt", message: "Process persistence is blocked; dependent effects remain refused. Ask the human to run /af-task-triage-recover for a checked in-session append/readback; if it refuses, inspect or resume a valid session. Never edit session JSONL or reset obligations." } : pendingTaskTransition ? { reason: "task_transition_pending", message: taskTransitionRecoveryHint } : null;
 	const persistProcessVerdict = (state: ProcessObligationState, verdict: ProcessVerdict) => {
 		try { pi.appendEntry("agent-hub-process-state", processAuditRecord(state, verdict)); }
 		catch { processPersistenceBlocked = true; }
@@ -628,8 +631,14 @@ export default function (pi: ExtensionAPI) {
 	// not authority (a linear session's branch is the whole file), so /tree and a resume after
 	// /tree restore the state recorded on the branch the session is on.
 	const journalEntries = (ctx: ExtensionContext): unknown[] => ctx.sessionManager.getBranch?.() ?? ctx.sessionManager.getEntries();
-	// Set while session_tree rebuilds the state through the session start steps.
-	let sessionRestoreCause: "start" | "tree" = "start";
+	// The branch as it stood when a session start began: startup itself appends entries (a fresh
+	// capability snapshot, the tool catalog), and those must not shadow what was saved.
+	let restoreEntries: unknown[] | null = null;
+	// Bumped on every restore from the journal; an answer to a question asked before does not count after.
+	let journalGeneration = 0;
+	// Capability snapshots are not written while a restore runs: a reset default must not become
+	// the branch's latest state before the saved one is adopted.
+	let capabilityPersistenceHeld = false;
 	// The human-confirmed Hub goal over this ledger (docs/prds/PRD-af-goal.md); journaled like the ledger.
 	const goalStore = createGoalStore({ append: (type, data) => pi.appendEntry(type, data), now: () => Date.now(), onChange: goal => {
 		// Only the step that achieves it shows it; a restored achieved goal stays off screen.
@@ -1128,7 +1137,7 @@ export default function (pi: ExtensionAPI) {
 		getGoalLease: () => { const goal = goalStore.current(); return goalLeaseTaskId === noProgress.taskId() || (isLiveGoal(goal) && goal.taskId === noProgress.taskId()); },
 		getContextState: capabilityContextState, getActiveTools: () => pi.getActiveTools(), setActiveTools: tools => pi.setActiveTools(tools),
 		recordToolCatalog: recordToolCatalogChange,
-		persist: (type, data) => pi.appendEntry(type, data),
+		persist: (type, data) => { if (capabilityPersistenceHeld) throw new Error("capability state is being restored"); pi.appendEntry(type, data); },
 	});
 	const {
 		getWorkMode, getCapabilityResolution, resolveIncomingCapabilities, provisionalCapabilityRefusal,
@@ -1364,6 +1373,7 @@ export default function (pi: ExtensionAPI) {
 		endWait: (id, sameTask) => { const wait = executionHistory.endAskUser(id, Date.now()); if (sameTask && wait > 0) taskClock = addTaskClockWait(taskClock, wait); },
 		blocked: () => ledgerPersistenceFence ? { reason: "task_identity_unestablished", message: `the task identity is not established (${ledgerPersistenceFence}); repair the session recovery entries first.` } : processBlock(),
 		leaseVerification: () => { goalLeaseTaskId = noProgress.taskId(); workModePolicy.refreshCapabilities(); applyWorkModeTools(); },
+		generation: () => journalGeneration,
 		newId: () => crypto.randomUUID(), now: () => Date.now(),
 	});
 	/** The same recorded state the Hub decides with: ledger, process verdict, task and revision. */
@@ -1371,14 +1381,14 @@ export default function (pi: ExtensionAPI) {
 	// other: reuse one revision scan until a tool runs or the inputs change.
 	let goalStateMemo: { at: number; key: readonly unknown[]; state: GoalLoopState } | null = null;
 	function goalState(fresh = false): GoalLoopState {
-		const key = [assertions, processState, noProgress.taskId(), pendingTaskTransition, processPersistenceBlocked, currentCtx?.cwd], now = Date.now();
+		const key = [assertions, processState, noProgress.taskId(), pendingTaskTransition, processPersistenceBlocked, treeRestoreFailure, currentCtx?.cwd], now = Date.now();
 		if (!fresh && goalStateMemo && now - goalStateMemo.at < 1000 && goalStateMemo.key.every((value, i) => value === key[i])) return goalStateMemo.state;
 		const cwd = currentCtx?.cwd || process.cwd();
 		let revision: string;
 		try { revision = revisionOf(cwd, revisionScopes(cwd, processState.changedFiles)); } catch { revision = "unavailable"; }
 		const verdict = evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() });
 		const evaluation = evaluateGoal({ assertions, verdict, taskId: noProgress.taskId(), revision,
-			runtimeBlocks: [...(processPersistenceBlocked ? ["process_persistence_blocked"] : []), ...(pendingTaskTransition ? ["task_transition_pending"] : [])] });
+			runtimeBlocks: [...(processPersistenceBlocked || treeRestoreFailure ? ["process_persistence_blocked"] : []), ...(pendingTaskTransition ? ["task_transition_pending"] : [])] });
 		const state = { evaluation, verdict, fingerprint: goalFingerprint(evaluation.rows, verdict, revision), revisionObservable: !!revision && revision !== "unavailable" };
 		goalStateMemo = { at: now, key, state };
 		return state;
@@ -1386,6 +1396,7 @@ export default function (pi: ExtensionAPI) {
 	function goalEvaluation(): GoalEvaluation { return goalState().evaluation; }
 	/** Holds the goal must not continue past; each names what lifts it. */
 	function goalBlock(): { reason: string; detail: string } | null {
+		if (treeRestoreFailure) return { reason: "tree_restore_incomplete", detail: `The Hub did not finish restoring its state from this branch (${treeRestoreFailure}); move in the tree again or resume the session, then /af-goal resume.` };
 		if (ledgerPersistenceFence) return { reason: "task_identity_unestablished", detail: `The task identity is not established (${ledgerPersistenceFence}); repair the session recovery entries, then /af-goal resume.` };
 		if (processPersistenceBlocked) return { reason: "process_state_corrupt", detail: "Process persistence is blocked; run /af-task-triage-recover, then /af-goal resume." };
 		if (pendingTaskTransition) return { reason: "task_transition_pending", detail: "A task transition is pending: the operator must bind it with set_task_tier first. Then /af-goal resume." };
@@ -2138,7 +2149,7 @@ export default function (pi: ExtensionAPI) {
 		const names = new Set(Array.from(agentStates.values(), s => s.def.name.toLowerCase()));
 		const missingRoles = missingProcessRoleRecoveryHints(processState, names, currentProcessRevision);
 		const additions = activeAdditionRecoveryHints(processState, noProgress.taskId(), taskTriage?.current?.revision);
-		return { systemPrompt: `${built.systemPrompt}\n\nTask-triage (experimental, uncertain): ${JSON.stringify(taskTriage?.status ?? { status: "skipped", detail: "consumer_off" })}. This does not change budget or authorize effects.${processPersistenceBlocked ? ` BLOCKED: ${processBlock()!.message}` : pendingTaskTransition ? ` ${taskTransitionPromptNotice}` : ""}${missingRoles ? ` ${missingRoles} Never auto-raise tier or substitute an unrelated role.` : ""}${additions ? ` ${additions}` : ""}` };
+		return { systemPrompt: `${built.systemPrompt}\n\nTask-triage (experimental, uncertain): ${JSON.stringify(taskTriage?.status ?? { status: "skipped", detail: "consumer_off" })}. This does not change budget or authorize effects.${processPersistenceBlocked || treeRestoreFailure ? ` BLOCKED: ${processBlock()!.message}` : pendingTaskTransition ? ` ${taskTransitionPromptNotice}` : ""}${missingRoles ? ` ${missingRoles} Never auto-raise tier or substitute an unrelated role.` : ""}${additions ? ` ${additions}` : ""}` };
 	}
 
 	const turnHandlers = createTurnLifecycleHandlers({
@@ -2222,7 +2233,7 @@ export default function (pi: ExtensionAPI) {
 			taskTriage?.input(text, "interactive");
 		},
 	});
-	pi.on("message_start", event => { const message = (event as { message?: { role?: string; customType?: string } }).message; if (message?.role === "custom" && message.customType === "hermes-watchdog-invoke") goalWatchdogTurn = true; });
+	pi.on("message_start", event => { const message = (event as { message?: { role?: string; customType?: string } }).message; goalLoop.messageStart(message); if (message?.role === "custom" && message.customType === "hermes-watchdog-invoke") goalWatchdogTurn = true; });
 	pi.on("message_end", async (event, ctx) => {
 		const diagnostics = observeUnknownToolCalls({ message: event.message, catalog: toolCatalogRuntime.catalogForMessage(), taskId: unknownToolCounter.snapshot().activeTaskId || noProgress.taskId(), counter: unknownToolCounter, seenCallIds: seenUnknownToolCalls });
 		for (const diagnostic of diagnostics) {
@@ -2291,21 +2302,129 @@ export default function (pi: ExtensionAPI) {
 		getOwnerId: () => monitorOwnerId, setOwnerId: value => { monitorOwnerId = value; },
 		queueDepth: () => inboundQueue.size,
 	});
+	// Approvals the human gave for one task and branch: a session start or a tree move ends them.
+	const resetApprovalGrants = (): void => { codexControls.resetSession(); accessApprovalRouter.reset(); permissionRelay.reset(); accessEpochs.clear(); };
+	const closeAllDelegationWatchers = (): void => { for (const st of agentStates.values()) { st.delegationsWatcher?.close(); st.delegationsWatcher = undefined; } };
+	const clearHubWidgets = (): void => { fleetUiGeneration++; fleetActions?.reset(); gridUI.dispose(); };
+	/** State that belongs to the task and the branch, not to the process or its configuration. */
+	function resetTaskScope(): void {
+		hubCapture.reset(); goalSessionReady = false; goalStore.reset(); goalLoop.reset(); hubTaskText = undefined; restoredTaskInput = undefined;
+		proactiveHubDeliveries = 0; taskClock = createTaskClock(); noProgress.prepareSessionRestore(); resetUnknownToolCounterForCurrentTask();
+		toolCatalogRuntime.restore(catalogSnapshot(getWorkMode(), [])); latestToolCatalogDelta = null;
+	}
+	/** The agentic ask and file discovery read the current branch and restore their counters from it. */
+	function configureAdvisoryHubs(ctx: ExtensionContext): void {
+		const service = watchdogSystem1?.sharedService;
+		configureAgenticHub(pi, { snapshot: system1Snapshot, service, ctx, sessionDir, communicationStore, taskId: () => noProgress.taskId() });
+		configureDiscoveryHub(pi, { snapshot: system1Snapshot, service, ctx, sessionDir, communicationStore, taskId: () => noProgress.taskId() });
+	}
+	/**
+	 * The journal-backed state of the current branch: roster, task identity and transition,
+	 * process state, recovery history, tier, accepted input, ledger, goal, damage guard,
+	 * tool catalog. `sessionEntries` is the branch as it stood when the restore began.
+	 */
+	async function restoreJournalState(_ctx: ExtensionContext, sessionEntries: unknown[], cause: "start" | "tree"): Promise<void> {
+		// Every installed dispatchable role is on the roster from session start; there
+		// are no teams to restore (D7). Parallel instances join on demand. The rest of
+		// this phase restores process state, recovery, the ledger and the tool catalog.
+		rosterPolicy.populate();
+		// Resume restores the persisted fence. A missing entry is the legacy clear state.
+		const restoredTransition = latestPendingTaskTransition(sessionEntries);
+		pendingTaskTransition = restoredTransition !== false;
+		transitionDiversions = 0;
+		transitionHintDelivered = false;
+		transitionBatchRefused = false;
+		try { processState = latestProcessState(sessionEntries); processPersistenceBlocked = restoredTransition === "corrupt"; }
+		catch { processState = createProcessState(); processPersistenceBlocked = true; }
+		taskTriage?.restore(sessionEntries);
+		const savedTaskIds = new Set(processState.additions?.map(addition => addition.taskId));
+		// A rejected history keeps the guard's restore fence (dispatch refuses with
+		// recovery_restore_failed) but must not abort the rest of session start.
+		let recoveryRestored = true;
+		try { noProgress.restore(sessionEntries, savedTaskIds.size === 1 ? [...savedTaskIds][0] : undefined); }
+		catch { recoveryRestored = false; _ctx.ui?.notify?.('Recovery history could not be restored; dispatch stays refused until it is repaired. Inspect the session recovery entries.', 'error'); }
+		const identityConflict = processTaskIdentityConflicts(processState, noProgress.taskId());
+		if (identityConflict) processPersistenceBlocked = true;
+		// Resume keeps the declared tier of the restored task; otherwise it silently falls back to the default.
+		if (recoveryRestored && !identityConflict && !processPersistenceBlocked && taskTier === null) {
+			const restoredTier = latestDeclaredBudgetTier(sessionEntries);
+			if (restoredTier) { taskTier = restoredTier; taskTierAssumed = false; updateModeStatus(); }
+		}
+		if (recoveryRestored && !identityConflict && !processPersistenceBlocked) restoredTaskInput = latestAcceptedTaskInput(sessionEntries);
+		// The acceptance ledger follows the task identity it was saved under, never a newer evidence directory.
+		const ledgerNotice = restoreAssertionLedgerForSession(_ctx, { recovery: recoveryRestored, identity: !identityConflict });
+		persistAssertions(); updateAssertionStatus();
+		// The goal follows the same task identity as the ledger; an untrusted identity restores none.
+		const goalNotice = recoveryRestored && !identityConflict ? goalStore.restore(sessionEntries, noProgress.taskId(), cause === "tree" ? "You moved in the session tree; run /af-goal resume to continue on this branch." : undefined) : (goalStore.reset(), null);
+		if (goalNotice) { try { _ctx.ui?.notify?.(goalNotice, 'warning'); } catch { /* the goal is simply absent */ } }
+		if (ledgerNotice) { try { _ctx.ui?.notify?.(ledgerNotice, 'warning'); } catch { /* get_assertions repeats it */ } }
+		await configureDamageGuardHub(pi, { snapshot: system1Snapshot, service: watchdogSystem1?.sharedService, ctx: _ctx, taskId: () => noProgress.taskId(), childAuthority: { taskToken: () => noProgress.taskToken(), admit: () => !processBlock() } });
+		if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
+			try { fs.appendFileSync(process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD, JSON.stringify({ pid: process.pid, phase: "restore", processPersistenceBlocked, savedTaskIdCount: savedTaskIds.size, taskIdMatchesAddition: savedTaskIds.size === 1 && savedTaskIds.has(noProgress.taskId()), consumerPresent: !!taskTriage, calls: taskTriage?.calls ?? null, consumerStatus: taskTriage?.status.status ?? null }) + "\n"); } catch { /* diagnostic only */ }
+		}
+		const persistedCatalog = latestPersistedToolCatalog(sessionEntries);
+		if (persistedCatalog) toolCatalogRuntime.restore(persistedCatalog);
+		const persistedUnknownTools = latestPersistedUnknownToolCounter(sessionEntries);
+		if (persistedUnknownTools) unknownToolCounter = restoreUnknownToolCounter(persistedUnknownTools, { limit: 3 });
+		const legacyWorkModeFlag = pi.getFlag("work-mode");
+		// The orchestrator mode was removed (2026-11-11). Tell the human once, then
+		// record the operator so a resumed session does not repeat the notice.
+		const legacyFlag = typeof legacyWorkModeFlag === "string" ? legacyWorkModeFlag.trim() : "";
+		if (legacyFlag || sessionSavedInRetiredWorkMode(sessionEntries)) {
+			_ctx.ui.notify(legacyFlag ? `--work-mode ${legacyFlag} is ignored. ${RETIRED_WORK_MODE_NOTICE}` : RETIRED_WORK_MODE_NOTICE, "warning");
+			if (sessionSavedInRetiredWorkMode(sessionEntries)) { try { pi.appendEntry(WORK_MODE_ENTRY_TYPE, { workMode: "operator" }); } catch { /* the notice repeats next resume */ } }
+		}
+	}
+	/** The saved capability packs of the branch, then the tool loadout they imply. */
+	function restoreCapabilityState(entries: unknown[]): void {
+		const persistedCapabilities = latestPersistedCapabilityState(entries);
+		workModePolicy.restoreCapabilities({ taskPacks: persistedCapabilities?.taskPacks ?? [], provisional: persistedCapabilities?.provisional ?? [], confirmation: persistedCapabilities?.confirmation ?? {} });
+		capabilityPersistenceHeld = false;
+		resolveIncomingCapabilities("");
+		applyWorkModeTools();
+		// From here a goal change may refresh the catalog; this apply already listed pause_goal if held.
+		goalSessionReady = true;
+	}
+	/**
+	 * /tree: rebuild the journal-backed state from the branch moved to, as a resume does. The
+	 * process keeps its monitor, coms identity, exemptions file, evidence directory, configuration
+	 * and footer, and no startup notice repeats. Nothing is in flight: the move was refused otherwise.
+	 */
+	async function restoreBranch(ctx: ExtensionContext): Promise<void> {
+		const entries = journalEntries(ctx);
+		journalGeneration++; treeRestoreFailure = null; capabilityPersistenceHeld = true;
+		await resetDamageGuardHub(pi);
+		pressureLifecycle.reset(ctx);
+		// Pi restored the destination's tool loadout before session_tree, as it does on a resume.
+		baselineTools = pi.getActiveTools();
+		resetApprovalGrants(); researchRuntime.reset(); executionHistory.reset();
+		resetTaskScope(); clearHubWidgets(); closeAllDelegationWatchers();
+		delegatedTokens = 0; gridUI.reset();
+		turnDispatchCount = 0; turnResearchCount = 0;
+		resetTaskWindow(null, Date.now(), false);
+		configureAdvisoryHubs(ctx);
+		await restoreJournalState(ctx, entries, "tree");
+		restoreCapabilityState(entries);
+		workModePolicy.updateStatus(ctx);
+		updateWidget();
+	}
 	registerSessionOrchestration(pi, {
-		resetSession: async (_ctx) => { await resetDamageGuardHub(pi); resetHubSession(_ctx, {
+		resetSession: async (_ctx) => {
+			// Read the saved state before startup appends anything of its own.
+			restoreEntries = journalEntries(_ctx); journalGeneration++; treeRestoreFailure = null; capabilityPersistenceHeld = true;
+			await resetDamageGuardHub(pi); resetHubSession(_ctx, {
 			registerVersion: registerVersionStatus, resetPressure: pressureLifecycle.reset,
-			// A tree move keeps the session's baseline: the active tools are the Hub's own selection by then.
-			captureBaselineTools: () => { if (sessionRestoreCause !== "tree") baselineTools = pi.getActiveTools(); },
-			resetAccessApproval: () => {codexControls.resetSession();accessApprovalRouter.reset();permissionRelay.reset();accessEpochs.clear();},
+			captureBaselineTools: () => { baselineTools = pi.getActiveTools(); },
+			resetAccessApproval: resetApprovalGrants,
 			terminateResearch: () => { for (const st of researchStates.values()) if (st.proc && st.status === "running") { st.killedByOperator = true; st.proc.kill("SIGTERM"); } },
 			resetResearch: researchRuntime.reset, resetHistory: executionHistory.reset,
-			resetBudgets: () => { hubCapture.reset(); goalSessionReady = false; goalStore.reset(); goalLoop.reset(); hubTaskText = undefined; restoredTaskInput = undefined; proactiveRuntime = null; proactiveConfig = null; system1Snapshot = normalizeSystem1Config(null);
-			resetAgenticHub(pi); resetDiscoveryHub(pi); proactiveHubDeliveries = 0; taskClock = createTaskClock(); noProgress.prepareSessionRestore(); resetUnknownToolCounterForCurrentTask(); toolCatalogRuntime.restore(catalogSnapshot(getWorkMode(), [])); latestToolCatalogDelta = null; },
-			clearWidgets: _ctx => { fleetUiGeneration++; fleetActions?.reset(); gridUI.dispose(); },
-			closeDelegationWatchers: () => { for (const st of agentStates.values()) { st.delegationsWatcher?.close(); st.delegationsWatcher = undefined; } },
+			resetBudgets: () => { resetTaskScope(); proactiveRuntime = null; proactiveConfig = null; system1Snapshot = normalizeSystem1Config(null); resetAgenticHub(pi); resetDiscoveryHub(pi); },
+			clearWidgets: () => clearHubWidgets(),
+			closeDelegationWatchers: closeAllDelegationWatchers,
 			resetSessionState: ctx => { delegatedTokens = 0; hubSpawnedPeers.clear(); widgetCtx = ctx; contextWindow = ctx.model?.contextWindow || 0; gridUI.reset(); },
 			resolveSafety: cwd => Boolean(safetyHarnessPath = resolveSafetyHarness(cwd)), resolveDelegate: cwd => { delegateExtPath = resolveDelegateExtension(cwd); },
-		}); },
+			});
+		},
 		restartMonitor: _ctx => monitorSession.restart(_ctx),
 		initializeComs: async (_ctx) => {
 			// ── Embedded coms init ──
@@ -2395,8 +2514,7 @@ export default function (pi: ExtensionAPI) {
 			const triageConfig = (system1Snapshot?.consumers.dispatchTriage.config ?? null) as TriageConfig | null;
    const taskTriageConfig = loadTaskTriageConfig(_ctx.cwd || process.cwd(), system1Snapshot);
    const sharedService = watchdogSystem1?.sharedService;
-			configureAgenticHub(pi, { snapshot: system1Snapshot, service: sharedService, ctx: _ctx, sessionDir, communicationStore, taskId: () => noProgress.taskId() });
-   configureDiscoveryHub(pi, { snapshot: system1Snapshot, service: sharedService, ctx: _ctx, sessionDir, communicationStore, taskId: () => noProgress.taskId() });
+			configureAdvisoryHubs(_ctx);
    const serviceUnavailableReason = watchdogSystem1?.readiness.status === "ready" ? "unavailable" : watchdogSystem1?.readiness.reason ?? "unavailable";
    taskTriageConfigured = taskTriageConfig.status !== "missing";
    taskTriageConfigStatus = taskTriageConfig.status === "active" ? "active" : taskTriageConfig.status === "invalid" ? "invalid" : "off";
@@ -2433,59 +2551,7 @@ export default function (pi: ExtensionAPI) {
 				catch { proactiveRuntime = null; proactiveConfig = null; } // unavailable composition never reports reviewed
 			}
 		},
-		restoreRoster: async (_ctx) => {
-			// Every installed dispatchable role is on the roster from session start; there
-			// are no teams to restore (D7). Parallel instances join on demand. The rest of
-			// this phase restores process state, recovery, the ledger and the tool catalog.
-			rosterPolicy.populate();
-			const sessionEntries = journalEntries(_ctx);
-			// Resume restores the persisted fence. A missing entry is the legacy clear state.
-			const restoredTransition = latestPendingTaskTransition(sessionEntries);
-			pendingTaskTransition = restoredTransition !== false;
-			transitionDiversions = 0;
-			transitionHintDelivered = false;
-			transitionBatchRefused = false;
-			try { processState = latestProcessState(sessionEntries); processPersistenceBlocked = restoredTransition === "corrupt"; }
-			catch { processState = createProcessState(); processPersistenceBlocked = true; }
-			taskTriage?.restore(sessionEntries);
-            const savedTaskIds = new Set(processState.additions?.map(addition => addition.taskId));
-            // A rejected history keeps the guard's restore fence (dispatch refuses with
-            // recovery_restore_failed) but must not abort the rest of session start.
-            let recoveryRestored = true;
-            try { noProgress.restore(sessionEntries, savedTaskIds.size === 1 ? [...savedTaskIds][0] : undefined); }
-            catch { recoveryRestored = false; _ctx.ui?.notify?.('Recovery history could not be restored; dispatch stays refused until it is repaired. Inspect the session recovery entries.', 'error'); }
-            const identityConflict = processTaskIdentityConflicts(processState, noProgress.taskId());
-            if (identityConflict) processPersistenceBlocked = true;
-            // Resume keeps the declared tier of the restored task; otherwise it silently falls back to the default.
-            if (recoveryRestored && !identityConflict && !processPersistenceBlocked && taskTier === null) {
-                const restoredTier = latestDeclaredBudgetTier(sessionEntries);
-                if (restoredTier) { taskTier = restoredTier; taskTierAssumed = false; updateModeStatus(); }
-            }
-            if (recoveryRestored && !identityConflict && !processPersistenceBlocked) restoredTaskInput = latestAcceptedTaskInput(sessionEntries);
-            // The acceptance ledger follows the task identity it was saved under, never a newer evidence directory.
-            const ledgerNotice = restoreAssertionLedgerForSession(_ctx, { recovery: recoveryRestored, identity: !identityConflict });
-            persistAssertions(); updateAssertionStatus();
-            // The goal follows the same task identity as the ledger; an untrusted identity restores none.
-            const goalNotice = recoveryRestored && !identityConflict ? goalStore.restore(sessionEntries, noProgress.taskId(), sessionRestoreCause === "tree" ? "You moved in the session tree; run /af-goal resume to continue on this branch." : undefined) : (goalStore.reset(), null);
-            if (goalNotice) { try { _ctx.ui?.notify?.(goalNotice, 'warning'); } catch { /* the goal is simply absent */ } }
-            if (ledgerNotice) { try { _ctx.ui?.notify?.(ledgerNotice, 'warning'); } catch { /* get_assertions repeats it */ } }
-              await configureDamageGuardHub(pi, { snapshot: system1Snapshot, service: watchdogSystem1?.sharedService, ctx: _ctx, taskId: () => noProgress.taskId(), childAuthority: { taskToken: () => noProgress.taskToken(), admit: () => !processBlock() } });
-            if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
-             try { fs.appendFileSync(process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD, JSON.stringify({ pid: process.pid, phase: "restore", processPersistenceBlocked, savedTaskIdCount: savedTaskIds.size, taskIdMatchesAddition: savedTaskIds.size === 1 && savedTaskIds.has(noProgress.taskId()), consumerPresent: !!taskTriage, calls: taskTriage?.calls ?? null, consumerStatus: taskTriage?.status.status ?? null }) + "\n"); } catch { /* diagnostic only */ }
-            }
-			const persistedCatalog = latestPersistedToolCatalog(sessionEntries);
-			if (persistedCatalog) toolCatalogRuntime.restore(persistedCatalog);
-			const persistedUnknownTools = latestPersistedUnknownToolCounter(sessionEntries);
-			if (persistedUnknownTools) unknownToolCounter = restoreUnknownToolCounter(persistedUnknownTools, { limit: 3 });
-			const legacyWorkModeFlag = pi.getFlag("work-mode");
-			// The orchestrator mode was removed (2026-11-11). Tell the human once, then
-			// record the operator so a resumed session does not repeat the notice.
-			const legacyFlag = typeof legacyWorkModeFlag === "string" ? legacyWorkModeFlag.trim() : "";
-			if (legacyFlag || sessionSavedInRetiredWorkMode(sessionEntries)) {
-				_ctx.ui.notify(legacyFlag ? `--work-mode ${legacyFlag} is ignored. ${RETIRED_WORK_MODE_NOTICE}` : RETIRED_WORK_MODE_NOTICE, "warning");
-				if (sessionSavedInRetiredWorkMode(sessionEntries)) { try { pi.appendEntry(WORK_MODE_ENTRY_TYPE, { workMode: "operator" }); } catch { /* the notice repeats next resume */ } }
-			}
-		},
+		restoreRoster: async (_ctx) => { await restoreJournalState(_ctx, restoreEntries ?? journalEntries(_ctx), "start"); },
 		resolveCapabilities: async (_ctx) => {
 			// Probe for `ask_user` (registered by the `pi-ask-user` companion package
 			// when installed). Action methods like getAllTools are runtime-only, so
@@ -2495,12 +2561,8 @@ export default function (pi: ExtensionAPI) {
 			// Fleet tools are available only inside a herdr pane with a live server.
 			// The work mode policy adds gated groups without activating unavailable tools.
 			herdrFleetReady = herdrPaneId() !== null && (await herdrAvailable()) !== null;
-			const persistedCapabilities = latestPersistedCapabilityState(journalEntries(_ctx));
-			workModePolicy.restoreCapabilities({ taskPacks: persistedCapabilities?.taskPacks ?? [], provisional: persistedCapabilities?.provisional ?? [], confirmation: persistedCapabilities?.confirmation ?? {} });
-			resolveIncomingCapabilities("");
-			applyWorkModeTools();
-			// From here a goal change may refresh the catalog; this apply already listed pause_goal if held.
-			goalSessionReady = true;
+			restoreCapabilityState(restoreEntries ?? journalEntries(_ctx));
+			restoreEntries = null;
 			if (pressureLifecycle.observe(_ctx, "session_start") === "compact-now") {
 				setTimeout(() => pressureLifecycle.runCompaction(_ctx, "session_start"), 0);
 			}
@@ -2584,16 +2646,23 @@ export default function (pi: ExtensionAPI) {
 			if (currentCtx?.hasUI) try { currentCtx.ui.setWidget("coms-pool", undefined); } catch {}
 		},
 	}, {
-		// /tree: refuse while Hub work is in flight, then rebuild from the target branch.
-		state: ctx => ({
-			idle: ctx.isIdle(), ownsAttempts: noProgress.ownsAttempts(), recoverable: noProgress.hasRecoverableOperations(),
+		// /tree: Pi refuses the move while a run or compaction is active; the Hub refuses while
+		// its own work is in flight, then rebuilds from the target branch.
+		state: () => ({
+			settling: turnHandlers.settling(),
+			compaction: pressureRootState.automaticPending || pressureRootState.automaticRunning || pressureLifecycle.recoveryTurnPending(),
+			ownsAttempts: noProgress.ownsAttempts(), awaitingDecision: noProgress.awaitsDecision(),
 			runningAgents: [...agentStates.values()].filter(state => state.status === "running").length,
 			runningResearch: [...researchStates.values()].filter(state => state.status === "running").length,
+			panels: profileWorkInFlight(), goalConfirmation: goalController.pending(),
 		}),
-		beginRestore: () => { sessionRestoreCause = "tree"; },
-		endRestore: ctx => {
-			sessionRestoreCause = "start";
-			try { ctx.ui.notify("The Hub restored its task, ledger, process state and goal from the branch you moved to.", "info"); } catch { /* print mode */ }
+		restore: restoreBranch,
+		restored: ctx => { try { ctx.ui.notify("The Hub restored its task, ledger, process state and goal from the branch you moved to.", "info"); } catch { /* print mode */ } },
+		failed: (ctx, error) => {
+			const reason = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").slice(0, 300);
+			treeRestoreFailure = reason;
+			ledgerPersistenceFence = `the move in the session tree did not finish restoring (${reason})`;
+			try { ctx.ui.notify(`The Hub could not finish restoring its state from this branch (${reason}). Dispatch, process changes and the goal stay refused: move in the tree again, or resume the session.`, "error"); } catch { /* print mode */ }
 		},
 	});
 

@@ -8,7 +8,9 @@
 //    returns there is absent for that run; a sendUserMessage run keeps it;
 //  - an aborted run settles with aborted: true;
 //  - two requests in one settle both run, and a request from a later settle can run
-//    before an earlier one. A shared "turn already requested" flag prevents both.
+//    before an earlier one. A shared "turn already requested" flag prevents both;
+//  - a run shows its own prompt as message_start after agent_start, so the Hub can tell
+//    the goal's follow-up run from another run (a queued peer turn) that starts first.
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from "node:fs";
@@ -33,6 +35,7 @@ export default function (pi: any) {
   pi.on("input", (e: any) => { record({ event: "input", source: e.source, text: e.text }); return { action: "continue" }; });
   pi.on("before_agent_start", () => { record({ event: "before_agent_start" }); return { systemPrompt: FORCED }; });
   pi.on("agent_start", () => { runs++; requested = false; record({ event: "agent_start", run: runs }); });
+  pi.on("message_start", (e: any) => { if (e.message?.role === "user" || e.message?.role === "custom") record({ event: "message_start", run: runs, role: e.message.role, text: text(e.message.content) }); });
   pi.on("turn_start", (_e: any, ctx: any) => record({ event: "turn_start", run: runs, forcedPrompt: String(ctx.getSystemPrompt()).includes(FORCED) }));
   pi.on("turn_end", (_e: any, ctx: any) => { if (scenario === "abort" && runs === 2) { record({ event: "abort", run: runs }); ctx.abort(); } });
   // A component registered first that also starts a turn, like the Hub's queued peer dispatch.
@@ -127,6 +130,14 @@ test("a sendUserMessage run is extension input, runs before_agent_start and keep
 	assert.deepEqual(pick(events, "turn_start").map(e => e.forcedPrompt), [true, true, true], trace);
 	assert.deepEqual(pick(events, "input").map(e => [e.source, e.text]), [["interactive", "Start the goal probe."], ["extension", "GOAL_CONTINUE_1"], ["extension", "GOAL_CONTINUE_2"]], trace);
 	assert.deepEqual(pick(events, "provider").map(e => e.lastRole), ["user", "user", "user"], trace);
+});
+
+test("each run shows its own prompt as message_start after agent_start", t => {
+	const events = run(t, "user", "competing-arbiter"), trace = JSON.stringify(events);
+	const starts = events.filter(e => e.event === "agent_start" || e.event === "message_start");
+	const firstPerRun = new Map<number, ProbeEvent>();
+	for (const [i, e] of starts.entries()) if (e.event === "message_start" && !firstPerRun.has(e.run)) { assert.equal(starts[i - 1]?.event, "agent_start", trace); firstPerRun.set(e.run, e); }
+	assert.deepEqual([...firstPerRun.values()].map(e => [e.role, e.text]), [["user", "Start the goal probe."], ["custom", "PEER_TURN"], ["user", "GOAL_CONTINUE_1"], ["user", "GOAL_CONTINUE_2"]], trace);
 });
 
 test("an aborted run settles with aborted: true and nothing more is requested", t => {

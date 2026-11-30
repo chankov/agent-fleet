@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { applyModelOverride } from "../helpers.ts";
 import type { AgentTeamOverrides } from "../config/overrides.ts";
 import type { AgentDef } from "../types.ts";
-import { registerSessionStart, runSessionStart, type SessionStartDependencies, type SessionStartStep } from "../session-start.ts";
+import { registerSessionStart, type SessionStartDependencies } from "../session-start.ts";
 
 export interface SessionResetPorts {
 	registerVersion(ctx: ExtensionContext): void;
@@ -128,16 +128,26 @@ export function applySessionOverrides<TDef extends AgentDef>(ctx: ExtensionConte
 	ports.setResearchPersonas(defs.filter(def => (def.kind || "").toLowerCase() === "research"));
 }
 
-/** What is in flight when the human moves in the session tree. */
+/**
+ * What the Hub has in flight when the human moves in the session tree. Pi itself refuses
+ * the move while a run or a compaction is active. Inside session_before_tree Pi counts its
+ * own branch navigation as compaction, so ctx.isIdle() is false there and is not asked.
+ */
 export interface TreeMoveState {
-	/** No run and no compaction is active. */
-	idle: boolean;
+	/** The Hub's agent_settled is still running: Pi already counts the session as idle. */
+	settling: boolean;
+	/** A Hub compaction is scheduled or running, or its recovery turn has not started. */
+	compaction: boolean;
 	/** Dispatch attempts this process started and that have not settled. */
 	ownsAttempts: boolean;
 	runningAgents: number;
 	runningResearch: number;
-	/** An interrupted operation awaits a recovery decision. */
-	recoverable: boolean;
+	/** /af-poll or /af-debate workers (and their tool forms) still running. */
+	panels: number;
+	/** A goal confirmation waits for the human. */
+	goalConfirmation: boolean;
+	/** An interrupted operation awaits a recovery decision: continue or retry. */
+	awaitingDecision: boolean;
 }
 
 /**
@@ -147,21 +157,27 @@ export interface TreeMoveState {
  * the wrong branch, and an undecided interrupted operation would drop out of view.
  */
 export function treeMoveRefusal(state: TreeMoveState): string | null {
-	if (!state.idle) return "a run or a compaction is in progress. Wait for it to finish, then move in the tree.";
+	if (state.settling) return "the Hub is still settling the last turn. Wait a moment, then move in the tree.";
+	if (state.compaction) return "a context compaction is pending or its turn has not started yet. Wait for it, then move in the tree.";
 	if (state.ownsAttempts || state.runningAgents > 0) return "Hub dispatches are still running. Wait for them or stop them (/af-agents-kill), then move in the tree.";
 	if (state.runningResearch > 0) return "research is still running. Wait for it or stop it, then move in the tree.";
-	if (state.recoverable) return "an interrupted operation awaits a recovery decision. Decide it with /af-recover, then move in the tree.";
+	if (state.panels > 0) return "a poll or debate panel is still running. Wait for its result, then move in the tree.";
+	if (state.goalConfirmation) return "a goal confirmation waits for your answer. Answer it, then move in the tree.";
+	if (state.awaitingDecision) return "an interrupted operation awaits a recovery decision. Decide it with /af-recover, then move in the tree.";
 	return null;
 }
 
-/** The steps a tree move skips: the monitor identity belongs to the process, not to the journal. */
-export const TREE_MOVE_SKIPPED_STEPS: ReadonlySet<SessionStartStep> = new Set(["restartMonitor"]);
-
 export interface TreeMovePorts {
 	state(ctx: ExtensionContext): TreeMoveState;
-	/** Around the rebuild, so steps can tell a tree move from a session start. */
-	beginRestore(): void;
-	endRestore(ctx: ExtensionContext): void;
+	/**
+	 * Rebuild the journal-backed state from the branch moved to, as a resume does. Steps that
+	 * belong to the process (monitor, coms, exemptions file, evidence directory, configuration,
+	 * startup notices, footer) are not repeated.
+	 */
+	restore(ctx: ExtensionContext): Promise<void>;
+	restored(ctx: ExtensionContext): void;
+	/** Pi has already moved the leaf: a restore that did not finish must fence dependent work. */
+	failed(ctx: ExtensionContext, error: unknown): void;
 }
 
 export interface ShutdownPorts {
@@ -184,9 +200,9 @@ export function registerSessionOrchestration(pi: ExtensionAPI, steps: SessionSta
 		});
 		// The leaf moved: rebuild the journal-backed state from the new branch, as a resume does.
 		pi.on("session_tree", async (_event, ctx) => {
-			tree.beginRestore();
-			try { await runSessionStart(ctx, steps, TREE_MOVE_SKIPPED_STEPS); }
-			finally { tree.endRestore(ctx); }
+			try { await tree.restore(ctx); }
+			catch (error) { tree.failed(ctx, error); return; }
+			tree.restored(ctx);
 		});
 	}
 	let shuttingDown = false;
