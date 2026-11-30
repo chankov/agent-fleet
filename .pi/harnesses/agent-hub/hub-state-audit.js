@@ -1,4 +1,4 @@
-// Pure, allowlisted serializers for Hub mode/task lifecycle audit entries.
+// Pure, allowlisted serializer for the Hub's audit identity.
 // Callers provide only runtime identity fields; unknown properties are ignored.
 
 function text(value, max = 4096) {
@@ -20,22 +20,5 @@ export function buildHubAuditIdentity(input = {}) {
 		project: text(input.project, 256),
 		herdr_workspace_id: text(input.workspaceId, 256),
 		herdr_pane_id: text(input.paneId, 256),
-	};
-}
-
-export function buildTaskResetAudit(input = {}) {
-	const prior = input.prior ?? {};
-	return {
-		schema_version: 1,
-		source: text(input.source, 64),
-		label: text(input.label, 160),
-		prior: {
-			tier: text(prior.tier, 32),
-			dispatches: count(prior.dispatches),
-			research: count(prior.research),
-			review_rounds: count(prior.reviewRounds),
-			active_ms: count(prior.activeMs),
-		},
-		identity: buildHubAuditIdentity(input.identity),
 	};
 }

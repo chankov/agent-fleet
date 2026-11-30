@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@mariozechner/pi-coding-agent';
 import type { CommandContext } from './context.ts';
 import type { NoProgressGuard } from '../no-progress.ts';
-import { confirmRecoverAction, type RecoverAuthorizationPorts } from '../budget-recovery.ts';
+import { confirmRecoverAction, type RecoverAuthorizationPorts } from '../recovery-authorization.ts';
 import { describeInvocationAvailability, renderNextInvocation, renderRecoverCommands } from '../recover-policy.ts';
 import type { ToolExecutor } from '../tools/context.ts';
 import type { RecoveryContinuationRequest } from '../recovery-continuation.ts';
@@ -47,7 +47,7 @@ export async function runRecoverCommand(args: string, ctx: ExtensionContext, dep
    : !deps.noProgress.isIdle(op.executor) ? 'executor_idle'
    : op.abandoned ? 'operation_abandoned: abandon closed the operation; parent obligations remain open'
    : invocationDetail !== 'available' ? invocationDetail
-   : 'category-specific evidence and existing budget/safety gates';
+   : 'category-specific evidence and existing safety gates';
   ctx.ui.notify(JSON.stringify({ operationId: op.operationId, taskId: op.taskId, attempts: op.attempts.map(a => ({ attemptId: a.attemptId, dispatchId: a.dispatchId, category: a.category ?? (a.completed ? 'completed' : 'pending'), settled: !!a.settled, ...(a.interrupted ? { interrupted: true, ...(a.lateOutcome ? { lateOutcome: a.lateOutcome } : {}) } : {}), ...(a.continuations?.length ? { continuations: a.continuations } : {}) })), technical_block: op.technical?.status ?? 'open', abandoned: !!op.abandoned, indeterminateGrantUsed: op.indeterminateGrantUsed, ...(op.grantGoalId ? { grantedBy: { goal: op.grantGoalId } } : {}), missingPrerequisites: missing, invocationAvailability: invocationDetail, commands }), 'info'); return;
  }
  const attempt = op.attempts.find(a => a.attemptId === request.attemptId);

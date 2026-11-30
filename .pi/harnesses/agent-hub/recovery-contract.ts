@@ -32,7 +32,6 @@ export interface RecoveryDecision {
 	category: RecoveryCategory;
 	allowed: boolean;
 	nextStep: RecoveryNextStep;
-	budget: "existing_budgets";
 	automaticRetry: false;
 	waitOrQueue: false;
 	reason: string;
@@ -40,11 +39,11 @@ export interface RecoveryDecision {
 
 /**
  * One fail-closed recovery policy shared by no-progress and later protocol slices.
- * It deliberately owns no counters: every allowed invocation still passes through
- * the Hub's existing turn/task budgets.
+ * It owns no counters and never retries by itself; the goal's one automatic retry
+ * is decided in goal-retry.ts and still passes through this contract's grant.
  */
 export function recoveryDecision(category: RecoveryCategory, conditions: RecoveryConditions = {}): RecoveryDecision {
-	const base = { category, budget: "existing_budgets" as const, automaticRetry: false as const, waitOrQueue: false as const };
+	const base = { category, automaticRetry: false as const, waitOrQueue: false as const };
 	const explicit = conditions.explicitInvocation === true;
 	const changed = conditions.relevantConditionsChanged === true;
 	switch (category) {
@@ -73,25 +72,16 @@ export function recoveryDecision(category: RecoveryCategory, conditions: Recover
 
 const NOT_STARTED_STATUS = new Set([
 	"not_started",
-	"tier_persona_gate",
 	"scope_persona_gate",
 	"scope_preflight_failed",
 	"artifact_preflight_failed",
-	"task_budget_refused",
-	"budget_refused",
 	"duplicate_refused",
 	"research_persona_via_dispatch",
 	"unknown_agent",
-	"process_plan_open",
 	"process_state_unavailable",
 	"process_obligations_open",
 	"action_confirmation_unsupported",
 	"process_state_corrupt",
-	"docs_lane",
-	"review_round_capped",
-	"review_round_cap",
-	"scope_gate",
-	"preflight_refused",
 ]);
 
 /** Runtime lifecycle is trusted only when both facts are explicit booleans.

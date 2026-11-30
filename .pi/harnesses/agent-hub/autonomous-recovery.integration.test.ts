@@ -126,7 +126,7 @@ test("T3: safety refusal, spawn failure, and timeout-without-close stay distinct
   assert.equal(recoveryCategoryFromDetails({ status: "error", exitCode: 1, spawnError: "boom", lifecycle: { launched: false, closeSeen: false } }), "not_started");
   // Launched but no close stays uncertain: integer exit must not fabricate settlement.
   assert.equal(recoveryCategoryFromDetails({ status: "error", exitCode: 1, dispatchId: "d", lifecycle: { launched: true, closeSeen: false } }), "indeterminate");
-  assert.equal(recoveryCategoryFromDetails({ status: "tier_persona_gate", exitCode: 1, started: false }), "not_started");
+  assert.equal(recoveryCategoryFromDetails({ status: "scope_persona_gate", exitCode: 1, started: false }), "not_started");
 });
 
 test("T5: wide/low operator keeps read inspection without planner; arbitrary shell stays refused with a usable route", () => {
@@ -134,7 +134,7 @@ test("T5: wide/low operator keeps read inspection without planner; arbitrary she
   assert.equal(processPreEffectGate(wide, "child", "planner"), null);
   assert.equal(processPreEffectGate(wide, "child", "builder"), null);
   assert.equal(processPreEffectGate(wide, "write"), null);
-  assert.equal(evaluateProcessObligations(wide, { writable: true, budgetTier: "small" }).accepted, false);
+  assert.equal(evaluateProcessObligations(wide, { writable: true}).accepted, false);
   // The one operator keeps its direct tools; the process gates above are what stop an effect.
   const operator = resolveWorkModeTools({ baselineTools: ["read", "bash", "edit"], comsReady: false, herdrReady: false, askUserAvailable: true });
   assert.ok(operator.includes("bash") && operator.includes("edit"));

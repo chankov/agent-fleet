@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { confirmTaskContinuation } from './budget-recovery.ts';
+import { confirmTaskContinuation } from './recovery-authorization.ts';
 import { parseRecoverArgs, runRecoverCommand } from './commands/recover.ts';
 import { registerRecoverTask } from './tools/recover-task.ts';
 import { resolveWorkModeTools } from './work-mode.ts';
@@ -145,7 +145,7 @@ test('research-led continuation preserves the original task, persona, inputs and
 
 test('a corrected no-launch prerequisite can receive a fresh researched continuation without losing the original fence', async t => {
  const f = fixture(t);
- f.dispatch(async () => ({ content: [], details: { status: 'not_started', reason: 'task_budget_refused', exitCode: 1, dispatchId: 'preflight-refusal', lifecycle: { launched: false, closeSeen: false } } }));
+ f.dispatch(async () => ({ content: [], details: { status: 'not_started', reason: 'scope_preflight_failed', exitCode: 1, dispatchId: 'preflight-refusal', lifecycle: { launched: false, closeSeen: false } } }));
  await f.run('recover-no-launch', f.request, undefined, undefined, f.ctx);
  const latest = f.guard.inspect(f.request.operationId)!.attempts.at(-1)!;
  assert.equal(latest.category, 'not_started');

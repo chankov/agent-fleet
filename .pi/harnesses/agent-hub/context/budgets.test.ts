@@ -11,7 +11,7 @@ import { createWorkModePolicy } from "../policy/work-mode.ts";
 function fixture(onReset?: (persistTaskIdentity?: boolean) => void, policy?: ReturnType<typeof createWorkModePolicy>) {
 	const values: any = {
 		turnDispatch: 3, turnResearch: 2, taskDispatch: 7, taskResearch: 5,
-		label: "task", clock: createTaskClock(), reviews: 2,
+		clock: createTaskClock(), reviews: 2,
 		report: freshTurnReport(0),
 	};
 	const events: string[] = [];
@@ -25,7 +25,6 @@ function fixture(onReset?: (persistTaskIdentity?: boolean) => void, policy?: Ret
 		resetUnknownToolCounter() { events.push("unknown-tool-reset"); },
 		getTaskDispatchCount: () => values.taskDispatch, setTaskDispatchCount: value => { values.taskDispatch = value; events.push("task-dispatch"); },
 		getTaskResearchCount: () => values.taskResearch, setTaskResearchCount: value => { values.taskResearch = value; events.push("task-research"); },
-		getTaskLabel: () => values.label, setTaskLabel: value => { values.label = value; events.push("label"); },
 		getTaskClock: () => values.clock, setTaskClock: value => { values.clock = value; events.push("clock"); },
 		getTaskReviewRounds: () => values.reviews, setTaskReviewRounds: value => { values.reviews = value; events.push("reviews"); },
 		clearTurnDispatchFingerprints: () => events.push("fingerprints"),
@@ -46,11 +45,11 @@ test("session setup resets budgets without appending a task identity over a comp
 	original.persistTaskIdentity();
 	const bound = applyTaskTriageAdditions(createProcessState(), { status: "applied", reasons: ["security_change"] },
 		{ taskId, evaluationId: "evaluation-1", inputRevision: "revision-1" });
-	entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(bound, evaluateProcessObligations(bound, { writable: true, budgetTier: "small" })) });
+	entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(bound, evaluateProcessObligations(bound, { writable: true})) });
 	original.compact(entries);
 	const restored = createNoProgressGuard((type, data) => entries.push({ customType: type, data }));
 	const { context } = fixture(persistTaskIdentity => restored.reset(persistTaskIdentity));
-	context.resetTaskWindow(null, 300, false); // applySessionOverrides, before restoreRoster
+	context.resetTaskWindow(300, false); // applySessionOverrides, before restoreRoster
 	restored.restore(entries, taskId);
 	assert.equal(restored.taskId(), taskId);
 	assert.equal(latestProcessState(entries).additions?.[0]?.taskId, restored.taskId());
@@ -59,15 +58,14 @@ test("session setup resets budgets without appending a task identity over a comp
 	restored.persistTaskIdentity();
 	assert.equal(entries.filter(e => e.data?.kind === "guard" && e.data.event?.type === "task").length, 1,
 		"the next pre-model hook does not duplicate the restored task event");
-	context.resetTaskWindow("new task", 400);
+	context.resetTaskWindow(400);
 	assert.notEqual(restored.taskId(), taskId, "explicit new-task reset still creates a distinct identity");
 	assert.equal(entries.filter(e => e.data?.kind === "guard" && e.data.event?.type === "task").length, 2);
 });
 
 test("new-task reset preserves the capability and blocker side-effect order, and shows no status chip", () => {
 	const { context, values, events } = fixture();
-	context.resetTaskWindow("next", 300);
-	assert.equal(values.label, "next");
+	context.resetTaskWindow(300);
 	assert.equal(values.taskDispatch, 0);
 	assert.equal(values.taskResearch, 0);
 	assert.equal(values.reviews, 0);
@@ -86,13 +84,13 @@ test("authorized new-task reset rebinds only current input, clears prior confirm
  policy.resolveIncomingCapabilities("someone else to handle this");policy.setCapabilityConfirmation("fleet","promoted");policy.refreshCapabilities();
  assert.ok(policy.getCapabilityResolution().active.includes("fleet"));
  const current="PRIVATE_CURRENT_INPUT: read README then request_compaction";
- context.resetTaskWindow(null,300,true,current);
+ context.resetTaskWindow(300,true,current);
  assert.ok(policy.getCapabilityResolution().active.includes("compaction"));
  // The operator keeps fleet by default after a reset; the task-scoped confirmation is cleared.
  assert.equal(policy.getCapabilityResolution().reasons.fleet,"operator-default");
  assert.equal(policy.getCapabilityConfirmation().fleet,undefined);
  assert.ok(!JSON.stringify(persisted).includes("PRIVATE_CURRENT_INPUT"));
- context.resetTaskWindow(null,400,false);
+ context.resetTaskWindow(400,false);
  assert.ok(!policy.getCapabilityResolution().active.includes("compaction"));
 });
 

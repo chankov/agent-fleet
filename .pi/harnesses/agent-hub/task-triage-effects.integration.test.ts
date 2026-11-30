@@ -52,9 +52,9 @@ test("review is pre-acceptance, not pre-authoring; plan and action confirmation 
   }
   assert.equal(processPreEffectGate(reviewed, "child", "builder"), null, "native authoring can produce reviewable work");
   assert.equal(processPreEffectGate(reviewed, "prove")?.reason, "process_obligations_open");
-  assert.equal(evaluateProcessObligations(reviewed, { writable: true, budgetTier: "small", t2Accepted: true, currentRevision: "rev-1" }).accepted, false);
+  assert.equal(evaluateProcessObligations(reviewed, { writable: true, t2Accepted: true, currentRevision: "rev-1" }).accepted, false);
   const finished = noteProcessStage(reviewed, "review", { evidenceRef: "review:1", revision: "rev-1" });
-  assert.equal(evaluateProcessObligations(finished, { writable: true, budgetTier: "small", t2Accepted: true, currentRevision: "rev-1" }).accepted, true);
+  assert.equal(evaluateProcessObligations(finished, { writable: true, t2Accepted: true, currentRevision: "rev-1" }).accepted, true);
   const wide = applyTaskTriageAdditions(base, { status: "applied", reasons: ["wide_change"] }, bind);
   assert.equal(processPreEffectGate(wide, "write")?.reason, undefined);
   assert.equal(processPreEffectGate(wide, "child", "planner"), null);

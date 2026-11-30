@@ -47,7 +47,7 @@ export function createTriageRuntime(deps: { config: TriageConfig | null; service
     const advice = triageAdvice(result,input,config.profile);
     trace({ ...base, event: "triage_advice", status: advice.status, persona: advice.persona, reason: advice.reason, uncertainty: advice.uncertainty, risks: advice.risks, policyVersion: TRIAGE_VERSION });
     if (config.mode === "shadow") return { id, status: "shadow_recorded", reason: "Advice withheld until an independent decision" };
-    return { id, ...advice, policyVersion: TRIAGE_VERSION, note: "Advisory only. Existing dispatch, permission, risk, budget and acceptance gates still apply. Low risk probabilities never mean safe." };
+    return { id, ...advice, policyVersion: TRIAGE_VERSION, note: "Advisory only. Existing dispatch, permission, risk and acceptance gates still apply. Low risk probabilities never mean safe." };
    } catch { trace({ ...base, event: "triage_completed", status: "unavailable" }); return { id, status: "unavailable", reason: "evaluation_failed" }; }
    finally { signal?.removeEventListener("abort",cancel); abort.signal.removeEventListener("abort",cancel); }
   },

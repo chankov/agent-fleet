@@ -117,13 +117,6 @@ export function goalAfterLedgerChange(goal: GoalRecord | null, assertions: reado
 	return pausedGoal(goal, "checklist_changed", `${what} Restore it, or confirm the new checklist with /af-goal --ledger (it keeps the condition), or the operator proposes the goal again for your confirmation.`, now);
 }
 
-/** A goal belongs to one task: a new task supersedes it. */
-export function goalAfterTaskChange(goal: GoalRecord | null, taskId: string, now: number): GoalRecord | null {
-	if (!isLiveGoal(goal) || goal.taskId === taskId) return null;
-	const { pause: _pause, ...rest } = goal;
-	return { ...rest, status: "superseded", updatedAt: now };
-}
-
 // ── The operator's one control: pause with a reason ──────────────────────────
 
 const clean = (value: string, max: number) => value.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);

@@ -73,7 +73,7 @@ test("task-triage audit projects actual process/authorized-waiver producer witho
  let state = applyTaskTriageAdditions(classification.state, { status: "applied", reasons: ["security_change"] },
   { taskId: triageTask, evaluationId: triageEvaluation, inputRevision });
  state = noteProcessStage(state, "acceptance", { evidenceRef: "/PRIVATE_EVIDENCE", revision: "PRIVATE_REVISION" });
- const emit = () => entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small", currentRevision: "PRIVATE_REVISION" })) });
+ const emit = () => entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, currentRevision: "PRIVATE_REVISION" })) });
  emit();
  const before = buildSessionAudit({ sessionDir, entries, taskTriage: { taskId: triageTask, inputRevision } } as any);
  assert.equal((before as any).taskTriage.process.obligations.review, "open");
@@ -399,7 +399,7 @@ test("a confirmed new goal's task change is audited with the obligations it clos
  const next = createGoalRecord({ goalId: "goal-b", taskId: "task-2", condition: "PRIVATE_CONDITION", source: { kind: "command", label: "/af-goal" }, assertions: rows, now: 5 });
  const state = createProcessState();
  const transition = { schema: GOAL_TRANSITION_SCHEMA, oldTaskId: "task-1", newTaskId: "task-2", reason: "new_goal", closedObligations: ["acceptance", "review"], carried: ["AF-1"], replacedGoalId: "goal-a",
-  goal: next, ledger: assertionLedgerSnapshot("task-2", rows), process: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small" })), at: 5 };
+  goal: next, ledger: assertionLedgerSnapshot("task-2", rows), process: processAuditRecord(state, evaluateProcessObligations(state, { writable: true})), at: 5 };
  const entries = [{ type: "custom", customType: "agent-hub-goal", data: old }, { type: "custom", customType: "agent-hub-goal-transition", data: transition }, { type: "custom", customType: "agent-hub-goal-transition", data: { ...transition, newTaskId: "task-1" } }];
  const audit = buildSessionAudit({ entries, sessionDir });
  const closed = audit.events.find(event => event.status === "closed_new_goal");

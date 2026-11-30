@@ -147,23 +147,23 @@ test("current bound runtime check supersedes old ledger stamps; code-grep is che
  }
 });
 
-test("T11 risk obligations are independent of budget tier and ratchet within the task; only a new task starts fresh", () => {
+test("T11 risk obligations ratchet within the task; only a new task starts fresh", () => {
  let state = createProcessState();
- for (const mode of ["operator", "orchestrator"] as const) for (const tier of ["trivial", "small", "feature", "project"]) {
-  const unknown = evaluateProcessObligations(state, { writable: true, budgetTier: tier, workMode: mode });
+ {
+  const unknown = evaluateProcessObligations(state, { writable: true });
   assert.equal(unknown.accepted, false); assert.equal(unknown.obligations.risk.status, "open");
  }
  const high = applyProcessClassification(state, { risk: "high", scope: "small", reason: "touches authorization" });
  assert.equal(high.ok, true); state = high.state;
- for (const tier of ["trivial", "project"]) {
-  const verdict = evaluateProcessObligations(state, { writable: true, budgetTier: tier, t2Accepted: true });
+ {
+  const verdict = evaluateProcessObligations(state, { writable: true, t2Accepted: true });
   assert.equal(verdict.accepted, false); assert.equal(verdict.obligations.review.status, "open");
  }
  const lowered = applyProcessClassification(state, { risk: "low", reason: "risk reassessed after containment" });
  assert.equal(lowered.ok, true); state = lowered.state;
- assert.equal(evaluateProcessObligations(state, { writable: true, budgetTier: "trivial", t2Accepted: true }).obligations.review.status, "open", "low does not erase an open high-risk review");
+ assert.equal(evaluateProcessObligations(state, { writable: true, t2Accepted: true }).obligations.review.status, "open", "low does not erase an open high-risk review");
  state = noteProcessStage(state, "review", { evidenceRef: "review:run-1", revision: "rev-1" });
- assert.equal(evaluateProcessObligations(state, { writable: true, budgetTier: "trivial", t2Accepted: true, currentRevision: "rev-1" }).accepted, true);
+ assert.equal(evaluateProcessObligations(state, { writable: true, t2Accepted: true, currentRevision: "rev-1" }).accepted, true);
  // A classification never starts a new task: the review requirement stays.
  const reclassified = applyProcessClassification(state, { newTask: true, risk: "low", scope: "small", reason: "genuine new task" } as any);
  assert.equal(reclassified.ok, true); assert.equal(reclassified.state.review.required, true);
@@ -180,11 +180,11 @@ test("T2 acceptance closes after a confirmed action without waiving per-effect c
  );
  const result = runtime({ checks: [{ producer: "runtime", taskId: "task-1", command: ["node", "--test"], exitCode: 0, inspectedRevision: "rev-after", evidenceRef: "/e/test", requirementIds: ["AF-MIN-CHANGE"] }] });
  assert.equal(result.acceptance.accepted, true);
- const verdict = evaluateProcessObligations(state, { writable: true, budgetTier: "small", t2Accepted: result.acceptance.accepted, currentRevision: "rev-after" });
+ const verdict = evaluateProcessObligations(state, { writable: true, t2Accepted: result.acceptance.accepted, currentRevision: "rev-after" });
  assert.equal(verdict.accepted, true);
  assert.equal(verdict.obligations.confirmation?.status, "open", "the next effect still needs confirmation");
  assert.equal(processPreEffectGate(state, "write")?.reason, "action_confirmation_unsupported");
- assert.equal(evaluateProcessObligations(state, { writable: true, budgetTier: "small", t2Accepted: false }).accepted, false, "T2 remains mandatory");
+ assert.equal(evaluateProcessObligations(state, { writable: true, t2Accepted: false }).accepted, false, "T2 remains mandatory");
 });
 
 test("T11 scope expansion requires an explicit reason and risk reassessment; wide work keeps plan and review", () => {
@@ -193,17 +193,17 @@ test("T11 scope expansion requires an explicit reason and risk reassessment; wid
  assert.equal(missing.ok, false); assert.match(missing.message, /risk reassessment/i);
  const expanded = applyProcessClassification(state, { scope: "wide", risk: "high", reason: "new cross-package dependency" });
  assert.equal(expanded.ok, true); state = expanded.state;
- const verdict = evaluateProcessObligations(state, { writable: true, budgetTier: "small", t2Accepted: true });
+ const verdict = evaluateProcessObligations(state, { writable: true, t2Accepted: true });
  assert.equal(verdict.obligations.plan.status, "satisfied"); assert.equal(verdict.obligations.review.status, "open");
  assert.doesNotMatch(verdict.explanation, /tier/i); assert.match(verdict.explanation, /risk high/i);
  state = noteProcessStage(noteProcessStage(state, "plan", { evidenceRef: "plan:run-1", revision: "rev-1" }), "review", { evidenceRef: "review:run-2", revision: "rev-1" });
- assert.equal(evaluateProcessObligations(state, { writable: true, budgetTier: "small", t2Accepted: true, currentRevision: "rev-1" }).accepted, true);
+ assert.equal(evaluateProcessObligations(state, { writable: true, t2Accepted: true, currentRevision: "rev-1" }).accepted, true);
 });
 
 test("T11 process state round-trips through session entries for resume and compaction", () => {
  let state = applyProcessClassification(createProcessState(), { risk: "high", scope: "wide", reason: "cross-boundary change" }).state;
  state = noteProcessStage(state, "plan", { evidenceRef: "plan:1", revision: "rev-1" });
- const verdict = evaluateProcessObligations(state, { writable: true, budgetTier: "trivial", currentRevision: "rev-1" });
+ const verdict = evaluateProcessObligations(state, { writable: true, currentRevision: "rev-1" });
  const entry = { type: "custom", customType: "agent-hub-process-state", data: processAuditRecord(state, verdict) };
  assert.deepEqual(latestProcessState([{ type: "compaction", id: "snap-1" }, entry]), state);
  assert.deepEqual(latestProcessState([{ type: "compaction", id: "snap-2" }, entry]), state, "compaction identity does not reset same-task obligations");
@@ -211,9 +211,9 @@ test("T11 process state round-trips through session entries for resume and compa
 
 test("T11 read-only work stays lightweight while unknown writable work cannot be accepted", () => {
  const state = createProcessState();
- const readOnly = evaluateProcessObligations(state, { writable: false, budgetTier: "small" });
+ const readOnly = evaluateProcessObligations(state, { writable: false });
  assert.equal(readOnly.accepted, false); assert.equal(readOnly.path, "read-only"); assert.equal(readOnly.obligations.acceptance.status, "unsupported");
- const writable = evaluateProcessObligations(state, { writable: true, budgetTier: "small", t2Accepted: true });
+ const writable = evaluateProcessObligations(state, { writable: true, t2Accepted: true });
  assert.equal(writable.accepted, false); assert.equal(writable.obligations.risk.status, "open");
 });
 

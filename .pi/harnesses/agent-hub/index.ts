@@ -136,7 +136,7 @@ import { createToolExecutionOrchestration } from "./tools/execution-orchestratio
 import { latestPersistedCapabilityState, type ContextState, type PendingOperation } from "./capability-packs.ts";
 import { contextPressureDiagnostic, createContextPressureState, pressureCapabilityState, transitionContextPressure, type ContextPressureState } from "./context-pressure.ts";
 import { confirmationOutcome, capabilityConfirmationPack, capabilityConfirmationQuestion, type ConfirmableCapabilityPack } from "./capability-confirmation.ts";
-import { confirmRecoverAction, confirmTaskContinuation, createReservedTaskIdentityReset } from "./budget-recovery.ts";
+import { confirmRecoverAction, confirmTaskContinuation, createReservedTaskIdentityReset } from "./recovery-authorization.ts";
 import { requestRuntimeAsk } from "../ask-user-remote/runtime-ask.ts";
 import { observeAskUserResults } from "../ask-user-remote/index.ts";
 import {PermissionRelay,registerPermissionRelay,handlePermissionEnvelope} from './permission-relay.ts';
@@ -488,7 +488,6 @@ export default function (pi: ExtensionAPI) {
 	let turnResearchCount = 0;
 	let taskDispatchCount = 0;
 	let taskResearchCount = 0;
-	let taskLabel: string | null = null;
 	// The task clock charges ACTIVE time only — turns that ran, minus the time the
 	// dispatcher spent blocked on ask_user. Raw wall clock would bill the human's
 	// lunch break, an overnight pause, and every long answer against the task.
@@ -595,7 +594,6 @@ export default function (pi: ExtensionAPI) {
 		resetNoProgress: (persistTaskIdentity) => noProgress.reset(persistTaskIdentity), resetUnknownToolCounter: resetUnknownToolCounterForCurrentTask,
 		getTaskDispatchCount: () => taskDispatchCount, setTaskDispatchCount: value => { taskDispatchCount = value; },
 		getTaskResearchCount: () => taskResearchCount, setTaskResearchCount: value => { taskResearchCount = value; },
-		getTaskLabel: () => taskLabel, setTaskLabel: value => { taskLabel = value; },
 		getTaskClock: () => taskClock, setTaskClock: value => { taskClock = value; },
 		getTaskReviewRounds: () => taskReviewRounds, setTaskReviewRounds: value => { taskReviewRounds = value; },
 		clearTurnDispatchFingerprints: () => turnDispatchFingerprints.clear(),
@@ -1376,7 +1374,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			pendingTaskTransition = false; transitionDiversions = 0; transitionHintDelivered = false; transitionBatchRefused = false;
 			processState = state;
-			taskIdentityReset.run(newTaskId, () => resetTaskWindow(null, at, true, hubTaskText ?? ""));
+			taskIdentityReset.run(newTaskId, () => resetTaskWindow(at, true, hubTaskText ?? ""));
 			bindSemanticScope(newTaskId, hubTaskText ? createHash("sha256").update(hubTaskText).digest("hex") : "");
 			taskTriage?.retirePredecessor(bound);
 			assertions = input.assertions.map(a => ({ ...a, ...(a.criticalConditions ? { criticalConditions: [...a.criticalConditions] } : {}) }));
@@ -2452,7 +2450,7 @@ export default function (pi: ExtensionAPI) {
 		resetTaskScope(); clearHubWidgets(); closeAllDelegationWatchers();
 		delegatedTokens = 0; gridUI.reset();
 		turnDispatchCount = 0; turnResearchCount = 0;
-		resetTaskWindow(null, Date.now(), false);
+		resetTaskWindow(Date.now(), false);
 		configureAdvisoryHubs(ctx);
 		const { recoveryRestored } = await restoreJournalState(ctx, entries, "tree");
 		// A rejected history leaves the previous branch's recovery guard installed: not a restore.
@@ -2591,7 +2589,7 @@ export default function (pi: ExtensionAPI) {
 				resetTurnCounts: () => { turnDispatchCount = 0; turnResearchCount = 0; },
 				// Session setup clears in-memory budgets before restore, not the saved task.
 				// A persisted reset here would append a new task event after the old one.
-				resetTaskWindow: () => resetTaskWindow(null, Date.now(), false),
+				resetTaskWindow: () => resetTaskWindow(Date.now(), false),
 				setProjectRules: value => { projectRulesDirs = value; }, setProjectDocs: value => { projectDocsPaths = value; },
 				resetModelPolicy: () => {modelPolicy.reset();profileActivation.reset();applyWorkModeTools();},
 				setPracticeModelOverrides: value => modelPolicy.setConfiguredPracticeSelections(value), getModelProfileErrors: () => modelProfileErrors, getAgentDefs: () => allAgentDefs, getModelProfiles: () => modelProfiles,

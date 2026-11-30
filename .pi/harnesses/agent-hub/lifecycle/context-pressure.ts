@@ -82,7 +82,7 @@ export function createContextPressureLifecycle(ports: ContextPressurePorts): Con
 
  const semantic=new ContextCompactionRuntime();let semanticPending:Promise<void>|null=null, turn=0, taskText="",cancelled=false;
  let explicitRequested=false;
- let explicitInstructions="", nextStep="Resume the interrupted authorized step; retain all existing gates and budgets.";
+ let explicitInstructions="", nextStep="Resume the interrupted authorized step; retain all existing gates.";
  const supported=!!ports.continuity && contextContinuityCompatibility(ports.continuity.runtimeVersion).supported;
  const coordinator = supported ? new ContextContinuityCoordinator({
   identity: () => { const task=ports.continuity!.taskIdentity(); const ctx=ports.getCurrentContext(); return {session:ctx?.sessionManager.getSessionId() ?? "unknown",task:task.task,revision:task.revision,owner:"hub",attempt:1}; },
@@ -177,7 +177,7 @@ export function createContextPressureLifecycle(ports: ContextPressurePorts): Con
 	};
 	return {
 		ownInterrupt: () => abortedForCompaction, recoveryTurnPending: () => recoveryTurn && Date.now() - recoveryAt < RECOVERY_TURN_START_MS, agentStart() { recoveryTurn = false; abortedForCompaction = false; },
-		reset(ctx) { monitor.reset(); ceilingNoticed=false; coordinator?.fence(); semantic.fence();semanticPending=null;turn=0;taskText="";explicitRequested=false;explicitInstructions="";nextStep="Resume the interrupted authorized step; retain all existing gates and budgets.";cancelled=false;interrupted=false;recoveryTurn=false;abortedForCompaction=false; restored=false; const fresh = createContextPressureRootState(); fresh.pressure.monitor=monitor.snapshot(); ports.setPressure(fresh.pressure); Object.assign(state(), fresh); status(ctx); }, status, observe, runCompaction, replayDeferred,
+		reset(ctx) { monitor.reset(); ceilingNoticed=false; coordinator?.fence(); semantic.fence();semanticPending=null;turn=0;taskText="";explicitRequested=false;explicitInstructions="";nextStep="Resume the interrupted authorized step; retain all existing gates.";cancelled=false;interrupted=false;recoveryTurn=false;abortedForCompaction=false; restored=false; const fresh = createContextPressureRootState(); fresh.pressure.monitor=monitor.snapshot(); ports.setPressure(fresh.pressure); Object.assign(state(), fresh); status(ctx); }, status, observe, runCompaction, replayDeferred,
 		messageEnd(event, ctx) { if (event.message.role !== "toolResult") return; const projected = estimatePromptTokens(JSON.stringify(event.message.content ?? [])); if (observe(ctx, "message_end", projected) === "compact-now") { interrupted=true; abortedForCompaction=true; ctx.abort(); } },
 		async turnEnd(ctx) {
    const usage=ctx.getContextUsage();
@@ -234,7 +234,7 @@ export function createContextPressureLifecycle(ports: ContextPressurePorts): Con
 			if (replaying && ports.modelWorkBlocked(ctx)) { state().deferredInputs.push({ text: event.text, images: event.images ? [...event.images] : undefined, streamingBehavior: event.streamingBehavior }); return { action: "handled" }; }
 			if (ports.modelWorkBlocked(ctx)) return { action: "handled" };
 			const text = incomingText(event);
-   if(event.source!=="extension"){taskText=text;cancelled=false;semantic.fence();if(!state().automaticRunning)coordinator?.fence();interrupted=false;explicitRequested=false;explicitInstructions="";nextStep="Resume the interrupted authorized step; retain all existing gates and budgets.";}
+   if(event.source!=="extension"){taskText=text;cancelled=false;semantic.fence();if(!state().automaticRunning)coordinator?.fence();interrupted=false;explicitRequested=false;explicitInstructions="";nextStep="Resume the interrupted authorized step; retain all existing gates.";}
 			ports.onAcceptedInput?.(text, event.source, replaying);
 			ports.resolveCapabilities(text); ports.applyWorkMode(); return { action: "continue", ...(replaying ? { replayedUserInput: true } : {}) };
 		},

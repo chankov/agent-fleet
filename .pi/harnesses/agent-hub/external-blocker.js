@@ -53,7 +53,7 @@ export function checkExternalBlockerGate(state) {
 
 	return {
 		reason: "external_blocked",
-		message: `⛔ EXTERNAL BLOCKER — dispatch refused and NOT counted against any budget.\n\n` +
+		message: `⛔ EXTERNAL BLOCKER — dispatch refused.\n\n` +
 			`A specialist reported that it needs something outside the fleet's reach:\n${list}\n\n` +
 			`Do NOT route around this. Substituting internal work for a missing external fact — building ` +
 			`scripts, manifests, fixtures, or diagnostic packets to approximate it — is how a blocked ` +

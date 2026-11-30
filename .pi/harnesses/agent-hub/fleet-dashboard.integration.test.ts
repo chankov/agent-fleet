@@ -166,7 +166,7 @@ test("actual process producer feeds zero-row mounted Fleet without payloads or a
  const assessment = { status: "applied" as const, reasons: ["wide_change" as const], probabilities: { security_change: .1, wide_change: .9, irreversible_execution: .1 } };
  const state = applyTaskTriageAdditions(classification.state, assessment, { taskId, evaluationId, inputRevision });
  let input: any = { taskId, inputRevision, assessment: { taskId, inputRevision, evaluationId, assessment },
-  process: { schema: state.schema, ...evaluateProcessObligations(state, { writable: true, budgetTier: "small" }) } };
+  process: { schema: state.schema, ...evaluateProcessObligations(state, { writable: true}) } };
  const adapter = createFleetSource({ getAgents: () => new Map(), getResearch: () => new Map(), getPeerInputs: () => [], getPeerCards: () => new Map(),
   getPendingReplies: () => [], displayName: (s: string) => s, modelForAgent: () => "", modelForResearch: () => "", modelForPeer: (s: string) => s,
   getTaskTriage: () => input });

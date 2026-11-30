@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
-import { createReservedTaskIdentityReset } from "./budget-recovery.ts";
+import { createReservedTaskIdentityReset } from "./recovery-authorization.ts";
 import { createNoProgressGuard, RECOVER_ENTRY } from "./no-progress.ts";
 
 

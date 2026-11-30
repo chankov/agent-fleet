@@ -939,7 +939,7 @@
             ".pi/harnesses/agent-hub/context/hub-state.ts",
             ".pi/harnesses/agent-hub/context/budgets.ts",
             ".pi/harnesses/agent-hub/hub-state-audit.js",
-            ".pi/harnesses/agent-hub/budget-recovery.ts",
+            ".pi/harnesses/agent-hub/recovery-authorization.ts",
             ".pi/harnesses/agent-hub/context/assertions-artifacts.ts",
             ".pi/harnesses/agent-hub/provider-semaphore.js",
             ".pi/harnesses/agent-hub/research/spawn-run.ts",

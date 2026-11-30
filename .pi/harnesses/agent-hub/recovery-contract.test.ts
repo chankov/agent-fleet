@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { RECOVERY_CATEGORIES, explicitProcessLifecycle, lifecycleAfterSpawnException, recoveryCategoryFromDetails, recoveryDecision } from "./recovery-contract.ts";
 
-test("shared recovery contract covers every T1 category without retry, waiting, or a new budget", () => {
+test("shared recovery contract covers every T1 category without retry, waiting, or a budget", () => {
 	assert.deepEqual(RECOVERY_CATEGORIES, ["busy", "not_started", "invalid_input", "resource_exhausted", "operator_cancelled", "verification_failed", "blocked_on_user", "tool_protocol_error", "unknown_tool", "indeterminate"]);
 	for (const category of RECOVERY_CATEGORIES) {
 		const decision = recoveryDecision(category);
 		assert.equal(decision.automaticRetry, false);
 		assert.equal(decision.waitOrQueue, false);
-		assert.equal(decision.budget, "existing_budgets");
+		assert.equal("budget" in decision, false);
 		assert.equal(decision.allowed, false);
 	}
 });
@@ -43,7 +43,7 @@ test("missing lifecycle is unknown and a post-spawn exception is never rewritten
 test("execution details classify parent cancellation separately from child and verification failures", () => {
 	assert.equal(recoveryCategoryFromDetails({ status: "cancelled", exitCode: 1 }), "operator_cancelled");
 	assert.equal(recoveryCategoryFromDetails({ status: "cancelled", exitCode: 1, started: false }), "operator_cancelled");
-	assert.equal(recoveryCategoryFromDetails({ status: "tier_persona_gate", exitCode: 1, started: false }), "not_started");
+	assert.equal(recoveryCategoryFromDetails({ status: "scope_persona_gate", exitCode: 1, started: false }), "not_started");
 	assert.equal(recoveryCategoryFromDetails({ status: "scope_preflight_failed", exitCode: 1, started: false }), "not_started");
 	assert.equal(recoveryCategoryFromDetails({ status: "error", exitCode: 1, started: false }), "not_started");
 	assert.equal(recoveryCategoryFromDetails({ status: "error", exitCode: 1, lifecycle: { launched: false, closeSeen: false } }), "not_started");

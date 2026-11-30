@@ -61,7 +61,7 @@ damage-control rules ([.pi/damage-control-rules.yaml](../.pi/damage-control-rule
 whatever the role or practice.
 
 Below a wide scope or a high risk, `architecture` on any role and `security` on a
-reviewer are refused without charging. Widen the scope (or raise the risk) with
+reviewer are refused. Widen the scope (or raise the risk) with
 `set_risk_scope` and an honest reason first.
 
 **Decision questions.** `planning`, `architecture`, `independent-review` and

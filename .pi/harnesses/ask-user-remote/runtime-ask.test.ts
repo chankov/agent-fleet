@@ -4,7 +4,7 @@ import { createEventBus } from "../../../node_modules/@earendil-works/pi-coding-
 import { installAskUserRemote } from "./index.ts";
 import { requestRuntimeAsk, type RuntimeQuestion } from "./runtime-ask.ts";
 import { QuestionChannel } from "./questions.ts";
-import { confirmOneUseRetry } from "../agent-hub/budget-recovery.ts";
+import { confirmRecoverAction } from "../agent-hub/recovery-authorization.ts";
 
 const params: RuntimeQuestion = { question: "Още един бюджет?", context: "Същата задача.", options: ["Да", "Не"], allowMultiple: false, allowFreeform: false, allowComment: false };
 
@@ -76,7 +76,7 @@ for (const [name, invalid] of [
 	});
 }
 
-test("operator-cancel retry question grants only its current task/request/operation once", async () => {
+test("a recovery question over the remote channel consumes its nonce once, only for its own task and request", async () => {
 	const events = createEventBus();
 	const owner = { project: "af", peer: "hub", sessionId: "retry", startedAt: "now" };
 	const channel = new QuestionChannel(() => owner);
@@ -84,39 +84,40 @@ test("operator-cancel retry question grants only its current task/request/operat
 		questionChannel: channel, startRemote: () => null,
 		stockFactory: pi => pi.registerTool({ name: "ask_user", execute: (_id, _params, signal) => new Promise(resolve => signal.addEventListener("abort", () => resolve({ details: { cancelled: true } }))) }),
 	});
-	let taskId = "task-one", grants = 0;
-	const ctx: any = { hasUI: true, ui: { select: () => assert.fail("wrapper owns question") } };
+	let taskId = "task-one";
+	const consumed: string[] = [];
+	const ctx: any = { hasUI: true, ui: { select: () => assert.fail("wrapper owns question"), notify() {} } };
 	const ports = {
 		taskId: () => taskId, language: () => "English",
 		ask: (id: string, question: RuntimeQuestion, askCtx: any, signal: AbortSignal) => requestRuntimeAsk(events, id, question, askCtx, signal),
-		startWait() {}, endWait() {},
-		authorize: (dispatchId: string) => dispatchId === "cancelled-run" && grants++ === 0,
+		startWait() {}, endWait() {}, valid: () => true,
+		consume: (nonce: string) => { consumed.push(nonce); return true; },
 	};
-	const pending = confirmOneUseRetry("cancelled-run", ctx, ports);
+	const input = { taskId: "task-one", operationId: "cancelled-run", attemptId: "attempt-1", action: "retry" as const, category: "indeterminate" };
+	const pending = confirmRecoverAction(input, ctx, ports);
 	await new Promise(r => setImmediate(r));
 	const question = channel.list(owner).questions[0];
 	assert.match(question.context, /task-one/);
 	assert.match(question.context, /retry/);
 	assert.match(question.context, /cancelled-run/);
 	assert.equal(channel.submit(owner, question.id, "retry-answer", { kind: "selection", selections: [question.options[0].title] }).status, "accepted");
-	const approved = await pending;
-	assert.equal(approved.authorized, true);
-	assert.equal(approved.correlation.operation, "retry");
-	assert.equal(approved.correlation.requestId, question.toolCallId);
+	assert.equal(await pending, true);
+	assert.deepEqual(consumed, [question.toolCallId], "the nonce is the request id of this one question");
 	assert.equal(channel.submit(owner, question.id, "retry-answer", { kind: "selection", selections: [question.options[0].title] }).status, "accepted");
-	assert.equal(grants, 1);
+	assert.equal(consumed.length, 1);
 
-	const stale = confirmOneUseRetry("cancelled-run", ctx, { ...ports, authorize: () => { grants++; return true; } });
+	const stale = confirmRecoverAction(input, ctx, ports);
 	await new Promise(r => setImmediate(r)); taskId = "task-two";
 	const staleQuestion = channel.list(owner).questions[0];
 	channel.submit(owner, staleQuestion.id, "stale-answer", { kind: "selection", selections: [staleQuestion.options[0].title] });
-	assert.equal((await stale).authorized, false);
-	assert.equal(grants, 1);
+	assert.equal(await stale, false);
+	assert.equal(consumed.length, 1);
 
-	const cancelled = confirmOneUseRetry("cancelled-run", ctx, { ...ports, authorize: () => { grants++; return true; } });
+	taskId = "task-one";
+	const cancelled = confirmRecoverAction(input, ctx, ports);
 	await new Promise(r => setImmediate(r));
 	const cancelledQuestion = channel.list(owner).questions[0];
 	channel.submit(owner, cancelledQuestion.id, "cancel-answer", null);
-	assert.equal((await cancelled).authorized, false);
-	assert.equal(grants, 1);
+	assert.equal(await cancelled, false);
+	assert.equal(consumed.length, 1);
 });

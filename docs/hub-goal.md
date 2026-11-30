@@ -80,7 +80,8 @@ Rows come from the assertion ledger, then the process obligations:
 | `?` | Open and needs you: a `manual` or `runtime-ui` row |
 
 - `acceptance` and `review` always appear.
-- `risk` and `plan` appear only while they are not satisfied.
+- `risk` appears only until the task's risk is declared.
+- `plan` is never required to admit implementation, so it does not appear on a task that writes.
 - Action confirmation is checked before each effect and is not a row.
 
 The goal is **met** when all three hold:

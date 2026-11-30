@@ -101,8 +101,7 @@ export function checkDocsLane(agent, scopeGlobs, reviewReason = "") {
 	if (String(reviewReason || "").trim()) return null;
 	return {
 		reason: "docs_only_lane",
-		message: `⚠ ${name} refused for a documentation-only scope — and this dispatch was NOT counted ` +
-			`against any budget.\nScope: ${(scopeGlobs || []).join(", ")}\n` +
+		message: `⚠ ${name} refused for a documentation-only scope.\nScope: ${(scopeGlobs || []).join(", ")}\n` +
 			`Documentation changes run in the single-worker docs lane: the writer verifies its own change ` +
 			`(links resolve, statements match the code it describes) and the work is done. A review gate here ` +
 			`produces a round trip with no code to review.\n` +

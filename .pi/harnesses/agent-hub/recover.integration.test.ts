@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createNoProgressGuard, RECOVER_ENTRY } from './no-progress.ts';
 import { parseRecoverArgs, runRecoverCommand } from './commands/recover.ts';
-import { confirmRecoverAction } from './budget-recovery.ts';
+import { confirmRecoverAction } from './recovery-authorization.ts';
 import { renderNextInvocation, renderRecoverCommands } from './recover-policy.ts';
 import { worktreeRevision } from './scope-gate.js';
 import { createHash } from 'node:crypto';

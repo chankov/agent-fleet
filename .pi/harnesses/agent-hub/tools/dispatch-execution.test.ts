@@ -430,7 +430,7 @@ function sameTaskFixture(root: string) {
  let physical = 0;
  const result = () => ({ status: "ok", evaluation: { answers: TASK_TRIAGE_QUESTIONS.map(q => ({ questionId: q.id, type: "predicate", probabilityTrue: q.id === "wide_change" ? .99 : .01, uncertainty: { provenance: "provider" } })), metadata: { provider: "typesafe", requestedModel: "jev-1.13.0", returnedModel: "jev-1.13.0", questionSetVersion: TASK_TRIAGE_QUESTION_VERSION, latencyMs: 1, attempts: 1 } } });
  const runtime = createTaskTriageRuntime({ root, service: { evaluate: async () => { physical++; return result(); } } as any, persist() {} });
- const persist = (s: any) => { writes++; entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(s, evaluateProcessObligations(s, { writable: true, budgetTier: "small" })) }); };
+ const persist = (s: any) => { writes++; entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(s, evaluateProcessObligations(s, { writable: true})) }); };
  const budget = { resetTaskWindow() { throw new Error("no task window reset"); }, currentBudget: () => ({}), updateModeStatus() {} };
  const tools = createActionExecutors({ budget, artifacts: { persistAssertions() {} }, hubState: {}, provisionalCapabilityRefusal: () => null,
   getTaskTier: () => "small", setTaskTier() {}, getTaskTierAssumed: () => true, setTaskTierAssumed() {}, getProcessState: () => state,

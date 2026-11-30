@@ -57,7 +57,7 @@ test("checkDocsLane refuses every review persona on a docs-only scope", () => {
 		const gate = checkDocsLane(persona, ["Docs/**"]);
 		assert.ok(gate, persona);
 		assert.equal(gate.reason, "docs_only_lane");
-		assert.match(gate.message, /NOT counted/);
+		assert.doesNotMatch(gate.message, /budget/i);
 	}
 });
 

@@ -395,7 +395,7 @@ test('receipt recovery: test-pass then guard-timeout then compiler-pass across t
  const execute = createDispatchExecutor(d as any);
  const first: any = await execute('one', { agent: 'editor', task: 'A1 inspect', scope: ['README.md'] }, undefined, undefined, { cwd } as any);
  assert.equal(first.details.accepted, false);
- const journal = processAuditRecord(d.state.getProcessState(), evaluateProcessObligations(d.state.getProcessState(), { writable: true, budgetTier: 'small' }));
+ const journal = processAuditRecord(d.state.getProcessState(), evaluateProcessObligations(d.state.getProcessState(), { writable: true}));
  d.state.setProcessState(latestProcessState([{ customType: 'agent-hub-process-state', data: JSON.parse(JSON.stringify(journal)) }]));
  const second: any = await execute('two', { agent: 'editor', task: 'A1 finish compiler only', scope: ['README.md'] }, undefined, undefined, { cwd } as any);
  const requirements = second.details.verificationResult.requirements;
@@ -496,7 +496,7 @@ test('operator same-task recovery combines only anchored producers and leaves ma
  const one:any=await f.run('first',params,undefined,undefined,{cwd:f.cwd} as any);
  assert.equal(one.details.reviewEvidence.reasons.includes('incomplete_scope'), false, 'an unregistered operator candidate has no separate missing-files finding');
  assert.equal(one.details.operatorStateVerification.status,'unproven');assert.equal(f.state().acceptance.evidenceRef,null);
- const journal=processAuditRecord(f.state(),evaluateProcessObligations(f.state(),{writable:true,budgetTier:'small'}));
+ const journal=processAuditRecord(f.state(),evaluateProcessObligations(f.state(),{writable:true}));
  f.d.state.setProcessState(latestProcessState([{customType:'agent-hub-process-state',data:JSON.parse(JSON.stringify(journal))}]));
  const two:any=await f.run('second',{...params,task:'A2 complete explicit compiler'},undefined,undefined,{cwd:f.cwd} as any);
  const outstanding = prompts[1].match(/only the outstanding commands: (\[[^\n]*?\])/);

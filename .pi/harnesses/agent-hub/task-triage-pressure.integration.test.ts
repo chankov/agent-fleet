@@ -52,7 +52,7 @@ test("pressure queues two inputs, replays each into its own assessment and resto
   const bound = await runtime.evaluate(taskId);
   if (bound) {
    state = applyTaskTriageAdditions(state, bound.assessment, { taskId: bound.taskId, evaluationId: bound.evaluationId, inputRevision: bound.revision });
-   journal.push({ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small" })) });
+   journal.push({ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true})) });
   }
  });
  pi.on("session_compact", () => pressure.sessionCompact());
@@ -78,7 +78,7 @@ test("pressure queues two inputs, replays each into its own assessment and resto
  await emit("before_agent_start");
  assert.equal(runtime.calls, 2); assert.equal(transportCalls, 2);
  assert.equal(state.additions?.length, 2, "the later addition did not erase the earlier one");
- assert.equal(evaluateProcessObligations(state, { writable: true, budgetTier: "small" }).obligations.review.status, "open", "both active security additions require review without changing baseline stage provenance");
+ assert.equal(evaluateProcessObligations(state, { writable: true}).obligations.review.status, "open", "both active security additions require review without changing baseline stage provenance");
  const restored = restoreTaskTriageCounter(journal);
  assert.equal(restored?.calls, 2);
  state = latestProcessState(journal);

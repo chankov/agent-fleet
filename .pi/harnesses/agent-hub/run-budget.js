@@ -174,7 +174,7 @@ export function checkScopePersonaGate(process, persona, practices = []) {
 	const label = `${name} with ${heavy.join(", ")}`;
 	return {
 		reason: "scope_persona_gate",
-		message: `⚠ ${label} needs a wide scope or a high risk; this task is declared scope ${scope}, risk ${risk}. This dispatch was NOT counted against any budget.\n` +
+		message: `⚠ ${label} needs a wide scope or a high risk; this task is declared scope ${scope}, risk ${risk}.\n` +
 			`Below that the apparatus is one specialist plus its own evidence: no planning pipeline, no plan review, ` +
 			`no separate audit pass. Each of those opens a document/finding loop whose output then has to be executed and re-reviewed.\n` +
 			`Either dispatch the assignment that does the actual work (an editor with implementation, testing or ` +
@@ -194,7 +194,7 @@ export function parallelInstanceName(persona, n) {
 /**
  * The persona a parallel instance was cloned from; any other name is returned
  * normalized. Role rules use it so an instance keeps the base persona's review
- * meaning and tier gates. Agent keys are slugs, so the instance marker is the
+ * meaning and practice gates. Agent keys are slugs, so the instance marker is the
  * reserved `--p<n>` suffix rather than a plain `-<n>` that a real name may use.
  */
 export function basePersonaName(persona) {

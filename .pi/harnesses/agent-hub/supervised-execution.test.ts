@@ -29,7 +29,7 @@ test("supervised execution: wide-change current and restored obligations require
   assert.equal(effectiveProcessStage(current, "plan"), false);
   assert.equal(processPreEffectGate(current, "write"), null);
   assert.equal(processPreEffectGate(current, "child", "builder"), null);
-  const verdict = evaluateProcessObligations(current, { writable: true, budgetTier: "project" });
+  const verdict = evaluateProcessObligations(current, { writable: true});
   assert.equal(verdict.obligations.review.status, "open");
   assert.equal(verdict.obligations.acceptance.status, "open");
   assert.equal(verdict.accepted, false);

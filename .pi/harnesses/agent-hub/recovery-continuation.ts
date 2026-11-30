@@ -5,7 +5,7 @@ import type { ExtensionContext } from '@mariozechner/pi-coding-agent';
 import { safeSourceRead } from '../lib/safe-source-read.js';
 import { safePathWithin } from './helpers.ts';
 import { canonicalExecutor, type NoProgressGuard } from './no-progress.ts';
-import type { TaskContinuationInput, TaskContinuationPorts } from './budget-recovery.ts';
+import type { TaskContinuationInput, TaskContinuationPorts } from './recovery-authorization.ts';
 import type { DispatchAgentParams, SpawnResearchParams, ToolExecutor } from './tools/context.ts';
 
 export interface RecoveryContinuationRequest { operationId: string; attemptId: string }

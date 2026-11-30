@@ -27,9 +27,10 @@ import type { createProviderSemaphore } from "../provider-semaphore.js";
 import { safePathWithin } from "../helpers.ts";
 import { runResearchSpawn, type ResearchSpawnPorts } from "./spawn-run.ts";
 
-export const RESEARCH_TOOLS = "read,grep,find,ls";
+// One definition for the research helper's tools and question cap, shared with the child prompt.
+import { MAX_AUTO_RESEARCH_QUESTIONS, RESEARCH_TOOLS } from "../../lib/context-budget-child-prompt.ts";
+export { MAX_AUTO_RESEARCH_QUESTIONS, RESEARCH_TOOLS };
 export const MAX_AUTO_RESEARCH_ROUNDS = 2;
-export const MAX_AUTO_RESEARCH_QUESTIONS = 4;
 /** The ad-hoc helper's definition name; it is not a role and owns no model policy. */
 export const ANON_RESEARCH_NAME = "research";
 

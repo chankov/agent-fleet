@@ -40,7 +40,7 @@ test("T4 wide small: a plan and review cannot replace missing declared regressio
  assert.equal(d._task(), 1);
  assert.equal(d._turn(), 1);
  assert.equal(d.state.getTaskTier(), "small");
- assert.equal(evaluateProcessObligations(process, { writable: true, budgetTier: "small", currentRevision: revision }).obligations.plan.status, "satisfied");
+ assert.equal(evaluateProcessObligations(process, { writable: true, currentRevision: revision }).obligations.plan.status, "satisfied");
  // Runtime acceptance of an artifact is still not independent semantic review of the plan or approval.
 });
 
@@ -268,7 +268,7 @@ test("T11 runtime evidence exclusion does not hide unrelated user source or bypa
  assert.equal(staleFixture.process().acceptance.revision, verifiedRevision);
  assert.equal(staleFixture.process().review.evidenceRef, null);
  const obligations = evaluateProcessObligations(staleFixture.process(), {
-  writable: true, budgetTier: "small", currentRevision: worktreeRevision(staleFixture.cwd, []),
+  writable: true, currentRevision: worktreeRevision(staleFixture.cwd, []),
  }).obligations;
  assert.equal(obligations.review.status, "open");
  assert.equal(obligations.acceptance.status, "open");
@@ -633,7 +633,7 @@ test("review reuse: unchanged covered scope survives rewording and restoration w
  const execute=createDispatchExecutor(d as any),params={agent:"reviewer",task:"Review changed code",scope:["src/api.ts"]};
  const first=await execute("first",params,undefined,undefined,{cwd} as any);assert.ok(process().review.evidenceRef);
  const charged=d._task();
- d.state.setProcessState(latestProcessState([{customType:"agent-hub-process-state",data:processAuditRecord(process(),evaluateProcessObligations(process(),{writable:true,budgetTier:"small"}))}]));
+ d.state.setProcessState(latestProcessState([{customType:"agent-hub-process-state",data:processAuditRecord(process(),evaluateProcessObligations(process(),{writable:true}))}]));
  const second=await execute("second",{...params,task:"Independently check the completed change again"},undefined,undefined,{cwd} as any);
  assert.equal((second.details as any).status,"review_reused");assert.equal(runs,1);assert.equal(d._task(),charged);
  assert.equal((second.details as any).returnPath,(first.details as any).returnPath);
@@ -652,7 +652,7 @@ for(const change of ["source","outside-scope-source","requirements","accepted-in
   writeFileSync(join(cwd,"README.md"),"changed after review\n");
   const currentRevision=revisionOf(cwd);
   assert.notEqual(currentRevision,approvedRevision);
-  assert.equal(evaluateProcessObligations(process(),{writable:true,budgetTier:"small",currentRevision}).obligations.review.status,"open");
+  assert.equal(evaluateProcessObligations(process(),{writable:true,currentRevision}).obligations.review.status,"open");
  }
  if(change==="requirements")d.state.getAssertions=()=>[{id:"NEW",tag:"test",text:"New security requirement",source:"user",status:"open"}] as any;
  if(change==="accepted-input")(d.state as any).getAcceptedUserInput=()=>"Also inspect the newly requested concurrency behavior";

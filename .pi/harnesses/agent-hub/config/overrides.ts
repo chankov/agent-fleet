@@ -33,7 +33,7 @@ export interface AgentTeamOverrides {
 	docsPaths: string[];
 	policyRoots?: PolicyRootTable;
 	reconSearchTimeoutMs: number | null;
-	budgetOverrides: { maxDispatches?: number | null; maxResearch?: number | null; wallMs?: number | null; recycleRuns?: number | null; watchdogSilenceMs?: number };
+	budgetOverrides: { recycleRuns?: number | null; watchdogSilenceMs?: number };
 	watchdogSetting: string;
 	watchdogSystem1Mode: WatchdogSystem1Mode;
 	watchdogJudgeModel: string | null;

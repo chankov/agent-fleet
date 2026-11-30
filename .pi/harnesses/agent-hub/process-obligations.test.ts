@@ -6,7 +6,7 @@ import { comsAuthor, nativeAuthor, OPERATOR_AUTHOR } from './review-closure.ts';
 for (const only of ['plan', 'acceptance', 'review'] as const) test(`${only} alone cannot close independent stages even at lower spend tier`, () => {
  const base = applyProcessClassification(createProcessState(), { risk: 'high', scope: 'wide', reason: 'wide work' }).state;
  const state = noteProcessStage(base, only, { evidenceRef: `${only}:evidence`, revision: 'current' });
- const verdict = evaluateProcessObligations(state, { writable: true, budgetTier: 'trivial', currentRevision: 'current' });
+ const verdict = evaluateProcessObligations(state, { writable: true, currentRevision: 'current' });
  assert.equal(verdict.accepted, false);
  for (const stage of ['plan', 'acceptance', 'review'] as const) assert.equal(verdict.obligations[stage].status, stage === 'plan' || stage === only ? 'satisfied' : 'open');
  assert.equal(processPreEffectGate(state, 'prove', '', 'current')?.reason, only === 'review' ? undefined : 'process_obligations_open');
@@ -42,7 +42,7 @@ test('a stage recorded over nested repositories is checked over the same reposit
  const current = (scopes: readonly string[]) => { asked.push(scopes.join(',')); return revisions[scopes.join(',')] ?? 'unavailable'; };
  assert.equal(processPreEffectGate(state, 'prove', '', current), null, 'the root has no revision, the covered repository is unchanged');
  assert.ok(asked.every(key => key === 'rin-docs'), `each stage is recomputed over its own repositories: ${asked.join(' | ')}`);
- assert.equal(evaluateProcessObligations(state, { writable: true, budgetTier: 'project', currentRevision: current }).accepted, true);
+ assert.equal(evaluateProcessObligations(state, { writable: true, currentRevision: current }).accepted, true);
  revisions['rin-docs'] = 'docs-r2';
  assert.match(processPreEffectGate(state, 'prove', '', current)?.message ?? '', /open: review/, 'a change in the covered repository makes the review stale');
  revisions['rin-docs'] = 'docs-r1';
@@ -56,14 +56,14 @@ test('a stage recorded over nested repositories is checked over the same reposit
 test('current verification and independent review are revision bound, plan is occurrence only', () => {
  let state = applyProcessClassification(createProcessState(), { risk: 'high', scope: 'wide', reason: 'wide work' }).state;
  for (const stage of ['plan', 'acceptance', 'review'] as const) state = noteProcessStage(state, stage, { evidenceRef: `${stage}:evidence`, revision: 'current' });
- assert.equal(evaluateProcessObligations(state, { writable: true, budgetTier: 'small', currentRevision: 'current' }).accepted, true);
- const unverified = evaluateProcessObligations(state, { writable: true, budgetTier: 'project' });
+ assert.equal(evaluateProcessObligations(state, { writable: true, currentRevision: 'current' }).accepted, true);
+ const unverified = evaluateProcessObligations(state, { writable: true});
  assert.equal(unverified.accepted, false);
  assert.match(unverified.explanation, /unverified for the current revision/);
  assert.equal(unverified.obligations.review.status, 'unverified');
  const unavailable = noteProcessStage(state, 'review', { evidenceRef: 'review:evidence', revision: 'unavailable' });
- assert.equal(evaluateProcessObligations(unavailable, { writable: true, budgetTier: 'project', currentRevision: 'unavailable' }).obligations.review.status, 'unverified');
- const stale = evaluateProcessObligations(state, { writable: true, budgetTier: 'project', currentRevision: 'changed' });
+ assert.equal(evaluateProcessObligations(unavailable, { writable: true, currentRevision: 'unavailable' }).obligations.review.status, 'unverified');
+ const stale = evaluateProcessObligations(state, { writable: true, currentRevision: 'changed' });
  assert.equal(stale.accepted, false); assert.equal(stale.obligations.plan.status, 'satisfied');
  assert.equal(stale.obligations.acceptance.status, 'open'); assert.equal(stale.obligations.review.status, 'open');
 });
@@ -87,7 +87,7 @@ test('direct operator edits reopen journaled approval and passive Fleet metadata
  for (const stage of ['acceptance', 'review'] as const) {
   state = noteProcessStage(state, stage, { revision: reviewed, evidenceRef: stage, changedFiles: ['task.txt'] });
  }
- const options = { writable: true, budgetTier: 'small' };
+ const options = { writable: true };
  assert.equal(evaluateProcessObligations(state, { ...options, currentRevision }).accepted, true);
  writeFileSync(file, 'edited after approval');
  const verdict = evaluateProcessObligations(state, { ...options, currentRevision });
@@ -103,12 +103,12 @@ test('direct operator edits reopen journaled approval and passive Fleet metadata
 test('current-state origin is explicit, revision-bound and does not waive independent review',()=>{
  let state=applyProcessClassification(createProcessState(),{risk:'high',scope:'wide',reason:'operator state'}).state;
  state=noteProcessStage(state,'acceptance',{evidenceRef:'runtime:current-proof',revision:'current',changedFiles:['a.ts'],workOrigin:'operator-current-state'});
- let v=evaluateProcessObligations(state,{writable:true,budgetTier:'feature',currentRevision:'current',t2Accepted:false});
+ let v=evaluateProcessObligations(state,{writable:true,currentRevision:'current',t2Accepted:false});
  assert.equal(v.path,'operator-current-state');assert.equal(v.accepted,false);assert.equal(v.obligations.review.status,'open');
  assert.ok(processPreEffectGate(state,'prove','','current'));
  state=noteProcessStage(state,'review',{evidenceRef:'review:current',revision:'current'});
- v=evaluateProcessObligations(state,{writable:true,budgetTier:'feature',currentRevision:'current',t2Accepted:false});assert.equal(v.accepted,true);
- assert.equal(evaluateProcessObligations(state,{writable:true,budgetTier:'feature',currentRevision:'later'}).accepted,false);
+ v=evaluateProcessObligations(state,{writable:true,currentRevision:'current',t2Accepted:false});assert.equal(v.accepted,true);
+ assert.equal(evaluateProcessObligations(state,{writable:true,currentRevision:'later'}).accepted,false);
  state=noteProcessStage(state,'acceptance',{evidenceRef:'runtime:later-delta',revision:'later',changedFiles:['b.ts']});assert.equal(state.workOrigin,undefined);
 });
 
@@ -126,7 +126,7 @@ test('runtime receipt journal anchors survive roundtrip; missing anchors, foreig
  const check:any={producer:'runtime',taskId:'task',kind:'test',command:['exact'],exitCode:0,inspectedRevision:'a'.repeat(64),evidenceRef,requirementIds:['A1'],coverage:[{id:'A1',source:'user',text:'exact',criticalConditions:[]}]};
  const anchor=anchorRuntimeReceipt(first.capture,check,'native-origin','runtime bytes');
  const state={...createProcessState(),runtimeReceipts:{...first.state,pending:[],records:[anchor]}};
- const audit=processAuditRecord(state,evaluateProcessObligations(state,{writable:true,budgetTier:'small'}));
+ const audit=processAuditRecord(state,evaluateProcessObligations(state,{writable:true}));
  const restored=latestProcessState([{customType:'agent-hub-process-state',data:JSON.parse(JSON.stringify(audit))}]);
  assert.deepEqual(restored.runtimeReceipts.records[0],anchor, 'original origin, revision and timestamps retained');
  const second=beginReceiptCapture(restored.runtimeReceipts,{taskId:'task',sessionDir,scope:['a.ts'],declarationHash},true);
@@ -154,7 +154,7 @@ test('change authorship accumulates per registered file, persists, and fails clo
  assert.deepEqual(state.changeAuthors, { 'a.ts': [peer, editor].sort(), 'b.ts': [editor] });
  assert.equal(recordChangeAuthors(state, [], OPERATOR_AUTHOR), state, 'no paths, no change');
  assert.throws(() => recordChangeAuthors(state, ['a.ts'], 'reviewer'), /Invalid change author/);
- const saved = JSON.parse(JSON.stringify(processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: 'small' })))).state;
+ const saved = JSON.parse(JSON.stringify(processAuditRecord(state, evaluateProcessObligations(state, { writable: true})))).state;
  assert.deepEqual(normalizeProcessState(saved).changeAuthors, state.changeAuthors);
  // Acceptance that replaces the registered files (operator current state) keeps who authored them.
  assert.deepEqual(noteProcessStage(state, 'acceptance', { evidenceRef: 'proof', revision: 'r', changedFiles: ['a.ts'] }).changeAuthors, state.changeAuthors);

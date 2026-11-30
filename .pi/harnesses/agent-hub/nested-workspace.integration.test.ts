@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { confirmRecoverAction } from "./budget-recovery.ts";
+import { confirmRecoverAction } from "./recovery-authorization.ts";
 import { runRecoverCommand } from "./commands/recover.ts";
 import { createAssertionsArtifactsContext } from "./context/assertions-artifacts.ts";
 import { createNoProgressGuard } from "./no-progress.ts";

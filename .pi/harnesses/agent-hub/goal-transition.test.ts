@@ -18,7 +18,7 @@ function transition(over: Partial<GoalTransition> = {}): GoalTransition {
 		schema: GOAL_TRANSITION_SCHEMA, oldTaskId: OLD, newTaskId: NEW, reason: "new_goal", closedObligations: ["review"], carried: [], replacedGoalId: null,
 		goal: createGoalRecord({ goalId: "goal-new", taskId: NEW, condition: "ship the API", source: { kind: "command", label: "/af-goal" }, assertions: rows, now: 10 }),
 		ledger: assertionLedgerSnapshot(NEW, rows),
-		process: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small" })) as GoalTransition["process"],
+		process: processAuditRecord(state, evaluateProcessObligations(state, { writable: true})) as GoalTransition["process"],
 		at: 10, ...over,
 	};
 }
@@ -43,7 +43,7 @@ test("restore reads the branch through the latest transition: the previous task'
 	const oldState = { ...createProcessState(), risk: "high" as const, scope: "wide" as const };
 	const branch = [
 		custom(RECOVER_ENTRY, { kind: "guard", event: { type: "task", taskId: OLD } }),
-		custom("agent-hub-process-state", processAuditRecord(oldState, evaluateProcessObligations(oldState, { writable: true, budgetTier: "feature" }))),
+		custom("agent-hub-process-state", processAuditRecord(oldState, evaluateProcessObligations(oldState, { writable: true}))),
 		custom(ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot(OLD, [{ ...rows[0], id: "O-1" }])),
 		custom(GOAL_ENTRY, oldGoal),
 		custom(TASK_TRANSITION_ENTRY_TYPE, { pending: true }),
@@ -116,7 +116,7 @@ test("with triage on and a pending input, a crash after the transition record re
 	const first = await runtime.evaluate(OLD);
 	assert.ok(first);
 	const oldState = applyTaskTriageAdditions(createProcessState(), first!.assessment, { taskId: OLD, evaluationId: first!.evaluationId, inputRevision: first!.revision });
-	journal.push(custom("agent-hub-process-state", processAuditRecord(oldState, evaluateProcessObligations(oldState, { writable: true, budgetTier: "small" }))));
+	journal.push(custom("agent-hub-process-state", processAuditRecord(oldState, evaluateProcessObligations(oldState, { writable: true}))));
 	// A different input arrives: the Hub fences it as a pending task transition (index.ts input handler).
 	runtime.input("Now rework authentication", "interactive");
 	journal.push(custom(TASK_TRANSITION_ENTRY_TYPE, { pending: true }));
@@ -124,7 +124,7 @@ test("with triage on and a pending input, a crash after the transition record re
 	const bound = await runtime.bindInput(NEW, true);
 	assert.ok(bound);
 	const newState = applyTaskTriageAdditions(createProcessState(), bound!.assessment, { taskId: NEW, evaluationId: bound!.evaluationId, inputRevision: bound!.revision });
-	journal.push(custom(GOAL_TRANSITION_ENTRY, transition({ process: processAuditRecord(newState, evaluateProcessObligations(newState, { writable: true, budgetTier: "small" })) as GoalTransition["process"] })));
+	journal.push(custom(GOAL_TRANSITION_ENTRY, transition({ process: processAuditRecord(newState, evaluateProcessObligations(newState, { writable: true})) as GoalTransition["process"] })));
 	// Crash here: nothing was applied in memory. A resume or a /tree move reads the journal.
 	const view = projectTaskTransition(journal);
 	const guard = createNoProgressGuard(); guard.restore(view.entries);

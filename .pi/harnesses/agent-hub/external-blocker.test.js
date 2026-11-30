@@ -39,7 +39,8 @@ test("an unacknowledged blocker refuses the next dispatch with an owner packet",
 	assert.equal(gate.reason, "external_blocked");
 	assert.match(gate.message, /no telemetry destination/);
 	assert.match(gate.message, /builder/);
-	assert.match(gate.message, /NOT counted against any budget/);
+	assert.match(gate.message, /^⛔ EXTERNAL BLOCKER — dispatch refused\./);
+	assert.doesNotMatch(gate.message, /budget/i);
 	assert.match(gate.message, /Owner escalation packet/);
 	assert.match(gate.message, /waive the assertion as UNPROVEN/);
 });

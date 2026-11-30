@@ -134,7 +134,7 @@ test("two parallel editors register the union of changed files, each with its ow
 	await integrate(fx);
 	assert.deepEqual(fx.process().changedFiles, [API, CLIENT]);
 	assert.deepEqual(fx.process().changeAuthors, { [API]: [fx.native("editor")], [CLIENT]: [fx.native("editor--p2")] }, "one identity per assignment, bound to the workspace");
-	const record = processAuditRecord(fx.process(), evaluateProcessObligations(fx.process(), { writable: true, budgetTier: "small" }));
+	const record = processAuditRecord(fx.process(), evaluateProcessObligations(fx.process(), { writable: true}));
 	const restored = latestProcessState([{ type: "custom", customType: "agent-hub-process-state", data: JSON.parse(JSON.stringify(record)) }]);
 	assert.deepEqual(restored.changeAuthors, fx.process().changeAuthors);
 	const { changeAuthors: _authors, ...legacy } = fx.process();

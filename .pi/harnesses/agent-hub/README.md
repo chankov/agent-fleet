@@ -1037,8 +1037,7 @@ The remaining policy separates admission, review and usage:
 - **Duplicate-dispatch guard** — refuses re-dispatching the same agent with a
   near-identical task inside one turn.
 - **Heavy practice gate** — unless the task's declared scope is `wide` or its risk `high`, an
-  assignment with the `architecture` practice, or a `reviewer` with `security`, is refused without
-  charging; widen the scope (or raise the risk) with `set_risk_scope` and a reason first. The
+  assignment with the `architecture` practice, or a `reviewer` with `security`, is refused; widen the scope (or raise the risk) with `set_risk_scope` and a reason first. The
   dispatch-triage candidate filter uses the same check.
 - **Ledger tools** — the verification pack is active while a goal is held or prepared, on an
   explicit verification request, or when the declared risk is `high` or the scope `wide`.

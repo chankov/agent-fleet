@@ -506,7 +506,7 @@ private payloads; unsafe unknown-key locations are redacted. This is distinct fr
 `invocation_persistence_failed`, where valid input could not be durably retained.
 Both refuse before executor launch; persistence refusal releases the in-memory
 reservation even when storage cannot retain failure evidence. Correct the named input
-or storage prerequisite and re-invoke explicitly under unchanged gates and budgets.
+or storage prerequisite and re-invoke explicitly under unchanged gates.
 
 Recovery remains the single T1 contract: no automatic retry, queue, model fallback, or new
 numeric allowance. Busy work is refused before execution accounting or history mutation and is
@@ -610,7 +610,7 @@ Qualitative guardrails remain separate from usage accounting. The operator decla
 current task's risk and scope with `set_risk_scope`; it survives follow-ups, and a risk change
 or scope expansion needs a recorded reason. Near-identical dispatches retain the duplicate
 guard. Below a wide scope or a high risk the gate refuses the heavy practices, `architecture`
-on any role and `security` on a reviewer, without charging; planning and plan review are
+on any role and `security` on a reviewer; planning and plan review are
 optional. Review rounds and findings are uncapped; a review closes on its findings list and a
 blocking finding must enforce a registered requirement. Findings are never demoted by position.
 **Process obligations (T11)** are task-scoped. The

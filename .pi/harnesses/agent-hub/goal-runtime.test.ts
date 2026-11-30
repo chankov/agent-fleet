@@ -350,7 +350,7 @@ test("work in flight refuses a new goal before asking, and starting while asking
 
 // ── Guards (PLAN-af-goal task 6) ─────────────────────────────────────────────
 
-import { goalAfterLedgerChange, goalAfterTaskChange } from "./goal-runtime.ts";
+import { goalAfterLedgerChange } from "./goal-runtime.ts";
 
 test("a removed or edited confirmed row pauses the goal; an added row or a status change does not", () => {
 	const two: Assertion[] = [...ledger, { id: "AF-2", tag: "manual", text: "the footer looks right", source: "s", status: "open" }];
@@ -366,14 +366,6 @@ test("a removed or edited confirmed row pauses the goal; an added row or a statu
 	assert.equal(goalAfterLedgerChange({ ...live, status: "cleared" }, [], TASK, 900), null, "not live");
 	const pausedElse = goalAfterLedgerChange(pausedGoal(live, "interrupted", "Esc", 1), [], TASK, 900);
 	assert.equal(pausedElse?.pause?.reason, "checklist_changed", "a paused goal still records that its checklist changed");
-});
-
-test("a new task supersedes a live goal and leaves an ended one alone", () => {
-	const superseded = goalAfterTaskChange(pausedGoal(goal(), "interrupted", "Esc", 1), "task-2", 900);
-	assert.deepEqual([superseded?.status, superseded?.pause, superseded?.updatedAt], ["superseded", undefined, 900]);
-	assert.equal(goalAfterTaskChange(goal(), TASK, 900), null);
-	assert.equal(goalAfterTaskChange(goal({ status: "achieved" }), "task-2", 900), null);
-	assert.equal(goalAfterTaskChange(null, "task-2", 900), null);
 });
 
 test("a step that only removes authority is held in memory when the journal refuses it", () => {

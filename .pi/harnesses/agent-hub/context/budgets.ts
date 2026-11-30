@@ -35,8 +35,6 @@ export interface BudgetStatePorts {
 	setTaskDispatchCount(value: number): void;
 	getTaskResearchCount(): number;
 	setTaskResearchCount(value: number): void;
-	getTaskLabel(): string | null;
-	setTaskLabel(value: string | null): void;
 	getTaskClock(): ReturnType<typeof import("../run-budget.js").createTaskClock>;
 	setTaskClock(value: ReturnType<typeof import("../run-budget.js").createTaskClock>): void;
 	getTaskReviewRounds(): number;
@@ -58,7 +56,7 @@ export interface BudgetContext {
 	taskCounters(): { dispatches: number; research: number };
 	taskActiveElapsedMs(now?: number): number;
 	closeTurnActiveTime(now?: number): void;
-	resetTaskWindow(label?: string | null, now?: number, persistTaskIdentity?: boolean, acceptedUserInput?: string): void;
+	resetTaskWindow(now?: number, persistTaskIdentity?: boolean, acceptedUserInput?: string): void;
 	hubAuditIdentity(ctx?: ExtensionContext): ReturnType<typeof buildHubAuditIdentity>;
 	hubLocationSuffix(ctx?: ExtensionContext): string;
 }
@@ -87,14 +85,13 @@ export function createBudgetContext(state: BudgetStatePorts): BudgetContext {
 	return {
 		currentBudget, taskCounters, taskActiveElapsedMs,
 		closeTurnActiveTime(now = Date.now()) { state.setTaskClock(closeTaskClock(state.getTaskClock(), now)); },
-		resetTaskWindow(label = null, now = Date.now(), persistTaskIdentity = true, acceptedUserInput = "") {
+		resetTaskWindow(now = Date.now(), persistTaskIdentity = true, acceptedUserInput = "") {
 			state.setTaskDispatchCount(0);
 			state.setTaskResearchCount(0);
 			state.setTaskClock(resetTaskClock(state.getTaskClock(), now));
 			state.setTaskReviewRounds(0);
 			state.resetNoProgress(persistTaskIdentity);
 			state.resetUnknownToolCounter();
-			state.setTaskLabel(label);
 			state.clearTaskCapabilities();
 			state.clearExternalBlockers();
 			state.clearTurnDispatchFingerprints();

@@ -201,7 +201,7 @@ for (const mutation of ['private','helper','repository','task','generation','epo
    case 'missing-context': assert.ok(processPreEffectGate(state, 'prove')); return;
   }
   assert.equal((await f.prove() as any).details.status, 'refused');
-  const verdict = evaluateProcessObligations(state, { writable: true, budgetTier: 'small', privateUse: f.use() });
+  const verdict = evaluateProcessObligations(state, { writable: true, privateUse: f.use() });
   assert.equal(verdict.accepted, false);
   assert.notEqual(verdict.path, 'private-config-current-state');
  });
@@ -210,15 +210,15 @@ for (const mutation of ['private','helper','repository','task','generation','epo
 test('restored private proof requires live identity and a subsequent Git acceptance cannot inherit it', async t => {
  const f = dispatchFixture(t); await f.run();
  const restored = normalizeProcessState(JSON.parse(JSON.stringify(f.state())));
- assert.equal(evaluateProcessObligations(restored, { writable: true, budgetTier: 'small', privateUse: f.use() }).accepted, true);
+ assert.equal(evaluateProcessObligations(restored, { writable: true, privateUse: f.use() }).accepted, true);
  assert.equal(processTaskIdentityConflicts(restored, 'foreign-task'), true);
  assert.equal(processPreEffectGate(restored, 'prove')?.reason, 'process_obligations_open');
  const git = noteProcessStage(restored, 'acceptance', { evidenceRef: 'git-proof', revision: 'git-revision', changedFiles: ['source.ts'] });
  assert.equal(git.privateVerification, undefined); assert.equal(git.privateVerificationRequired, undefined);
- assert.equal(evaluateProcessObligations(git, { writable: true, budgetTier: 'small', currentRevision: 'git-revision', privateUse: f.use() }).obligations.review.status, 'open');
+ assert.equal(evaluateProcessObligations(git, { writable: true, currentRevision: 'git-revision', privateUse: f.use() }).obligations.review.status, 'open');
  const reviewed = noteProcessStage(git, 'review', { evidenceRef: 'git-review', revision: 'git-revision' });
- assert.equal(evaluateProcessObligations(reviewed, { writable: true, budgetTier: 'small', currentRevision: 'git-revision' }).accepted, true);
- assert.equal(evaluateProcessObligations(reviewed, { writable: true, budgetTier: 'small', currentRevision: 'git-revision' }).path, 'changed-task');
+ assert.equal(evaluateProcessObligations(reviewed, { writable: true, currentRevision: 'git-revision' }).accepted, true);
+ assert.equal(evaluateProcessObligations(reviewed, { writable: true, currentRevision: 'git-revision' }).path, 'changed-task');
 });
 
 test('low-risk private failure cannot use the ordinary optional-review prove path', async t => {
@@ -232,7 +232,7 @@ test('private metadata cannot satisfy unrelated source additions or ordinary Git
  const f = dispatchFixture(t); await f.run();
  const state = f.state();
  assert.deepEqual(state.reviews ?? [], []);
- assert.equal(evaluateProcessObligations(state, { writable: true, budgetTier: 'small' }).accepted, false);
+ assert.equal(evaluateProcessObligations(state, { writable: true}).accepted, false);
  state.additions = [{ id: 'source-security', source: 'system1', taskId: f.use().taskId, evaluationId: 'eval', inputRevision: 'rev', policyVersion: 'v1', questionVersion: 'v1', provider: 'fixture', model: 'fixture', reason: 'security_change', status: 'active', waiverReason: null }];
  assert.equal((await f.prove() as any).details.status, 'refused');
  assert.equal(state.acceptance.evidenceRef, null); assert.equal(state.review.evidenceRef, null);

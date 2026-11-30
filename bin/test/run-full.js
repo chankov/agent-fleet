@@ -104,7 +104,7 @@ const fullTestPatterns = [
   ".pi/harnesses/agent-hub/approval-routing.integration.test.ts",
   ".pi/harnesses/agent-hub/run-budget.test.js",
   ".pi/harnesses/agent-hub/budget-continuation.integration.test.ts",
-  ".pi/harnesses/agent-hub/budget-recovery.test.ts",
+  ".pi/harnesses/agent-hub/recovery-authorization.test.ts",
   ".pi/harnesses/agent-hub/evidence-retention.test.ts",
   ".pi/harnesses/agent-hub/deterministic-fs.test.ts",
   ".pi/harnesses/agent-hub/filesystem-tool.integration.test.ts",

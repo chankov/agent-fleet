@@ -103,7 +103,7 @@ test("checkScopePersonaGate blocks heavy assignments below a wide scope or a hig
 			const gate = checkScopePersonaGate(process, role, practices);
 			assert.ok(gate, `${role} ${practices} should be gated at ${JSON.stringify(process)}`);
 			assert.equal(gate.reason, "scope_persona_gate");
-			assert.match(gate.message, /NOT counted against any budget/);
+			assert.doesNotMatch(gate.message, /budget/i);
 			// The refusal says how to widen the scope, with a reason.
 			assert.match(gate.message, /call set_risk_scope with scope "wide" \(or risk "high"\) and a reason naming what it turned out to contain/);
 		}

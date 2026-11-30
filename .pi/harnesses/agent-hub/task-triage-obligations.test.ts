@@ -12,12 +12,12 @@ const binding = { taskId: "task-1", evaluationId: "eval-1", inputRevision: "inpu
 const assessment = (...reasons: ("security_change" | "wide_change" | "irreversible_execution")[]) => ({ status: "applied" as const, reasons });
 test("scope changes without interactive input preserve restored safeguards and still refuse failed writes", async () => {
  const prior = applyTaskTriageAdditions(applyProcessClassification(createProcessState(), { risk: "low", scope: "read-only", reason: "prior" }).state, assessment("security_change", "irreversible_execution"), binding);
- const entries = [{ customType: "agent-hub-process-state", data: processAuditRecord(prior, evaluateProcessObligations(prior, { writable: true, budgetTier: "small" })) }];
+ const entries = [{ customType: "agent-hub-process-state", data: processAuditRecord(prior, evaluateProcessObligations(prior, { writable: true})) }];
  const runtime = createTaskTriageRuntime({ root: process.cwd(), persist() {} });
  runtime.restore(entries);
  const state = latestProcessState(entries);
  const options = { runtime, taskId: binding.taskId, expandedScope: "small", pendingTransition: false, state,
-  persist(value: typeof state) { entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(value, evaluateProcessObligations(value, { writable: true, budgetTier: "small" })) }); },
+  persist(value: typeof state) { entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(value, evaluateProcessObligations(value, { writable: true})) }); },
   onPostCommitFailure() { assert.fail("no evaluation was requested"); },
  };
  const next = await adoptTaskTriageState(options);
@@ -60,11 +60,11 @@ test("rejected adoption never changes scope/current or reserves a logical call",
 });
 test("cancelled binding retains prior obligations in the persisted journal", async () => {
  const prior = applyTaskTriageAdditions(applyProcessClassification(createProcessState(), { risk: "high", scope: "wide", reason: "baseline" }).state, assessment("security_change"), binding);
- const entries: any[] = [{ customType: "agent-hub-process-state", data: processAuditRecord(prior, evaluateProcessObligations(prior, { writable: true, budgetTier: "small" })) }];
+ const entries: any[] = [{ customType: "agent-hub-process-state", data: processAuditRecord(prior, evaluateProcessObligations(prior, { writable: true})) }];
  let cancel!: () => void;
  const runtime = { current: null, bindInput: () => new Promise<null>(resolve => { cancel = () => resolve(null); }), adopt: () => assert.fail("cancelled binding must not adopt") } as unknown as ReturnType<typeof createTaskTriageRuntime>;
  const adoption = adoptTaskTriageState({ runtime, taskId: "new-task", pendingTransition: true, state: prior,
-  persist: state => entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small" })) }),
+  persist: state => entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true})) }),
   onPostCommitFailure: () => assert.fail("binding cancellation is not a post-commit failure"),
  });
  cancel();
@@ -75,12 +75,12 @@ test("cancelled binding retains prior obligations in the persisted journal", asy
 });
 test("binding persistence failures keep the durable obligations; a post-commit failure blocks effects", async () => {
  const prior = applyTaskTriageAdditions(applyProcessClassification(createProcessState(), { risk: "high", scope: "wide", reason: "baseline" }).state, assessment("security_change"), binding);
- const initial = { customType: "agent-hub-process-state", data: processAuditRecord(prior, evaluateProcessObligations(prior, { writable: true, budgetTier: "small" })) };
+ const initial = { customType: "agent-hub-process-state", data: processAuditRecord(prior, evaluateProcessObligations(prior, { writable: true})) };
  for (const failedWrite of [1, 2]) {
   const entries: any[] = [initial]; let writes = 0, blocked = false, adopted = false;
   const runtime = { current: null, bindInput: async () => ({ ...binding, revision: "input-2", assessment: assessment("wide_change") }), adopt: () => { adopted = true; } } as unknown as ReturnType<typeof createTaskTriageRuntime>;
   const adoption = adoptTaskTriageState({ runtime, taskId: "same-task", pendingTransition: true, state: prior,
-   persist: state => { if (++writes === failedWrite) throw Error("disk full"); entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small" })) }); },
+   persist: state => { if (++writes === failedWrite) throw Error("disk full"); entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true})) }); },
    onPostCommitFailure: () => { blocked = true; },
   });
   // Before binding the failure refuses; after binding the bound state is not adopted and effects stay blocked.
@@ -103,8 +103,8 @@ test("post-commit assessment write failure blocks effects without misreporting a
 test("in-session recovery persists full baseline/addition union and checks readback before release", () => {
  const base = applyProcessClassification(createProcessState(), { risk: "high", scope: "wide", reason: "baseline" }).state;
  const state = applyTaskTriageAdditions(base, assessment("irreversible_execution", "security_change"), binding);
- const entries: any[] = [{ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small" })) }];
- const opts = { state, current: { ...binding, assessment: assessment("wide_change") }, taskId: binding.taskId, budgetTier: "small", append: (record: any) => entries.push({ customType: "agent-hub-process-state", data: record }), entries: () => entries };
+ const entries: any[] = [{ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true})) }];
+ const opts = { state, current: { ...binding, assessment: assessment("wide_change") }, taskId: binding.taskId, append: (record: any) => entries.push({ customType: "agent-hub-process-state", data: record }), entries: () => entries };
  const next = recoverTaskTriageProcessState(opts);
  assert.equal(next.risk, "high"); assert.equal(next.plan.required, false); assert.equal(next.review.required, true);
  assert.deepEqual(next.additions?.map(a => a.reason), ["irreversible_execution", "security_change", "wide_change"]);
@@ -119,19 +119,19 @@ test("in-session recovery persists full baseline/addition union and checks readb
 });
 test("recovery accepts a monotonic stage-evidence successor after failed append", () => {
  const state = applyTaskTriageAdditions(applyProcessClassification(createProcessState(), { risk: "high", scope: "wide", reason: "baseline" }).state, assessment("irreversible_execution"), binding);
- const entries: any[] = [{ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small" })) }];
+ const entries: any[] = [{ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true})) }];
  const newer = noteProcessStage(state, "plan", { evidenceRef: "run:plan", revision: "rev" });
- const recovered = recoverTaskTriageProcessState({ state: newer, current: null, taskId: binding.taskId, budgetTier: "small", append: record => entries.push({ customType: "agent-hub-process-state", data: record }), entries: () => entries });
+ const recovered = recoverTaskTriageProcessState({ state: newer, current: null, taskId: binding.taskId, append: record => entries.push({ customType: "agent-hub-process-state", data: record }), entries: () => entries });
  assert.equal(recovered.plan.evidenceRef, "run:plan"); assert.equal(recovered.plan.required, false);
  assert.equal(processPreEffectGate(recovered, "write")?.reason, "action_confirmation_unsupported");
- assert.throws(() => recoverTaskTriageProcessState({ state: newer, current: null, taskId: "another-task", budgetTier: "small", append: () => assert.fail("must not append"), entries: () => entries }), /different task/);
+ assert.throws(() => recoverTaskTriageProcessState({ state: newer, current: null, taskId: "another-task", append: () => assert.fail("must not append"), entries: () => entries }), /different task/);
 });
 test("recovery refuses stale in-memory union and oversized additions without clearing a gate", () => {
  const base = applyProcessClassification(createProcessState(), { risk: "high", scope: "small", reason: "baseline" }).state;
  const state = applyTaskTriageAdditions(base, assessment("irreversible_execution"), binding);
- const entries: any[] = [{ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small" })) }];
+ const entries: any[] = [{ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true})) }];
  let writes = 0;
- const opts = { state: base, current: null, taskId: binding.taskId, budgetTier: "small", append: () => { writes++; }, entries: () => entries };
+ const opts = { state: base, current: null, taskId: binding.taskId, append: () => { writes++; }, entries: () => entries };
  assert.throws(() => recoverTaskTriageProcessState(opts), /differs from in-memory/);
  assert.equal(writes, 0);
  assert.throws(() => recoverTaskTriageProcessState({ ...opts, state: { ...state, additions: Array.from({ length: 301 }, (_, i) => ({ ...state.additions![0], id: String(i) })) } }), /persistence limit/);
@@ -195,14 +195,14 @@ test("independent source union, durable provenance, unchanged spend and idempote
  assert.equal(processPreEffectGate(s, "write")?.reason, "action_confirmation_unsupported");
  assert.equal(processActionGate(s)?.reason, "action_confirmation_unsupported");
  assert.equal(processActionGate(s, { actionId: "a", taskId: "task-1", inputRevision: "input-1", operation: "migration", target: "production" }, true as any)?.reason, "action_confirmation_unsupported");
- const verdict = evaluateProcessObligations(s, { writable: true, budgetTier: "small", t2Accepted: true, currentRevision: "rev-1" });
+ const verdict = evaluateProcessObligations(s, { writable: true, t2Accepted: true, currentRevision: "rev-1" });
  assert.equal(verdict.accepted, false); assert.equal(verdict.obligations.plan.status, "satisfied"); assert.equal(verdict.obligations.review.status, "open"); assert.equal(verdict.obligations.confirmation?.status, "open");
  assert.equal(processPreEffectGate(s, "write")?.reason, "action_confirmation_unsupported");
  s = noteProcessStage(noteProcessStage(s, "plan", { evidenceRef: "plan:1", revision: "rev-1" }), "review", { evidenceRef: "review:1", revision: "rev-1" });
  assert.deepEqual(applyTaskTriageAdditions(s, assessment("security_change", "wide_change"), binding), s, "identical evaluation cannot reopen stages");
  const entry = { type: "custom", customType: "agent-hub-process-state", data: processAuditRecord(s, verdict) };
  assert.deepEqual(latestProcessState([entry, { type: "compaction" }]), s);
- assert.equal(evaluateProcessObligations(s, { writable: true, budgetTier: "trivial", t2Accepted: true, currentRevision: "rev-2" }).obligations.review.status, "open");
+ assert.equal(evaluateProcessObligations(s, { writable: true, t2Accepted: true, currentRevision: "rev-2" }).obligations.review.status, "open");
  const expanded = applyProcessClassification(s, { risk: "low", scope: "wide", reason: "expanded" });
  assert.equal(expanded.ok, true); assert.equal(expanded.state.plan.evidenceRef, "plan:1"); assert.equal(expanded.state.review.evidenceRef, null);
 });
@@ -214,7 +214,7 @@ test("waiver releases exactly one S1 source, never baseline or other S1 sources"
  assert.equal(s.additions![0].status, "active"); assert.equal(s.additions![1].status, "active");
  const high = applyProcessClassification(s, { risk: "high", scope: "wide", reason: "independent baseline" }).state;
  assert.equal(effectiveProcessStage(high, "review"), true); assert.equal(effectiveProcessStage(high, "plan"), false);
- assert.equal(evaluateProcessObligations(high, { writable: true, budgetTier: "small", t2Accepted: true }).accepted, false);
+ assert.equal(evaluateProcessObligations(high, { writable: true, t2Accepted: true }).accepted, false);
 });
 test("child dispatch and writes refuse unbound action even after plan; read-only proof cannot satisfy it", () => {
  let s = applyTaskTriageAdditions(createProcessState(), assessment("irreversible_execution"), binding);
@@ -240,7 +240,7 @@ test("confirmation is per-effect, not a task-level proof gate or a waiver", () =
  assert.equal(processPreEffectGate(s, "write")?.reason, "action_confirmation_unsupported");
  assert.equal(processPreEffectGate(s, "child", "editor")?.reason, "action_confirmation_unsupported");
  assert.equal(processPreEffectGate(s, "prove"), null, "proof is not another unbound action");
- const verdict = evaluateProcessObligations(s, { writable: true, budgetTier: "small", t2Accepted: true });
+ const verdict = evaluateProcessObligations(s, { writable: true, t2Accepted: true });
  assert.equal(verdict.accepted, true, "a previously gated effect can close T2 without waiving future gates");
  assert.equal(verdict.obligations.confirmation?.status, "open", "each future effect still requires a fresh confirmation");
  assert.equal(verdict.additions[0].status, "active", "one confirmation cannot waive the addition");
@@ -281,7 +281,7 @@ test("large baseline acceptance evidence without additions still evaluates, gate
   const restored = latestProcessState([{ type: "custom", customType: "agent-hub-process-state", data: { schema: state.schema, state: persisted } }]);
   assert.deepEqual(restored.changedFiles, files);
   assert.deepEqual(restored.additions, []);
-  const verdict = evaluateProcessObligations(restored, { writable: true, budgetTier: "small", currentRevision: "rev-1" });
+  const verdict = evaluateProcessObligations(restored, { writable: true, currentRevision: "rev-1" });
   assert.equal(verdict.accepted, true);
   assert.equal(verdict.obligations.acceptance.status, "satisfied");
   assert.deepEqual(verdict.auditScope, files);

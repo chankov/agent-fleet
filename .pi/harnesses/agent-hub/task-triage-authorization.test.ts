@@ -57,7 +57,7 @@ test("durable one-use action confirmation closes acceptance without becoming a w
  assert.ok(grant);
  assert.equal(processActionGate(s, action, grant!), null);
  entries.push({ customType: "agent-hub-task-triage-action-consumed", data: action });
- const verdict = evaluateProcessObligations(s, { writable: true, budgetTier: "small", t2Accepted: true });
+ const verdict = evaluateProcessObligations(s, { writable: true, t2Accepted: true });
  entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(s, verdict) });
  assert.equal(verdict.accepted, true);
  assert.equal(verdict.obligations.confirmation?.status, "open", "later effects still need their own grants");
@@ -88,7 +88,7 @@ test("waiver prompt identifies obligation and effect, rejects excess reason befo
   assert.match(f.question(), new RegExp(label)); assert.ok(f.question().includes(released)); assert.match(f.question(), /NOT baseline or other-source/);
   const stage = reason === "irreversible_execution" ? "confirmation" : "review";
   assert.equal(effectiveProcessStage(waived!, stage), false);
-  const verdict = evaluateProcessObligations(waived!, { writable: true, budgetTier: "small", t2Accepted: true });
+  const verdict = evaluateProcessObligations(waived!, { writable: true, t2Accepted: true });
   assert.equal(verdict.obligations[stage].status, "waived");
   assert.equal("evidenceRef" in verdict.obligations[stage], false);
   assert.equal(verdict.additions[0].status, "waived");

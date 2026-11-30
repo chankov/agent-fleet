@@ -2,7 +2,7 @@ import type { System1Result } from "../lib/system1/contracts.ts";
 import { TASK_TRIAGE_MODEL, TASK_TRIAGE_POLICY_VERSION, TASK_TRIAGE_PROVIDER, TASK_TRIAGE_QUESTION_VERSION, TASK_TRIAGE_QUESTIONS, type TaskTriageAssessment, type TriageReason } from "./task-triage-contract.ts";
 export const TASK_TRIAGE_THRESHOLDS = Object.freeze({ security_change: 0.80, wide_change: 0.85, irreversible_execution: 0.80 });
 const valid = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0 && x <= 1;
-/** No negative result represents safety, permission, tier, or an override of declared risk. */
+/** No negative result represents safety, permission, or an override of declared risk. */
 export function assessTaskTriage(result: System1Result, policyVersion: string = TASK_TRIAGE_POLICY_VERSION): TaskTriageAssessment {
  if (policyVersion !== TASK_TRIAGE_POLICY_VERSION) return { status: "invalid_result", reasons: [], detail: "policy_version" };
  if (result.status !== "ok") return { status: result.status, reasons: [], detail: "reason" in result ? result.reason : result.status };
