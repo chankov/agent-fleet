@@ -618,6 +618,8 @@ export default function (pi: ExtensionAPI) {
 	// not authority (a linear session's branch is the whole file), so /tree and a resume after
 	// /tree restore the state recorded on the branch the session is on.
 	const journalEntries = (ctx: ExtensionContext): unknown[] => ctx.sessionManager.getBranch?.() ?? ctx.sessionManager.getEntries();
+	/** The whole session file, every branch: read only for what is physical and session-wide, the retry grants already spent. */
+	const sessionWideEntries = (ctx: ExtensionContext): unknown[] => ctx.sessionManager.getEntries();
 	// The branch as it stood when a session start began: startup itself appends entries (a fresh
 	// capability snapshot, the tool catalog), and those must not shadow what was saved.
 	let restoreEntries: unknown[] | null = null;
@@ -2401,7 +2403,7 @@ export default function (pi: ExtensionAPI) {
 		// recovery_restore_failed) but must not abort the rest of session start.
 		let recoveryRestored = true;
 		// Spent retry grants are session-wide: the restored branch may predate the attempt that used one.
-		try { noProgress.noteSessionHistory(_ctx.sessionManager.getEntries()); } catch { /* the branch's own history still applies */ }
+		try { noProgress.noteSessionHistory(sessionWideEntries(_ctx)); } catch { /* the branch's own history still applies */ }
 		try { noProgress.restore(sessionEntries, savedTaskIds.size === 1 ? [...savedTaskIds][0] : undefined); }
 		catch { recoveryRestored = false; _ctx.ui?.notify?.('Recovery history could not be restored; dispatch stays refused until it is repaired. Inspect the session recovery entries.', 'error'); }
 		const identityConflict = processTaskIdentityConflicts(processState, noProgress.taskId());

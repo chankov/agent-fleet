@@ -169,8 +169,8 @@ export async function runPreparedNative(run: PreparedNativeRun): Promise<NativeS
 	state.driftFence = drift.fence;
 	// The specialist's delegates run their own silence clocks in its process: mirror a human approval
 	// wait for this specialist to them as a marker file in its delegation directory (delegate.ts).
-	const holdMarker = safePathWithin(run.evidenceDir, "delegations", "human-hold");
-	const mirrorHold = (open: boolean) => { try { if (open) writeFileSync(holdMarker, ""); else rmSync(holdMarker, { force: true }); } catch { /* no delegation directory: no delegates */ } };
+	const holdMarker = typeof run.evidenceDir === "string" ? safePathWithin(run.evidenceDir, "delegations", "human-hold") : null;
+	const mirrorHold = (open: boolean) => { if (!holdMarker) return; try { if (open) writeFileSync(holdMarker, ""); else rmSync(holdMarker, { force: true }); } catch { /* no delegation directory: no delegates */ } };
 	const stopMirroringHolds = watchHolds([run.agentKey, run.dispatchId], mirrorHold);
 	const spawnOptions: SpawnPiAgentOptions = {
   damageRegistration:run.damageRegistration?{
@@ -255,7 +255,8 @@ export async function runPreparedNative(run: PreparedNativeRun): Promise<NativeS
 		}
 	}
 	// The specialist's empty group does not cover its delegates: each runs in a group of its own.
-	if (res.lifecycle?.groupGone === true && !delegatesGone(safePathWithin(run.evidenceDir, "delegations"))) res.lifecycle = { ...res.lifecycle, groupGone: false };
+	// A run without an evidence directory has no delegation directory and so no delegates.
+	if (res.lifecycle?.groupGone === true && typeof run.evidenceDir === "string" && !delegatesGone(safePathWithin(run.evidenceDir, "delegations"))) res.lifecycle = { ...res.lifecycle, groupGone: false };
 	const reconciled = drift.outcomeFor(res);
 	return {
 		res,
