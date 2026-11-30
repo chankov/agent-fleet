@@ -146,8 +146,13 @@ export function insideChange(location: FindingLocation, change: ReviewChange): b
 	return end < start ? location.line >= start - 1 && location.line <= start : location.line >= start && location.line <= end;
 }
 
-/** Where a new finding goes. First round: the requirement rule only. Follow-up: the change and location rule too. */
-export function classifyNewFinding(finding: ReportedFinding, input: { followUp: boolean; requirements: readonly string[]; changes: readonly ReviewChange[] | null }): { disposition: FindingDisposition; why?: string } {
+/**
+ * Where a new finding goes. First round: the requirement rule only. Follow-up: the change and
+ * location rule too. An incomplete comparison lists only the changes the Hub confirmed, so it
+ * cannot tell an unchanged file from one it could not compare: there a finding is accepted only
+ * inside a confirmed change it names, and everything else goes to the human.
+ */
+export function classifyNewFinding(finding: ReportedFinding, input: { followUp: boolean; requirements: readonly string[]; changes: readonly ReviewChange[] | null; comparisonComplete?: boolean }): { disposition: FindingDisposition; why?: string } {
 	if (finding.kind === "nonblocking") return { disposition: "nonblocking" };
 	if (!finding.requirement || !input.requirements.includes(finding.requirement)) return { disposition: "recommendation", why: "no registered requirement" };
 	if (!input.followUp) return { disposition: "blocking" };
@@ -155,6 +160,9 @@ export function classifyNewFinding(finding: ReportedFinding, input: { followUp: 
 	if (!input.changes) return { disposition: "recommendation", why: "the Hub cannot confirm the change without a comparison" };
 	const changedFiles = new Set(input.changes.map(change => change.file));
 	const named = finding.change ? input.changes.find(change => change.id === finding.change) : undefined;
+	if (input.comparisonComplete === false) return named && insideChange(location, named)
+		? { disposition: "blocking" }
+		: { disposition: "recommendation", why: "the comparison is incomplete and the Hub cannot confirm this change" };
 	if (!named) return changedFiles.has(location.file)
 		? { disposition: "recommendation", why: finding.change ? `unknown change ${finding.change}` : "names no change of the comparison" }
 		: { disposition: "late", why: "untouched code" };
@@ -166,7 +174,7 @@ export function classifyNewFinding(finding: ReportedFinding, input: { followUp: 
 const openReviewerFindings = (ledger: FindingsLedger | null) => (ledger?.findings ?? []).filter(item => item.status === "open" && (item.disposition === "blocking" || item.disposition === "nonblocking"));
 
 /** Applies one review report to the ledger. An invalid report changes nothing. */
-export function evaluateReviewReport(input: { prior: FindingsLedger | null; binding: ReviewBinding; report: unknown; requirements: readonly string[]; changes: readonly ReviewChange[] | null }): ReviewVerdict {
+export function evaluateReviewReport(input: { prior: FindingsLedger | null; binding: ReviewBinding; report: unknown; requirements: readonly string[]; changes: readonly ReviewChange[] | null; comparisonComplete?: boolean }): ReviewVerdict {
 	const prior = input.prior;
 	const reject = (problems: ReportProblem[]): ReviewVerdict => ({ valid: false, complete: false, problems, ledger: prior, accepted: [], toHuman: [], openBlocking: openReviewerFindings(prior).filter(item => item.disposition === "blocking").map(item => item.id), passes: false });
 	if (prior) {
@@ -197,7 +205,7 @@ export function evaluateReviewReport(input: { prior: FindingsLedger | null; bind
 	let next = findings.reduce((max, item) => Math.max(max, Number(item.id.slice(1))), 0);
 	const accepted: string[] = [], toHuman: LedgerFinding[] = [];
 	for (const finding of report.findings) {
-		const placed = classifyNewFinding(finding, { followUp: !!prior, requirements: input.requirements, changes: input.changes });
+		const placed = classifyNewFinding(finding, { followUp: !!prior, requirements: input.requirements, changes: input.changes, comparisonComplete: input.comparisonComplete });
 		const item: LedgerFinding = {
 			id: `F${++next}`, disposition: placed.disposition, location: parseLocation(finding.location)!, requirement: finding.requirement ?? null,
 			summary: finding.summary, change: finding.change ?? null, status: "open", round, statusRound: round, ...(placed.why ? { why: placed.why } : {}),
@@ -210,4 +218,42 @@ export function evaluateReviewReport(input: { prior: FindingsLedger | null; bind
 	const openBlocking = findings.filter(item => item.disposition === "blocking" && item.status === "open").map(item => item.id);
 	const complete = missing.length === 0;
 	return { valid: true, complete, problems: missing.map(id => ({ kind: "missing_status" as const, id })), ledger, accepted, toHuman, openBlocking, passes: complete && openBlocking.length === 0 };
+}
+
+/** The fenced block a reviewer without submit_result (a coms peer) ends its reply with. */
+export const REVIEW_FINDINGS_FENCE = "review-findings";
+
+/**
+ * The reviewer's findings list: submit_result's `review` field when the child submitted one,
+ * otherwise the last ```review-findings block of the reply. Not found is null; a block that is
+ * not JSON comes back as a malformed report, so the list is refused, never guessed.
+ */
+export function extractReviewReport(input: { submitted?: unknown; output: string }): { source: "submit_result" | "block"; raw: unknown } | null {
+	const submitted = input.submitted as { review?: unknown } | null | undefined;
+	if (submitted && typeof submitted === "object" && submitted.review !== undefined) return { source: "submit_result", raw: submitted.review };
+	const blocks = [...String(input.output ?? "").matchAll(/^```review-findings[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/gm)];
+	const body = blocks.at(-1)?.[1];
+	if (body === undefined) return null;
+	try { return { source: "block", raw: JSON.parse(body) }; } catch { return { source: "block", raw: "not JSON" }; }
+}
+
+/** The reviewer's own open findings, by number, as the next round's instructions list them. */
+export function openFindingsForReviewer(ledger: FindingsLedger | null): string[] {
+	return openReviewerFindings(ledger).map(item => `${item.id} ${item.disposition} ${item.location.file}${item.location.line ? `:${item.location.line}` : ""}${item.requirement ? ` [${item.requirement}]` : ""}: ${item.summary}`);
+}
+
+const DISPOSITIONS: readonly FindingDisposition[] = ["blocking", "nonblocking", "recommendation", "late"];
+/** A ledger read back from the journal: whole or not at all. */
+export function isFindingsLedger(value: unknown): value is FindingsLedger {
+	const ledger = value as FindingsLedger | null;
+	if (!ledger || typeof ledger !== "object" || !Number.isSafeInteger(ledger.round) || ledger.round < 1 || !Array.isArray(ledger.findings) || ledger.findings.length > 10_000) return false;
+	const b = ledger.binding;
+	if (!b || typeof b.taskId !== "string" || !b.taskId || typeof b.revision !== "string" || typeof b.requirementsVersion !== "string" || !(b.baseRevision === null || typeof b.baseRevision === "string") || !Array.isArray(b.scope) || !b.scope.every(path => typeof path === "string")) return false;
+	const ids = new Set<string>();
+	return ledger.findings.every(item => !!item && FINDING_ID.test(item.id) && !ids.has(item.id) && !!ids.add(item.id)
+		&& DISPOSITIONS.includes(item.disposition) && STATUSES.includes(item.status)
+		&& !!item.location && typeof item.location.file === "string" && !!parseLocation(item.location.file) && (item.location.line === null || (Number.isSafeInteger(item.location.line) && item.location.line > 0))
+		&& (item.requirement === null || typeof item.requirement === "string") && typeof item.summary === "string" && !!item.summary
+		&& (item.change === null || (typeof item.change === "string" && CHANGE_ID.test(item.change)))
+		&& Number.isSafeInteger(item.round) && Number.isSafeInteger(item.statusRound) && (item.why === undefined || typeof item.why === "string"));
 }

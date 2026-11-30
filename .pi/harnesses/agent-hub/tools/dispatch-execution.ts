@@ -8,7 +8,7 @@ import { retainedRegressionCoverage, wideRegressionRequired } from "../orchestra
 import { privateRequirements } from '../private-config-review.ts';
 import { capturePrivateConfig, privateConfigRevision, type PrivateConfigBinding } from '../private-config-current-state.ts';
 import { beginReceiptCapture, receiptDeclarationHash } from "../runtime-receipts.ts";
-import { captureReviewBaseline, reviewContinuation } from "../review-continuity.ts";
+import { captureReviewBaseline, reviewRound } from "../review-continuity.ts";
 import { reviewInput, reusableReview } from "../review-reuse.ts";
 import { captureOperatorState, OperatorScopeObservationError, operatorReviewState, operatorScopeSyntax, unknownOperatorScope, type OperatorStateCandidate } from "../operator-current-state.ts";
 import { earlyOperatorScopeDiagnostic, formatScopeDiagnostic, type ScopeDiagnostic } from "../scope-diagnostic.ts";
@@ -762,9 +762,12 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
         if (!prepared.privateConfig && isReviewPersona(agent) && d.state.getProcessState) {
             const state=d.state.getProcessState();
             prepared.reviewBaseline=captureReviewBaseline(ctx.cwd,prepared.reviewInput??null,state);
-            const continuation=reviewContinuation(state,prepared.reviewInput??null,prepared.reviewBaseline,ctx.cwd,!!params.review_reason);
-            prepared.task+=continuation;
-            if(continuation)prepared.task+="\nRecorded verification evidence (check its revision and applicability; not automatic proof of a fix): "+JSON.stringify(state.acceptance);
+            // The registered requirements a blocking finding may enforce (review-ledger.ts).
+            const registered=[...d.state.getAssertions().map(a=>a.id),...prepared.requirements.map(r=>r.id),...(prepared.staticReviewRequirements??[]).map(r=>r.id)];
+            const round=reviewRound(state,prepared.reviewInput??null,prepared.reviewBaseline,ctx.cwd,registered,!!params.review_reason);
+            prepared.reviewRound=round;
+            prepared.task+=round.text;
+            if(round.mode==="follow-up")prepared.task+="\nRecorded verification evidence (check its revision and applicability; not automatic proof of a fix): "+JSON.stringify(state.acceptance);
             prepared.resumeContract.instructions=prepared.task;
         }
         let tracking: Tracking;

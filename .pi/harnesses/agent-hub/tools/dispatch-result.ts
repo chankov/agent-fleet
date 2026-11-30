@@ -1,4 +1,5 @@
-import type { DispatchDecision, DispatchOutcome } from "./dispatch-decisions.ts";
+import type { DispatchDecision, DispatchOutcome, ReviewFindingsOutcome } from "./dispatch-decisions.ts";
+import type { ReportProblem } from "../review-ledger.ts";
 import type { DispatchEvidence, DispatchReceipts } from "./dispatch-evidence.ts";
 import { formatAdvisory } from "../../lib/changed-file-diagnostics.ts";
 import { ORCHESTRATOR_CLARIFICATION } from "../../lib/clarification-policy.ts";
@@ -43,7 +44,7 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 		afterRevision, changes, readback, executionStatus,
 	} = evidence;
 	const { otherWriters, reviewOverlapped } = receipts;
-	const { reviewEvidence, operatorStateVerification, privateConfigVerification, processVerdict, runtimeResult, checkDiagnostics } = decision;
+	const { reviewEvidence, operatorStateVerification, privateConfigVerification, processVerdict, runtimeResult, checkDiagnostics, reviewFindings } = decision;
 	const { acceptanceStatus, accepted, questions, contractGap, blockedOnUser, status } = outcome;
 	const answered = researchRounds.reduce((n, r) => n + r.questions.length, 0);
 	const notices: string[] = [];
@@ -104,6 +105,7 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 		(check.status === "failed" || receipts.independentEvidence.has(`test:${check.command[0]}`)) && check.exitCode !== null
 			? [{ command: check.command[0], exitCode: check.exitCode }] : []) : undefined;
 	const finding = isReviewPersona(p.agent) ? findingBudgetNotice(p.agent, blockingFindingCap(s.getTaskTier()), countReviewFindings(result.output)) || "" : ""; if (finding) notices.push(finding.trim());
+	if (reviewFindings) notices.push(reviewFindingsNotice(reviewFindings));
 	const docs = docsLaneNotice(p.agent, p.scopeGlobs, processVerdict?.obligations?.review?.status === "open"); if (docs) notices.push(docs);
 	const contract = contractNoticeText(contractNotices); const extraction = returnExtracted ? "ℹ The specialist declared no structured return. The block below was EXTRACTED from its report by a cheap read-only pass — weaker than a declared return. Verify the named evidence before you gate on it." : "";
 	const digest = shouldUseDigest ? [extraction, structuredReturnDigest(parsedReturn) || "Structured return: (none parsed)", contract].filter(Boolean).join("\n\n") : (result.output.length > 8000 ? `${result.output.slice(0, 8000)}\n\n... [truncated]` : result.output);
@@ -141,6 +143,7 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 			runtimeResult,
 			processVerdict,
 			...(reviewEvidence ? { reviewEvidence } : {}),
+			...(reviewFindings ? { reviewFindings: reviewFindingsDetails(reviewFindings) } : {}),
 			...(operatorStateVerification?{operatorStateVerification}:{}),
 			...(privateConfigVerification?{privateConfigVerification}:{}),
 			taskIdentity: runtimeResult.task,
@@ -241,3 +244,24 @@ function contractNoticeText(notices: any[]): string { if (!notices?.length)
     lines.push(`- missing: return does not cover ${missing.join(", ")} — treat as unproven.`); for (const n of notices.filter(n => n.type === "proven_without_evidence"))
     lines.push(`- proven_without_evidence: ${n.id} claimed proven without named evidence — demoted to unproven.`); for (const n of notices.filter(n => n.type === "compiler_diagnostics"))
     lines.push(`- compiler_diagnostics: ${n.id} was claimed proven but a completed compiler check found an error in an observed changed file — demoted to unproven with original evidence retained.`); return lines.join("\n"); }
+
+const problemText = (problem: ReportProblem) => "id" in problem ? `${problem.kind} ${problem.id}${"detail" in problem ? ` (${problem.detail})` : ""}` : "index" in problem ? `finding ${problem.index + 1}: ${problem.detail}` : problem.detail;
+
+/** The operator's view of a findings list: what was refused, what stays open, what goes to the human. */
+export function reviewFindingsNotice(outcome: ReviewFindingsOutcome): string {
+	const v = outcome.verdict;
+	if (!v.valid) return `✗ Findings list refused: ${v.problems.map(problemText).join("; ")}. Nothing of it was applied; the open findings stay${v.openBlocking.length ? ` (${v.openBlocking.join(", ")})` : ""}. `
+		+ (outcome.askAgain ? "Ask the reviewer once more for a valid list, with the same scope." : "The reviewer returned an invalid list twice in a row: show the human.");
+	const lines = [`Findings list, round ${v.ledger?.round ?? 1}${outcome.mode === "follow-up" ? "" : " (new list)"}: open blocking ${v.openBlocking.join(", ") || "none"}; new ${v.accepted.join(", ") || "none"}.`];
+	if (!v.complete) lines.push(`Incomplete: no status for ${v.problems.filter(problem => problem.kind === "missing_status").map(problem => (problem as { id: string }).id).join(", ")}; those stay open.`);
+	if (outcome.comparison && !outcome.comparison.complete) lines.push(`The comparison with the previous round is incomplete (${outcome.comparison.reason ?? "unknown"}): new blocking findings count only inside a confirmed change; the rest goes to the human.`);
+	if (v.toHuman.length) lines.push(`For the human to decide: ${v.toHuman.map(item => `${item.id} ${item.disposition} ${item.location.file}${item.location.line ? `:${item.location.line}` : ""} (${item.why ?? "unconfirmed"}): ${item.summary.slice(0, 200)}`).join(" · ")}`);
+	if (!outcome.retained) lines.push("This list was not kept for the next round (the review was not independent, stable or same-input).");
+	return lines.join("\n");
+}
+
+function reviewFindingsDetails(outcome: ReviewFindingsOutcome) {
+	const v = outcome.verdict;
+	return { valid: v.valid, complete: v.complete, passes: v.passes, round: v.ledger?.round ?? null, mode: outcome.mode, source: outcome.source, askAgain: outcome.askAgain,
+		problems: v.problems, accepted: v.accepted, openBlocking: v.openBlocking, toHuman: v.toHuman, comparison: outcome.comparison, retained: outcome.retained === true };
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyNewFinding, evaluateReviewReport, insideChange, ledgerContinues, parseLocation, parseReviewReport, type FindingsLedger, type ReviewBinding, type ReviewChange } from "./review-ledger.ts";
+import { classifyNewFinding, evaluateReviewReport, extractReviewReport, insideChange, isFindingsLedger, ledgerContinues, openFindingsForReviewer, parseLocation, parseReviewReport, type FindingsLedger, type ReviewBinding, type ReviewChange } from "./review-ledger.ts";
 
 const REQUIREMENTS = ["AF-1", "AF-2", "AF-MIN-CHANGE"];
 const binding = (over: Partial<ReviewBinding> = {}): ReviewBinding => ({ taskId: "task-1", baseRevision: null, revision: "r1", scope: ["src"], requirementsVersion: "req-v1", ...over });
@@ -175,4 +175,30 @@ test("the review passes only with a valid, complete report and no open blocking 
 	assert.equal(run({ F1: "fixed", F2: "fixed", F3: "open", F4: "open" }), false, "an open blocking finding");
 	assert.equal(run({ F1: "fixed", F2: "fixed", F3: "fixed" }), false, "incomplete");
 	assert.equal(run({ F1: "fixed", F2: "fixed", F3: "withdrawn", F4: "fixed" }), true);
+});
+
+test("an incomplete comparison accepts a new blocking finding only inside a confirmed change it names", () => {
+	const input = { followUp: true, requirements: REQUIREMENTS, changes: [{ id: "C1", file: "src/a.ts", lines: { start: 1, end: 5 } }] as ReviewChange[], comparisonComplete: false };
+	assert.deepEqual(classifyNewFinding(blocking("src/a.ts:3", { change: "C1" }) as any, input), { disposition: "blocking" });
+	const human = { disposition: "recommendation", why: "the comparison is incomplete and the Hub cannot confirm this change" };
+	for (const finding of [blocking("src/b.ts:3", { change: "C1" }), blocking("src/a.ts:9", { change: "C1" }), blocking("src/untouched.ts:3"), blocking("src/a.ts:3")])
+		assert.deepEqual(classifyNewFinding(finding as any, input), human, JSON.stringify(finding));
+});
+
+test("the list comes from submit_result first, otherwise from the last review-findings block; a block that is not JSON is refused", () => {
+	const block = (body: string) => "verdict\n```review-findings\n" + body + "\n```\n";
+	assert.deepEqual(extractReviewReport({ submitted: { review: { statuses: [], findings: [] } }, output: block('{"findings":[1]}') }), { source: "submit_result", raw: { statuses: [], findings: [] } });
+	assert.deepEqual(extractReviewReport({ submitted: { status: "completed" }, output: block('{"findings":[]}') + block('{"statuses":[],"findings":[2]}') }), { source: "block", raw: { statuses: [], findings: [2] } });
+	assert.deepEqual(extractReviewReport({ output: block("not json") }), { source: "block", raw: "not JSON" });
+	assert.equal(extractReviewReport({ output: "```json\n{}\n```" }), null);
+	assert.equal(extractReviewReport({ output: "" }), null);
+});
+
+test("a ledger reads back from the journal whole or not at all; the reviewer sees its open findings by number", () => {
+	const ledger = firstRound();
+	assert.equal(isFindingsLedger(structuredClone(ledger)), true);
+	for (const broken of [null, { ...ledger, round: 0 }, { ...ledger, binding: { ...ledger.binding, scope: "src" } }, { ...ledger, findings: [...ledger.findings, ledger.findings[0]] },
+		{ ...ledger, findings: [{ ...ledger.findings[0], disposition: "critical" }] }, { ...ledger, findings: [{ ...ledger.findings[0], location: { file: "../x", line: 1 } }] }])
+		assert.equal(isFindingsLedger(broken), false, JSON.stringify(broken)?.slice(0, 120));
+	assert.deepEqual(openFindingsForReviewer(ledger), ["F1 blocking src/parser.ts:10 [AF-1]: defect at src/parser.ts:10", "F2 blocking src/parser.ts:40 [AF-2]: defect at src/parser.ts:40", "F3 blocking src/lexer.ts:5 [AF-1]: defect at src/lexer.ts:5", "F4 nonblocking src/parser.ts: naming"]);
 });

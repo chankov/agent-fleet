@@ -10,7 +10,7 @@ import type { OperatorStateCandidate } from "../operator-current-state.ts";
 import type { PrivateConfigBinding } from "../private-config-current-state.ts";
 import type { ProcessObligationState, ProcessVerdict } from "../process-obligations.ts";
 import type { ResearchAgentDef, ResearchRuntime } from "../research/runtime.ts";
-import type { ReviewBaseline } from "../review-continuity.ts";
+import type { ReviewBaseline, ReviewRound } from "../review-continuity.ts";
 import type { ReviewInput } from "../review-reuse.ts";
 import type { ReceiptCapture } from "../runtime-receipts.ts";
 import type { TaskResumeInput } from "../task-resume-contract.ts";
@@ -99,6 +99,8 @@ export interface PreparedDispatch {
 	operatorCandidate?: OperatorStateCandidate;
 	beforeSnapshot?: unknown;
 	reviewBaseline?: ReviewBaseline | null;
+	/** The review round the reviewer was given: the previous findings list and the comparison it is decided with. */
+	reviewRound?: ReviewRound;
 	reviewInput?: ReviewInput | null;
 	taskToken: object;
 	taskId: string;

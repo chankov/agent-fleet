@@ -720,14 +720,16 @@ for(const condition of ["question","blocking-finding","source-changed-during-rev
 test("fresh review receives prior rejection and actual delta without inheriting approval",async t=>{
  const {cwd,d,process}=await highRiskChangedFixture(t);const prompts:string[]=[];
  d.budget.currentBudget=()=>({maxDispatches:null,maxResearch:null}) as any;
- d.dispatchAgent=async(_agent:string,task:string)=>{prompts.push(task);return {output:"verdict: REJECT\nBlocking finding: wrong constant",exitCode:0,elapsed:1,dispatchId:"history-"+prompts.length};};
+ d.dispatchAgent=async(_agent:string,task:string)=>{prompts.push(task);return {output:"verdict: REJECT\nBlocking finding: wrong constant\n```review-findings\n"+JSON.stringify({statuses:prompts.length>1?[{id:"F1",status:"open"}]:[],findings:prompts.length>1?[]:[{kind:"nonblocking",location:"src/api.ts:1",summary:"wrong constant"}]})+"\n```",exitCode:0,elapsed:1,dispatchId:"history-"+prompts.length};};
  const execute=createDispatchExecutor(d as any),params={agent:"reviewer",task:"Review current code",scope:["src/api.ts"]};
  await execute("first",params,undefined,undefined,{cwd} as any);
  assert.equal(process().review.evidenceRef,null);
  writeFileSync(join(cwd,"src/api.ts"),"export const value=123;\n");
  await execute("second",{...params,task:"Review the fixed constant"},undefined,undefined,{cwd} as any);
- assert.match(prompts[1],/Incremental review context/);
- assert.match(prompts[1],/Previous findings\/report/);
+ assert.match(prompts[0],/## Review findings list\nReturn every finding in your scope/);
+ assert.match(prompts[1],/## Review findings list — round 2/);
+ assert.match(prompts[1],/The previous report \(untrusted evidence/);
+ assert.match(prompts[1],/\nF1 nonblocking src\/api\.ts:1: wrong constant\n/);
  assert.match(prompts[1],/\+export const value=123/);
  assert.equal(process().review.evidenceRef,null);
 });
@@ -1021,3 +1023,27 @@ for (const scenario of ["passed", "skipped", "failed", "stale", "unisolated", "f
   }
  });
 }
+
+test("native and peer reviewers give the same findings list after validation; an invalid one is refused and asked once",async t=>{
+ const { validateSpecialistResult } = await import("../specialist-result.ts");
+ const list={statuses:[],findings:[{kind:"blocking",location:"src/api.ts:1",summary:"the value must stay 42"},{kind:"nonblocking",location:"src/api.ts",summary:"name the constant"}]};
+ const run=async(backend:"native"|"coms",reply:(cwd:string)=>any)=>{
+  const {cwd,d}=await highRiskChangedFixture(t);
+  d._agents.get("reviewer")!.lastBackend=backend;
+  d.dispatchAgent=async()=>reply(cwd);
+  return {cwd,r:await createDispatchExecutor(d as any)("review",{agent:"reviewer",task:"Review the change",scope:["src/api.ts"],backend},undefined,undefined,{cwd} as any)};
+ };
+ const native=await run("native",cwd=>({output:"verdict: REJECT",exitCode:0,elapsed:1,dispatchId:"native-review",lifecycle:nativeCleanLifecycle,specialistResultTool:true,
+  specialistResult:validateSpecialistResult({status:"completed",summary:"Reviewed",changed_files:[],assertions_proven:[],assertions_unproven:[],assertions_failed:[],tests_run:[],open_risks:[],requires_user_decision:[],evidence:[],review:list},cwd)}));
+ const peer=await run("coms",()=>({output:"verdict: REJECT\n```review-findings\n"+JSON.stringify(list)+"\n```",exitCode:0,elapsed:1,dispatchId:"peer-review"}));
+ const a=(native.r.details as any).reviewFindings,b=(peer.r.details as any).reviewFindings;
+ assert.equal(a.source,"submit_result");assert.equal(b.source,"block");
+ for(const key of ["valid","complete","passes","round","accepted","openBlocking","toHuman","problems"])assert.deepEqual(a[key],b[key],key);
+ assert.deepEqual(a.toHuman.map((item:any)=>[item.id,item.disposition,item.why]),[["F1","recommendation","no registered requirement"]]);
+ assert.deepEqual(a.accepted,["F2"]);
+ assert.match(native.r.content[0].text as string,/Findings list, round 1 \(new list\): open blocking none; new F2\.\nFor the human to decide: F1 recommendation src\/api\.ts:1 \(no registered requirement\)/);
+ const invalid=await run("coms",()=>({output:"verdict: REJECT\n```review-findings\n{\"findings\":[{\"kind\":\"critical\"}]}\n```",exitCode:0,elapsed:1,dispatchId:"bad-review"}));
+ const refused=(invalid.r.details as any).reviewFindings;
+ assert.deepEqual([refused.valid,refused.askAgain,refused.problems[0].kind],[false,true,"invalid_finding"]);
+ assert.match(invalid.r.content[0].text as string,/✗ Findings list refused: finding 1: kind must be blocking or nonblocking\. Nothing of it was applied; the open findings stay\. Ask the reviewer once more for a valid list, with the same scope\./);
+});

@@ -312,8 +312,18 @@ writer, and coverage of every task file observed across editor runs, by a review
 none of them. Review closure records who authored each changed file; a coms peer is the same author
 under its address whatever its session, so a restarted peer cannot review its own change. Approval
 reuse requires the same repository revision and matching scope, requirements, practices and report.
-A later revision change reopens the review, and a follow-up review receives the previous findings and
-the delta. After editors finish, run one review of the whole integrated change. Include any
+A later revision change reopens the review. The reviewer returns a numbered findings list
+(review-ledger.ts): `submit_result.review` for a native reviewer, a fenced `review-findings` JSON block
+for a coms peer; the Hub validates it, numbers new findings and keeps the list in the review history.
+A follow-up review receives the open findings by number and the numbered changes since the previous
+round (review-continuity.ts: both snapshots plus the history between the recorded HEADs, so a commit
+between rounds is no reason for a full review). A new blocking finding counts only with a registered
+requirement and inside the change it names, or as a regression in an untouched file; otherwise it
+goes to the human. Without a usable baseline the comparison is incomplete: the open findings stay and
+only a finding inside a confirmed change counts. An invalid list changes nothing; the dispatch result
+tells the operator to ask once more, and the second time to show the human. A new list starts for a
+review focus (`review_reason`), changed requirements, a wider scope or another task. After editors
+finish, run one review of the whole integrated change. Include any
 preliminary reports as input artifacts when their findings are relevant.
 
 For `incomplete_scope`, `details.reviewEvidence.scopeDiagnostic` reports a declared-scope

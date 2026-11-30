@@ -183,8 +183,12 @@ covers every changed file at the integrated revision. A verdict on one editor's
 files, on the base revision, or from an author of the change does not close the
 task. A reviewer with other practices only (for example `testing`) gives advice: its
 result stays preliminary (`review_practice_missing`), never reuses a recorded review
-and leaves an earlier independent review in place. When an editor changes reviewed work, the
-follow-up review receives the previous findings and the delta.
+and leaves an earlier independent review in place. A reviewer returns a numbered findings list
+(`submit_result`'s `review` field, or a fenced `review-findings` block from a coms peer). When an
+editor changes reviewed work, the follow-up review receives the open findings by number and the
+numbered changes since the previous round, gives each open finding a status, and may add a blocking
+finding only inside a change it names (or as a regression in an untouched file); other new findings
+go to the human. A commit between rounds is part of the comparison, not a reason for a full review.
 
 ## Retired personas
 

@@ -7,6 +7,11 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 
 const text=Type.String({minLength:1,maxLength:4000});
 const strings=Type.Array(text,{maxItems:100});
+/** A reviewer's findings list (review-ledger.ts). The Hub decides what it means; the schema only bounds its shape. */
+const reviewList=Type.Object({
+ statuses:Type.Array(Type.Object({id:Type.String({pattern:"^F[1-9][0-9]{0,5}$"}),status:Type.Union([Type.Literal("open"),Type.Literal("fixed"),Type.Literal("withdrawn")]),reason:Type.Optional(text)},{additionalProperties:false}),{maxItems:200}),
+ findings:Type.Array(Type.Object({kind:Type.Union([Type.Literal("blocking"),Type.Literal("nonblocking")]),location:Type.String({minLength:1,maxLength:500}),requirement:Type.Optional(Type.String({minLength:1,maxLength:100})),summary:Type.String({minLength:1,maxLength:2000}),change:Type.Optional(Type.String({pattern:"^C[1-9][0-9]{0,5}$"}))},{additionalProperties:false}),{maxItems:200}),
+},{additionalProperties:false});
 export function specialistResultSchema(boundIds?: readonly string[]) {
  const ids=validateBoundAssertionIds(boundIds);
  const id=ids===undefined?Type.String({pattern:"^A[0-9]+$"}):ids.length?Type.Union(ids.map(value=>Type.Literal(value))):Type.Never();
@@ -22,6 +27,7 @@ return Type.Object({
  open_risks:strings,
  requires_user_decision:strings,
  evidence:Type.Array(Type.Object({path:text},{additionalProperties:false}),{maxItems:50}),
+ review:Type.Optional(reviewList),
 },{additionalProperties:false});
 }
 export const SpecialistResultSchema=specialistResultSchema();
@@ -31,6 +37,8 @@ export interface SpecialistResult {
  changed_files:string[]; assertions_proven:any[]; assertions_unproven:any[]; assertions_failed:any[];
  tests_run:string[]; open_risks:string[]; requires_user_decision:string[];
  evidence:{path:string;sha256:string;bytes:number}[];
+ /** A reviewer's findings list; absent for other roles. */
+ review?:{statuses:{id:string;status:"open"|"fixed"|"withdrawn";reason?:string}[];findings:{kind:"blocking"|"nonblocking";location:string;requirement?:string;summary:string;change?:string}[]};
 }
 export function validateSpecialistResult(input:unknown,cwd:string,boundIds?:readonly string[]):SpecialistResult {
  const schema=specialistResultSchema(boundIds);
@@ -75,4 +83,4 @@ export default function specialistResultExtension(pi:any) {
   },
  });
 }
-export const SPECIALIST_RESULT_INSTRUCTION = "Before your final answer, call submit_result with status, summary, changed_files, assertions_proven/unproven/failed, tests_run, open_risks, requires_user_decision and evidence. Use empty arrays where appropriate. Each proven assertion evidence must name a local file path from evidence; listed commands and file presence are not proof of passing. Correct validation errors directly. Report blocked/partial honestly. The parent decides whole-task acceptance. Keep a short final answer with any ASK_USER/NEEDS_RESEARCH markers and review verdict/findings.";
+export const SPECIALIST_RESULT_INSTRUCTION = "Before your final answer, call submit_result with status, summary, changed_files, assertions_proven/unproven/failed, tests_run, open_risks, requires_user_decision and evidence (a reviewer also gives its findings list in review). Use empty arrays where appropriate. Each proven assertion evidence must name a local file path from evidence; listed commands and file presence are not proof of passing. Correct validation errors directly. Report blocked/partial honestly. The parent decides whole-task acceptance. Keep a short final answer with any ASK_USER/NEEDS_RESEARCH markers and review verdict/findings.";

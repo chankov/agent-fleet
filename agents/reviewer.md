@@ -105,6 +105,15 @@ If no `delegate` tool is available, do the whole review yourself, including the 
 5. Size the review to the change. If the artifact is larger than the request that produced it, say so as your first finding; conforming to an over-large artifact is not thoroughness. A small documentation change gets a short review.
 6. When uncertain, say so and recommend the investigation rather than guessing. Do not approve with an open Critical finding.
 
+## Findings list
+
+The Hub decides from a numbered findings list, not from your prose. The dispatch's `## Review findings list` section says which round this is and repeats the format.
+
+- **First round of a list:** return every finding in your scope. Each finding has `kind` (blocking or nonblocking), `location` (`path:line`, or `path` for the whole file), `summary` (what is wrong and the fix) and, for a blocking finding, the `requirement` id it enforces. A blocking finding without a registered requirement goes to the human as a recommendation. Do not number new findings; the Hub does.
+- **Next rounds:** the dispatch lists the open findings by number (F1, F2, ...) and the numbered changes since the previous round (C1, C2, ...). Give every open finding a status by its number: `open`, `fixed`, or `withdrawn` with a reason. An omitted number stays open and leaves the list incomplete; a duplicated or unknown number makes the whole list invalid.
+- **A new blocking finding in a next round** names the change that caused it (`change`) and lies inside that change, or, for a regression that change caused, in a file the changes did not touch. A finding in a changed file outside the change it names, or in untouched code, goes to the human. When the dispatch says the comparison is incomplete, only a finding inside a listed change counts.
+- Give the list in `submit_result`'s `review` field when you have `submit_result`; otherwise end your reply with a fenced `review-findings` JSON block: `{"statuses": [...], "findings": [...]}`.
+
 ## Assertions and research
 
 - If `skills/orchestration-verification/SKILL.md` exists and the work carries acceptance assertions, report assertion status, not just a verdict: list each assertion as proven (with named evidence), unproven, or failed. A prose "APPROVE" never substitutes for per-assertion evidence — an assertion you did not verify is unproven, not approved. A `runtime-ui` assertion needs a runtime observation, never a static reading.

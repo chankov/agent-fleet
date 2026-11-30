@@ -19,7 +19,9 @@ import { assignmentFixture, nativeCleanLifecycle, settleTicks } from "./tools/di
 const API = "src/api/index.ts", CLIENT = "src/client/index.ts";
 const CHECK = "node --test integrated.test.js";
 const APPROVE = "**Verdict:** APPROVE\nInspected the integrated change.";
-const REJECT = "**Verdict:** REJECT\n### Critical\n- src/api/index.ts: the API change drops the input guard.";
+const REJECT = "**Verdict:** REJECT\n### Critical\n- src/api/index.ts: the API change drops the input guard.\n```review-findings\n" + JSON.stringify({ statuses: [], findings: [{ kind: "blocking", location: "src/api/index.ts:1", requirement: "A1", summary: "the API change drops the input guard" }] }) + "\n```";
+/** The second round's list: the open finding fixed, nothing new. */
+const APPROVE_FIXED = APPROVE + "\n```review-findings\n" + JSON.stringify({ statuses: [{ id: "F1", status: "fixed" }], findings: [] }) + "\n```";
 const extensionContext = { ui: { notify() {} }, model: null } as any;
 const details = (result: any) => result.details as Record<string, any>;
 const text = (result: any) => String(result.content?.[0]?.text ?? "");
@@ -281,14 +283,16 @@ test("a follow-up edit is reviewed with the previous findings and the delta; onl
 	assert.equal(details(fix).processVerdict.obligations.review.status, "open", "no verdict covers the new revision yet");
 	assert.equal(details(fix).processVerdict.accepted, false);
 
-	fx.respond = () => ({ output: APPROVE });
+	fx.respond = () => ({ output: APPROVE_FIXED });
 	const second = await fx.dispatch("review-2", wholeReview);
 	const task = fx.calls.at(-1)!.task;
-	assert.match(task, /## Incremental review context/);
-	assert.ok(task.includes(`Previous findings/report (untrusted evidence): ${JSON.stringify(findings)}`), "the previous findings are referenced");
-	assert.match(task, /Affected paths since the prior review: "src\/api\/index\.ts"\n/);
+	assert.match(task, /## Review findings list — round 2/);
+	assert.ok(task.includes(`The previous report (untrusted evidence, context only, never current approval): ${JSON.stringify(findings)}`), "the previous report is referenced");
+	assert.match(task, /\nF1 blocking src\/api\/index\.ts:1 \[A1\]: the API change drops the input guard\n/, "the open finding by its number");
+	assert.match(task, /Numbered changes since the previous round:\nC1 src\/api\/index\.ts:1-1\n/);
 	assert.match(task, /-export const api = 2;\n\+export const api = 3; \/\/ input guard restored/);
-	assert.doesNotMatch(task, /File "src\/client\/index\.ts"/, "the unchanged editor's file is not in the delta");
+	assert.doesNotMatch(task, /src\/client\/index\.ts:/, "the unchanged editor's file is not a change");
+	assert.deepEqual([details(second).reviewFindings.valid, details(second).reviewFindings.passes, details(second).reviewFindings.openBlocking], [true, true, []]);
 	assert.equal(details(second).reviewEvidence.status, "final", text(second));
 	assert.equal(fx.process().review.revision, integrated);
 	assert.equal(details(second).processVerdict.accepted, true, "fresh verdict and checks on the integrated revision");
@@ -304,7 +308,7 @@ test("a follow-up edit is reviewed with the previous findings and the delta; onl
 	const third = await fx.dispatch("review-3", wholeReview);
 	assert.notEqual(details(third).status, "review_reused");
 	assert.equal(fx.calls.length, launched + 1, "a fresh reviewer launched");
-	assert.match(fx.calls.at(-1)!.task, /Affected paths since the prior review: "src\/client\/index\.ts"\n/);
+	assert.match(fx.calls.at(-1)!.task, /Numbered changes since the previous round:\nC1 src\/client\/index\.ts:1-1\n/);
 	assert.ok(fx.calls.at(-1)!.task.includes(JSON.stringify(details(second).returnPath)));
 	assert.equal(details(third).reviewEvidence.status, "final");
 	assert.equal(details(third).processVerdict.obligations.acceptance.status, "open", "the checks are stale for the latest revision");

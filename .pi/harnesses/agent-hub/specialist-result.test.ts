@@ -71,3 +71,13 @@ test('typed resume identity binds exact parent IDs, copies them, and rejects mal
  for(const boundAssertionIds of [undefined,[],['B1']]) assert.equal(bindResume({taskId:'task',instructions:'same',boundAssertionIds,previous:first}).resumeAllowed,false);
  for(const boundAssertionIds of [null,{},['B1','B1']]) assert.throws(()=>bindResume({taskId:'task',instructions:'same',boundAssertionIds} as any));
 });
+
+test("submit_result carries a reviewer's findings list; the schema bounds its shape and the Hub decides its meaning", t => {
+ const cwd = mkdtempSync(join(tmpdir(), "af-review-list-")); t.after(() => rmSync(cwd, { recursive: true, force: true }));
+ const base = { status: "completed", summary: "Reviewed", changed_files: [], assertions_proven: [], assertions_unproven: [], assertions_failed: [], tests_run: [], open_risks: [], requires_user_decision: [], evidence: [] };
+ const review = { statuses: [{ id: "F1", status: "withdrawn", reason: "misread" }], findings: [{ kind: "blocking", location: "src/a.ts:3", requirement: "AF-1", summary: "guard missing", change: "C2" }] };
+ assert.deepEqual(validateSpecialistResult({ ...base, review }, cwd).review, review);
+ assert.equal(validateSpecialistResult(base, cwd).review, undefined, "other roles omit it");
+ for (const bad of [{ statuses: [{ id: "1", status: "fixed" }], findings: [] }, { statuses: [], findings: [{ kind: "critical", location: "a", summary: "s" }] }, { statuses: [], findings: [{ kind: "blocking", location: "a", summary: "s", change: "change-1" }] }, { findings: [] }, { statuses: [], findings: [], extra: 1 }])
+  assert.throws(() => validateSpecialistResult({ ...base, review: bad }, cwd), /Invalid submit_result fields/, JSON.stringify(bad));
+});

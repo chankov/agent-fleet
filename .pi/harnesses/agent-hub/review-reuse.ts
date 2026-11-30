@@ -5,11 +5,16 @@ import { resolve } from "node:path";
 import { revisionOf, worktreeRevision } from "./scope-gate.js";
 import type { ProcessObligationState } from "./process-obligations.ts";
 import { isChangeAuthor, selfAuthoredPaths } from "./review-closure.ts";
+import { isFindingsLedger, type FindingsLedger } from "./review-ledger.ts";
 
 const digest=(value:string|Uint8Array)=>createHash("sha256").update(value).digest("hex");
-export interface ReviewInput { taskId:string; agent:string; scope:string[]; scopeRevision:string; contractHash:string; }
-/** `executor` is the review-closure.ts identity that produced the report (absent in older states). */
-export interface ReviewEvidence extends ReviewInput { evidenceRef:string; evidenceHash:string; baselineRef?:string; baselineHash?:string; executor?:string; }
+/** `requirementsVersion`: the registered requirements, practices and accepted input only; a findings
+ * list continues while it holds (review-ledger.ts). `contractHash` also covers the changed files. */
+export interface ReviewInput { taskId:string; agent:string; scope:string[]; scopeRevision:string; contractHash:string; requirementsVersion?:string; }
+/** `executor` is the review-closure.ts identity that produced the report (absent in older states).
+ * `ledger` is the findings list of the review (review-ledger.ts) with the baseline it was decided at;
+ * `invalidLists` counts consecutive invalid lists since (the operator asks again once). */
+export interface ReviewEvidence extends ReviewInput { evidenceRef:string; evidenceHash:string; baselineRef?:string; baselineHash?:string; executor?:string; ledger?:FindingsLedger; invalidLists?:number; }
 export function normalizeReviewEvidence(value:unknown):ReviewEvidence[] {
  if(!Array.isArray(value))return [];
  const valid=new Map<string,ReviewEvidence>();
@@ -17,7 +22,11 @@ export function normalizeReviewEvidence(value:unknown):ReviewEvidence[] {
   if(!row||!isReviewPersona(row.agent)||typeof row.taskId!=="string"||!row.taskId||!Array.isArray(row.scope)||!row.scope.length||!row.scope.every((s:unknown)=>typeof s==="string"&&s.length>0)||typeof row.evidenceRef!=="string"||!row.evidenceRef||![row.scopeRevision,row.contractHash,row.evidenceHash].every(v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v)))continue;
   // An unreadable reviewer identity cannot show independence: the record is dropped, never reused.
   if(row.executor!==undefined&&!isChangeAuthor(row.executor))continue;
-  valid.set(row.agent,{taskId:row.taskId,agent:row.agent,scope:[...row.scope],scopeRevision:row.scopeRevision,contractHash:row.contractHash,evidenceRef:row.evidenceRef,evidenceHash:row.evidenceHash,...(typeof row.baselineRef==="string" && /^[a-f0-9]{64}$/.test(row.baselineHash) ? {baselineRef:row.baselineRef,baselineHash:row.baselineHash} : {}),...(row.executor!==undefined?{executor:row.executor}:{})});
+  valid.set(row.agent,{taskId:row.taskId,agent:row.agent,scope:[...row.scope],scopeRevision:row.scopeRevision,contractHash:row.contractHash,evidenceRef:row.evidenceRef,evidenceHash:row.evidenceHash,...(typeof row.baselineRef==="string" && /^[a-f0-9]{64}$/.test(row.baselineHash) ? {baselineRef:row.baselineRef,baselineHash:row.baselineHash} : {}),...(row.executor!==undefined?{executor:row.executor}:{}),
+   ...(typeof row.requirementsVersion==="string"&&/^[a-f0-9]{64}$/.test(row.requirementsVersion)?{requirementsVersion:row.requirementsVersion}:{}),
+   // A list that does not read back whole is dropped: the next review starts a new one.
+   ...(isFindingsLedger(row.ledger)&&row.ledger.binding.taskId===row.taskId?{ledger:structuredClone(row.ledger)}:{}),
+   ...(Number.isSafeInteger(row.invalidLists)&&row.invalidLists>0?{invalidLists:row.invalidLists}:{})});
  }
  return [...valid.values()];
 }
@@ -35,7 +44,8 @@ export function reviewInput(cwd:string,taskId:string,agent:string,scope:string[]
   const inputs=artifacts.map(a=>[a.path,digest(readFileSync(resolve(cwd,a.path)))]).sort(([a],[b])=>a.localeCompare(b));
   // Practices are part of the contract: a security review and a plain review of one scope are different evidence.
   const assignedPractices=[...new Set(practices.map(p=>String(p).trim().toLowerCase()).filter(Boolean))].sort();
-  return {taskId,agent,scope:normalized,scopeRevision,contractHash:digest(JSON.stringify({...(state.scope === "wide" || state.additions?.some(a => a.status === "active" && a.reason === "wide_change") ? { regressionContractVersion: 2 } : {}),...(assignedPractices.length?{practices:assignedPractices}:{}),acceptedInput:acceptedInput===undefined?undefined:digest(acceptedInput),risk:state.risk,scope:state.scope,...(state.workOrigin?{workOrigin:state.workOrigin}:{}),changedFiles:[...state.changedFiles].sort(),additions:state.additions,requirements:declarations,inputs}))};
+  const requirementsVersion=digest(JSON.stringify({...(assignedPractices.length?{practices:assignedPractices}:{}),acceptedInput:acceptedInput===undefined?undefined:digest(acceptedInput),requirements:declarations}));
+  return {taskId,agent,scope:normalized,scopeRevision,requirementsVersion,contractHash:digest(JSON.stringify({...(state.scope === "wide" || state.additions?.some(a => a.status === "active" && a.reason === "wide_change") ? { regressionContractVersion: 2 } : {}),...(assignedPractices.length?{practices:assignedPractices}:{}),acceptedInput:acceptedInput===undefined?undefined:digest(acceptedInput),risk:state.risk,scope:state.scope,...(state.workOrigin?{workOrigin:state.workOrigin}:{}),changedFiles:[...state.changedFiles].sort(),additions:state.additions,requirements:declarations,inputs}))};
  } catch { return null; }
 }
 export function retainReview(state:ProcessObligationState,input:ReviewInput|null,evidenceRef:string,cwd:string,executor?:string):ProcessObligationState {
