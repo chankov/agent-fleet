@@ -1,0 +1,8 @@
+{
+  "name": "agent-fleet-test-pi-min",
+  "private": true,
+  "description": "Test-only Pi at Fleet's runtime minimum (1.1.0). Kept out of the root package so it never takes over node_modules/.bin/pi. Install with: npm ci --prefix bin/test/pi-min",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.1.0"
+  }
+}

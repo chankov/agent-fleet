@@ -94,6 +94,18 @@ AF_TEST_CONCURRENCY=2 npm test
 `AF_TEST_RETRIES` (0-3; default 1 under CI, 0 locally) sets how many times the
 fast and portability lanes rerun failed tests.
 
+The repository tests run on the Pi in `devDependencies` (1.7.0), while Fleet
+supports any Pi from 1.1.0 up. The real-Pi lifecycle probes (goal, `/tree`, the
+Hub prompt, specialist results, context continuity) therefore
+run on both. `npm run test:pi-probes:min` installs Pi 1.1.0 into
+`bin/test/pi-min/` (a separate package, so it never replaces
+`node_modules/.bin/pi`) and points `CONTEXT_CONTINUITY_PI_RUNTIME` at it:
+
+```bash
+npm run test:pi-probes
+npm run test:pi-probes:min
+```
+
 Tests must not leave temporary directories behind: `/tmp` can be RAM-backed.
 Register the removal as soon as `mkdtempSync` returns, so it runs even when the
 test fails: `t.after(() => rmSync(dir, { recursive: true, force: true }))`

@@ -71,7 +71,7 @@ test("feedback reads through a root alias but rejects symlinked files", t => {
 });
 
 test("offline local Pi counts two naturally occurring calls and no second call; hostile inbox stays data", t => {
- assert.match(spawnSync(pi, ["--version"], { encoding: "utf8" }).stdout, /^1\.1\.0\s*$/);
+ assert.equal(spawnSync(pi, ["--version"], { encoding: "utf8" }).stdout.trim(), JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).devDependencies["@earendil-works/pi-coding-agent"]);
  for (const variant of ["two", "one", "shadow", "mismatch", "stale", "malicious"] as const) {
   const { dir, assignment, inbox } = fixture(t);
   if (variant === "shadow") assignment.config = parseProactiveConfig({ version: 1, mode: "shadow", include: ["sample.md"] });
