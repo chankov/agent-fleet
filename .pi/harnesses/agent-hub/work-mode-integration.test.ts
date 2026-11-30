@@ -297,7 +297,7 @@ test("T4 real lifecycle paths record mode deltas, unknown calls, compaction rest
 	assert.match(indexSource, /pi\.on\("agent_end"[\s\S]*?toolCatalogRuntime\.endTurn\(\)/);
 	assert.match(indexSource, /UNKNOWN_TOOL_COUNTER_ENTRY_TYPE[\s\S]*?unknownToolCounter\.snapshot\(\)/);
 	assert.match(indexSource, /resetNoProgress: \(persistTaskIdentity\) => noProgress\.reset\(persistTaskIdentity\), resetUnknownToolCounter: resetUnknownToolCounterForCurrentTask/);
-	assert.match(indexSource, /resetTaskWindow: \(\) => resetTaskWindow\(null, Date\.now\(\), false\)/, "session setup must not append a new task event before restore");
+	assert.match(indexSource, /resetTaskWindow: \(\) => resetTaskWindow\(Date\.now\(\), false\)/, "session setup must not append a new task event before restore");
 	assert.doesNotMatch(indexSource, /sendUserMessage\([^)]*unknown.tool|execute\([^)]*unknown.tool/i);
 });
 
