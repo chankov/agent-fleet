@@ -153,7 +153,11 @@ The grant is the recovery ledger's one-use grant on the original operation, mark
 
 A narrower or reworded retry consumes the same grant on the same operation; the child never sees the `RETRY_OF` line. A wider one is refused at dispatch and launches nothing, and the grant keeps waiting. A dispatch that names no operation is other work, with its own operation, as without a goal.
 
-The `RETRY_OF` line counts only as the first line of the task; further down it is task text. The retry runs only while the goal that granted it is active: once you pause, clear or replace the goal, a `RETRY_OF` dispatch is refused and the operation waits for `/af-recover` (or for `/af-goal resume`).
+The `RETRY_OF` line counts only as the first line of the task; further down it is task text. Only that dispatch spends the goal's grant: re-dispatching the original contract without it is refused, so it cannot launch a second child under the same operation. The retry runs only while the goal that granted it is active, checked at dispatch and again right before the child starts: once you pause, clear or replace the goal, the retry is refused (or does not start) and the operation waits. `/af-recover` lets you take the waiting grant over as your own one-use retry, or `/af-goal resume` gives it back to the goal.
+
+A scope is narrower only when that is proved: `src/a/**` lies inside `src/**` and inside the directory `src`, but `src/**` does not lie inside `src/*`, and a pattern such as `src/*.ts` proves nothing about another pattern. An unproved scope is refused as wider.
+
+A grant is spent once for the whole session. Moving in the tree to a point before the retry, or resuming there, restores that branch's tasks and records but never makes a spent grant usable again.
 
 While the grant waits, the operation does not hold the goal. If the retry stops again, there is no second grant: the goal pauses as `blocked` and says that the automatic retry was used. Without a goal, a stop goes to `/af-recover` as before. A human stop (Esc, `/af-agents-kill`), a coms peer that stays `pending` and any missing proof go there too. `/af-audit` shows the grant as goal-authorized with the goal id, and `/af-recover inspect` shows `grantedBy`.
 

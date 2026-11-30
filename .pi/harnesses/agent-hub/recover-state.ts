@@ -79,9 +79,11 @@ export function createRecoverState(history: readonly RecoverEvent[] = [], append
     if (!attempt.category || attempt.settled || !nonempty(event.evidence)) throw new Error('Invalid recovery history');
     attempt.settled = event.evidence; return;
    case 'grant':
-    if (attempt.category !== 'indeterminate' || !attempt.settled || active.has(op.executor) || op.indeterminateGrantUsed || op.attempts.at(-1) !== attempt || !nonempty(event.nonce) || usedNonces.has(event.nonce)) throw new Error('Invalid recovery history');
+    // A human may take over a goal's grant that still waits on this attempt (/af-recover while the goal is paused).
+    const takeover = op.indeterminateGrantUsed && event.source === undefined && !!op.grantGoalId && op.grantedAttemptId === attempt.attemptId;
+    if (attempt.category !== 'indeterminate' || !attempt.settled || active.has(op.executor) || (op.indeterminateGrantUsed && !takeover) || op.attempts.at(-1) !== attempt || !nonempty(event.nonce) || usedNonces.has(event.nonce)) throw new Error('Invalid recovery history');
     if (event.source !== undefined && (event.source !== 'goal' || !nonempty(event.goalId)) || event.source === undefined && event.goalId !== undefined) throw new Error('Invalid recovery history');
-    usedNonces.add(event.nonce); op.indeterminateGrantUsed = true; op.grantedAttemptId = attempt.attemptId; if (event.source === 'goal') op.grantGoalId = event.goalId; return;
+    usedNonces.add(event.nonce); op.indeterminateGrantUsed = true; op.grantedAttemptId = attempt.attemptId; if (event.source === 'goal') op.grantGoalId = event.goalId; else delete op.grantGoalId; return;
    case 'continuation': {
     const record = event.record, basis = continuationBasis(op, attempt.attemptId);
     if (!basis || op.abandoned || active.has(op.executor) || !record || ![record.nonce, record.revision, record.reportRef].every(nonempty) || !/^[a-f0-9]{64}$/.test(record.reportHash) || !['runtime', 'operator_attested'].includes(record.settlement) || (record.settlement === 'runtime' && !basis.settled) || (record.uncertaintyAttemptId !== undefined && record.uncertaintyAttemptId !== basis.attemptId) || usedNonces.has(record.nonce)) throw new Error('Invalid recovery history');

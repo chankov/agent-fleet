@@ -9,7 +9,7 @@
 // its task and must stay within the original scope and deliverables; the guard checks it at
 // dispatch (no-progress.ts) and consumes the same grant whatever the wording.
 
-import { checkScope } from "./scope-gate.js";
+import { scopeWithin } from "./scope-gate.js";
 
 /** The task's first line names the operation a retry continues; a RETRY_OF line further down is task text. */
 export const RETRY_OF_LINE = /^\s*RETRY_OF:[ \t]*(\S+)[ \t]*(?:\r?\n|$)/;
@@ -30,8 +30,8 @@ export function goalRetryEligibility(details: unknown): GoalRetryEligibility {
 	return { eligible: true, stop };
 }
 
-// Containment by the scope gate's own matching, so a narrower glob (src/a/** under src/**) stays inside.
-const inside = (path: string, root: string) => path === root || root === "." || checkScope([path], [root]).outOfScope.length === 0;
+// Containment must be proved: src/a/** under src/** is inside, src/** under src/* is not (scope-gate.js).
+const inside = (path: string, root: string) => scopeWithin(path, root);
 
 /**
  * Whether a retry stays within the original contract: every scope entry inside an original
@@ -70,4 +70,20 @@ export function recoveryHold(guard: { recoverableOperations(exceptGoalRetries?: 
 	return { reason: "recovery_pending", detail: retried
 		? `The specialist stopped again after the goal's one automatic retry of operation ${retried.operationId}; inspect it with /af-recover, then /af-goal resume.`
 		: "An interrupted operation awaits a recovery decision; inspect it with /af-recover, then /af-goal resume." };
+}
+
+// The goal is the authority for its retry until the child starts: the check is carried from the
+// guard's admission to the physical spawn (dispatch-native-prepare.ts nativeAdmitted), so a goal
+// paused while the retry waits for a provider slot launches nothing. Keyed by the objects that
+// carry the dispatch (its parameters, then its access); nothing is serialized.
+const retryAdmissions = new WeakMap<object, () => boolean>();
+export function bindRetryAdmission(target: object, admitted: () => boolean): void { retryAdmissions.set(target, admitted); }
+export function carryRetryAdmission(from: object | undefined | null, to: object | undefined | null): void {
+	const admitted = from ? retryAdmissions.get(from) : undefined;
+	if (admitted && to) retryAdmissions.set(to, admitted);
+}
+/** True unless the dispatch is a goal retry whose goal is no longer active. */
+export function retryAdmitted(target: object | undefined | null): boolean {
+	const admitted = target ? retryAdmissions.get(target) : undefined;
+	try { return admitted ? admitted() === true : true; } catch { return false; }
 }

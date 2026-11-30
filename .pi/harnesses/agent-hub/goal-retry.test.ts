@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { goalRetryEligibility, goalRetryInstruction, recoveryHold, retryWidens } from "./goal-retry.ts";
+import { bindRetryAdmission, carryRetryAdmission, goalRetryEligibility, goalRetryInstruction, recoveryHold, retryAdmitted, retryWidens } from "./goal-retry.ts";
 import { createNoProgressGuard, withNoProgress } from "./no-progress.ts";
 import { createRecoverState } from "./recover-state.ts";
 import { goalContinuationText } from "./goal.ts";
@@ -49,6 +49,9 @@ test("a retry is within the original only when it narrows scope and deliverables
 	// Containment follows the scope gate's glob matching: a narrower glob or a file under a glob stays inside.
 	assert.equal(retryWidens({ scope: ["src/**"], deliverables: [] }, { scope: ["src/a/**", "src/b.ts"], deliverables: [] }), null);
 	assert.match(retryWidens({ scope: ["src/**"], deliverables: [] }, { scope: ["**"], deliverables: [] })!, /scope outside/);
+	// Containment is proved, not read from the spelling: src/** reaches src/a/b, which src/* does not.
+	assert.match(retryWidens({ scope: ["src/*"], deliverables: [] }, { scope: ["src/**"], deliverables: [] })!, /scope outside the original: src\/\*\*/);
+	assert.match(retryWidens({ scope: ["src/*.ts"], deliverables: [] }, { scope: ["src/a.ts"], deliverables: [] })!, /scope outside/, "unprovable containment is refused");
 	assert.equal(retryWidens({ scope: ["."], deliverables: [] }, { scope: ["anything/here"], deliverables: [] }), null);
 	// An unrestricted original (no scope) admits any narrower scope.
 	assert.equal(retryWidens({ scope: [], deliverables: [] }, { scope: ["lib"], deliverables: [] }), null);
@@ -127,15 +130,72 @@ test("a narrower, reworded retry consumes the goal's one grant on the original o
 	assert.ok(h.guard.recoverableOperations(true).some(item => item.operationId === op.operationId && item.goalRetried));
 });
 
-test("the original contract re-dispatched as is consumes the same grant", async t => {
+test("only the RETRY_OF of the named operation under the granting goal spends the goal's grant", async t => {
 	const cwd = workspace(t);
 	const h = harness(cwd, { details: [stopped(), { status: "done", exitCode: 0 }] });
 	await h.call({});
 	const op = h.guard.byDispatch("physical-1")!;
-	await h.call({});
+	// The original contract re-dispatched without RETRY_OF is not the goal's retry: refused, nothing launched.
+	const plain = await h.call({});
+	assert.equal((plain.details as any).status, "no_progress_refused");
+	assert.equal(h.launches(), 1);
+	assert.ok(h.guard.goalRetry(op.operationId), "the grant still waits for its retry");
+	// The original contract as the named retry spends it.
+	await h.call({ task: `RETRY_OF: ${op.operationId}\ninspect the parser` });
 	assert.equal(h.launches(), 2);
 	assert.equal(h.guard.inspect(op.operationId)?.attempts.at(-1)?.completed, true);
 	assert.equal(h.guard.goalRetry(op.operationId), null);
+});
+
+test("a human takes over a goal's waiting grant with /af-recover; the takeover is ordinary human authorization", async t => {
+	const cwd = workspace(t);
+	const h = harness(cwd, { details: [stopped(), { status: "done", exitCode: 0 }] });
+	await h.call({});
+	const op = h.guard.byDispatch("physical-1")!, attempt = op.attempts.at(-1)!.attemptId;
+	assert.equal(h.guard.canAuthorize(op.operationId, attempt), true, "the waiting goal grant can be taken over");
+	assert.equal(h.guard.authorizeIndeterminate(op.operationId, attempt, "human-nonce"), true);
+	assert.equal(h.guard.inspect(op.operationId)?.grantGoalId, undefined, "the grant is the human's now");
+	assert.equal(h.guard.goalRetry(op.operationId), null);
+	await h.call({});
+	assert.equal(h.launches(), 2, "the human's grant is spent by re-dispatching the original contract, as before");
+	assert.equal(h.guard.authorizeIndeterminate(op.operationId, attempt, "again"), false);
+});
+
+test("a spent grant stays spent across branches: /tree back to before the retry cannot launch it again", async t => {
+	const cwd = workspace(t);
+	const entries: any[] = [];
+	const h = harness(cwd, { persist: (customType, data) => entries.push({ customType, data }) });
+	await h.call({});
+	const op = h.guard.byDispatch("physical-1")!;
+	const beforeRetry = entries.length;
+	await h.call({ task: `RETRY_OF: ${op.operationId}\nnarrower`, scope: ["src"] });
+	assert.equal(h.launches(), 2);
+	// The branch as it stood between the grant and the retry, restored in a guard that saw the whole session.
+	const tree = createNoProgressGuard((customType, data) => entries.push({ customType, data }));
+	tree.noteSessionHistory(entries);
+	tree.restore(entries.slice(0, beforeRetry));
+	assert.equal(tree.goalRetry(op.operationId), null, "no retry is waiting on that branch any more");
+	let launched = 0;
+	const run = withNoProgress({ noProgress: tree, artifacts: { loadInputArtifacts: () => [] }, activeGoalId: () => "goal-1" } as any, "dispatch", async () => { launched++; return { content: [], details: { dispatchId: "physical-x", status: "done", exitCode: 0 } }; });
+	const third = await run("again", { agent: "reviewer", task: `RETRY_OF: ${op.operationId}\nnarrower`, scope: ["src"], deliverables: [] } as any, undefined, undefined, { cwd } as any);
+	assert.equal((third.details as any).reason, "retry_not_authorized");
+	const plain = await run("plain", { agent: "reviewer", task: "inspect the parser", scope: ["src", "a.ts"], deliverables: [] } as any, undefined, undefined, { cwd } as any);
+	assert.equal((plain.details as any).status, "no_progress_refused");
+	assert.equal(launched, 0, "a third attempt never launches");
+});
+
+test("the goal is checked again at physical admission: a pause while the retry waits launches nothing", () => {
+	const params = {}, access = {};
+	let active = true;
+	assert.equal(retryAdmitted(access), true, "an ordinary dispatch carries no goal check");
+	bindRetryAdmission(params, () => active);
+	carryRetryAdmission(params, access);
+	assert.equal(retryAdmitted(access), true);
+	active = false;
+	assert.equal(retryAdmitted(access), false);
+	bindRetryAdmission(params, () => { throw new Error("goal store unreadable"); });
+	carryRetryAdmission(params, access);
+	assert.equal(retryAdmitted(access), false, "an unreadable goal is not active");
 });
 
 test("a wider scope, other deliverables or another specialist sent as the retry is refused at dispatch and keeps the grant", async t => {

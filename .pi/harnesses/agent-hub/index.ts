@@ -2393,6 +2393,8 @@ export default function (pi: ExtensionAPI) {
 		// A rejected history keeps the guard's restore fence (dispatch refuses with
 		// recovery_restore_failed) but must not abort the rest of session start.
 		let recoveryRestored = true;
+		// Spent retry grants are session-wide: the restored branch may predate the attempt that used one.
+		try { noProgress.noteSessionHistory(_ctx.sessionManager.getEntries()); } catch { /* the branch's own history still applies */ }
 		try { noProgress.restore(sessionEntries, savedTaskIds.size === 1 ? [...savedTaskIds][0] : undefined); }
 		catch { recoveryRestored = false; _ctx.ui?.notify?.('Recovery history could not be restored; dispatch stays refused until it is repaired. Inspect the session recovery entries.', 'error'); }
 		const identityConflict = processTaskIdentityConflicts(processState, noProgress.taskId());

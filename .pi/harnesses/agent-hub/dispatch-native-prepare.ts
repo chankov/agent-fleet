@@ -39,6 +39,7 @@ import { OPERATOR_REVIEW_TEMP, confineNativeChild, type WriteIsolationRequest } 
 import { effectiveProcessStage } from "./process-obligations.ts";
 import { stageProducerTools } from "./task-triage-stage-guard.ts";
 import { ACTIVE_CHECK_SANDBOX_REFUSAL, dispatchAccess, isInspectionAccess } from "./dispatch-access.ts";
+import { retryAdmitted } from "./goal-retry.ts";
 
 export function sessionObserverAssignment(config: ProactiveConfig | null | undefined, personaKey: string, assignment: Omit<ObserverAssignment, "config">): ObserverAssignment | undefined {
 	return isProactiveSpecialist(personaKey) && config && isCaptureEnabled(config) ? { ...assignment, config } : undefined;
@@ -290,7 +291,8 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
  if(!discoveryAdmitted())return admissionRefused();
  runPrompt=appendDiscoveryContext(runPrompt,discoveryContext);
  const damageRegistration=await deps.prepareDamageGuard?.(Object.freeze({ownerId:base.dispatchId,cwd:admittedCwd,tools:effectiveToolSnapshot,contract:admittedContract,admit:discoveryAdmitted}));
- const nativeAdmitted=()=>{try{return discoveryAdmitted()&&(!damageRegistration||damageRegistration.validate()===true);}catch{return false;}};
+ // A goal's retry also needs that goal to be active right up to the spawn (goal-retry.ts).
+ const nativeAdmitted=()=>{try{return discoveryAdmitted()&&(!damageRegistration||damageRegistration.validate()===true)&&retryAdmitted(base.access);}catch{return false;}};
  if(!nativeAdmitted())return admissionRefused();
 
 	if (state.sessionFile && !sessionRecycled) {

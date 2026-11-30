@@ -18,7 +18,7 @@
 // a reviewer never chooses a new number.
 
 import { posix } from "node:path";
-import { checkScope } from "./scope-gate.js";
+import { scopeWithin } from "./scope-gate.js";
 
 export type FindingKind = "blocking" | "nonblocking";
 export type FindingStatus = "open" | "fixed" | "withdrawn";
@@ -130,8 +130,8 @@ export function parseReviewReport(raw: unknown): { report: ReviewReport } | { pr
 	return problems.length ? { problems } : { report };
 }
 
-/** Whether a scope entry (a path or a glob) lies inside the outer scope, by the scope gate's own matching. */
-export const scopeContains = (outer: readonly string[], path: string) => outer.some(root => root === path || root === ".") || checkScope([path], [...outer]).outOfScope.length === 0;
+/** Whether a scope entry (a path or a glob) is proved to lie inside the outer scope (scope-gate.js scopeWithin). */
+export const scopeContains = (outer: readonly string[], path: string) => outer.some(root => scopeWithin(path, root));
 
 /** Whether a new round continues the ledger, or needs a new list: another task (a new goal), changed requirements or a wider scope. */
 export function ledgerContinues(prior: FindingsLedger, binding: ReviewBinding): { continues: true } | { continues: false; reason: string } {

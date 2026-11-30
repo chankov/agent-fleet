@@ -13,6 +13,7 @@ import { runPreparedNative } from "./dispatch-native-spawn.ts";
 import { completeNativeRun } from "./dispatch-native-complete.ts";
 import type { TaskResumeInput } from "./task-resume-contract.ts";
 import { dispatchAccess, isInspectionAccess, type DispatchAccess } from "./dispatch-access.ts";
+import { carryRetryAdmission } from "./goal-retry.ts";
 import { comsAuthor, selfAuthoredPaths } from "./review-closure.ts";
 import { isReviewPersona } from "./run-budget.js";
 import type {
@@ -238,7 +239,9 @@ async function dispatchNative(deps: NativeDispatchDeps, args: Omit<NativeDispatc
 	const isolate = deps.isolationRequested?.(args.agentName) === true || access?.activeCheck === true;
 	const assistSnapshot = isolate ? { ...assist, "write-isolation": true } : assist;
 	const effectiveArgs: NativeDispatchArgs = { ...args, activeProfileSnapshot, assistSnapshot };
-	const run = beginNativeRun(deps, found, { ...effectiveArgs, access: access && { ...access, comsWriter: args.access?.comsWriter } });
+	const runAccess = access && { ...access, comsWriter: args.access?.comsWriter };
+	carryRetryAdmission(args.access, runAccess);
+	const run = beginNativeRun(deps, found, { ...effectiveArgs, access: runAccess });
 	const execute = async () => {
 		const routed = await routeDispatch(run, args.requestedBackend);
 		if (routed) return routed;

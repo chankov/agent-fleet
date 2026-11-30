@@ -12,7 +12,7 @@ import { reconcileTechnical, type TechnicalEvidence } from './reconcile.ts';
 import { renderRecoverCommands, renderNextInvocation } from './recover-policy.ts';
 import type { ToolExecutor, DispatchAgentParams, SpawnResearchParams } from "./tools/context.ts";
 import { assignmentPracticeKey } from "./config/roles.ts";
-import { goalRetryEligibility, goalRetryInstruction, retryWidens, RETRY_OF_LINE } from "./goal-retry.ts";
+import { bindRetryAdmission, goalRetryEligibility, goalRetryInstruction, retryWidens, RETRY_OF_LINE } from "./goal-retry.ts";
 
 interface Failure {
 	questions?: string[];
@@ -155,6 +155,10 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
 	const continuationContext = new AsyncLocalStorage<{ permit: object; started: boolean; continuation?: { report: string; reportRef: string } }>();
 	const continuationPermits = new WeakMap<object, { operationId: string; attemptId: string; contract: string; executor: string; generation: object; report: string; reportRef: string; admit(): boolean }>();
 	const pending = new Map<string, object>();
+	// One-use retry grants a later attempt already spent, session-wide: a /tree move or a resume
+	// restores the branch's ledger, never a grant the session already used (noteSessionHistory).
+	const spentGrants = new Set<string>();
+	const grantKey = (operationId: string, attemptId: string) => `${operationId}:${attemptId}`;
 	const pendingExecutors = new Map<string, object>();
 	const pendingLineages = new Map<string, { operationId: string; attemptId: string }>();
 	const failures = new Map<string, RecordedFailure>();
@@ -174,8 +178,11 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
 			persist?.(RECOVER_ENTRY, { kind: 'guard', event: { type: 'task', taskId } satisfies GuardHistory });
 			taskIdentityPersisted = true;
 		},
-		begin(key: string, fingerprint: string, executorKey = key, scope: string[] = [], currentRevision?: string): Ticket {
+		/** `goalRetry`: the validated RETRY_OF of the named operation under the goal that granted it (goal-retry.ts);
+		 * only that spends a goal's grant. A human grant is spent by any admitted re-invocation, as before. */
+		begin(key: string, fingerprint: string, executorKey = key, scope: string[] = [], currentRevision?: string, goalRetry?: { operationId: string; goalId: string }): Ticket {
 			let clarificationGrant: (typeof clarificationGrants)[number] | undefined;
+			let spendsGrant: string | null = null;
 			const cancelled = [...cancellations.values()].filter(item => item.executorKey === executorKey);
 			const prior = cancelled.find(item => !item.entry.authorized)?.entry ?? failures.get(key) ?? cancelled[0]?.entry, id = {};
 			const existing = recovery.findContract(key);
@@ -213,7 +220,10 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
 				const category = old.failure.category ?? "indeterminate";
 				const changed = old.fingerprint !== fingerprint || old.failure.noLaunchEstablished === true || (category === "unknown_tool" && old.failure.toolStateChanged === true);
 				clarificationGrant = category === "blocked_on_user" ? clarificationGrants.find(grant => grant.dispatchId === old.failure.dispatchId && !grant.used && !grant.cancelled && grant.taskId === taskId && sameScope(grant.scope, scope)) : undefined;
-				const granted = !!priorAttempt && priorOp?.grantedAttemptId === priorAttempt.attemptId && priorOp.attempts.at(-1) === priorAttempt;
+				const goalGrantNamed = !priorOp?.grantGoalId || (goalRetry?.operationId === priorOp.operationId && goalRetry.goalId === priorOp.grantGoalId);
+				const granted = !!priorAttempt && priorOp?.grantedAttemptId === priorAttempt.attemptId && priorOp.attempts.at(-1) === priorAttempt
+					&& goalGrantNamed && !spentGrants.has(grantKey(priorOp.operationId, priorAttempt.attemptId));
+				if (granted) spendsGrant = grantKey(priorOp!.operationId, priorAttempt!.attemptId);
 				const decision = recoveryDecision(category, {
 					explicitInvocation: true,
 					relevantConditionsChanged: changed || category === "busy" || (category === 'verification_failed' && reconciled),
@@ -238,6 +248,7 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
 			}
             if (context && continuing && permit) { context.started = true; context.continuation = { report: permit.report, reportRef: permit.reportRef }; continuationPermits.delete(context.permit); }
 			if (clarificationGrant) clarificationGrant.used = true;
+			if (spendsGrant) spentGrants.add(spendsGrant);
             for (const item of cancelled) {
                 const failedKey = [...failures].find(([, entry]) => entry === item.entry)?.[0];
                 if (failedKey) persist?.(RECOVER_ENTRY, { kind: 'guard', event: { type: 'consume', key: failedKey, dispatchId: item.entry.failure.dispatchId } satisfies GuardHistory });
@@ -343,6 +354,20 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
         compact(entries: readonly unknown[]) {
             const rows = projectRecoveryRows(entries);
             persist?.(RECOVER_ENTRY, { kind: 'snapshot', rows: structuredClone(rows) });
+        },
+        /** Records, from every branch of the session, the retry grants a later attempt already spent. Call it with
+         * all session entries before restore; it only adds, so a /tree move never makes a spent grant usable again. */
+        noteSessionHistory(entries: readonly unknown[]) {
+            const granted = new Map<string, string>();
+            for (const row of entries as any[]) {
+                if ((row?.customType ?? row?.type) !== RECOVER_ENTRY || row?.data?.kind !== 'ledger') continue;
+                const event = row.data.event;
+                if (event?.type === 'grant' && typeof event.operationId === 'string' && typeof event.attemptId === 'string') granted.set(event.operationId, event.attemptId);
+                else if (event?.type === 'start' && typeof event.operationId === 'string') {
+                    const attempt = granted.get(event.operationId);
+                    if (attempt && attempt !== event.attemptId) spentGrants.add(grantKey(event.operationId, attempt));
+                }
+            }
         },
         restore(entries: readonly unknown[], initialTaskId?: string) {
             // A failed append can already be durable. Only successful replay clears this fence.
@@ -553,13 +578,15 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
 		/** `goalId`: the confirmed goal grants its one automatic retry (goal-retry.ts); absent, a human grants it. */
 		authorizeIndeterminate(operationId: string, attemptId: string, nonce: string, goalId?: string): boolean {
             const op = recovery.inspect(operationId);
-            if (!op || op.attempts.at(-1)?.attemptId !== attemptId || !op.attempts.at(-1)?.settled || pendingExecutors.has(op.executor) || op.abandoned || op.indeterminateGrantUsed) return false;
+            // A human (no goalId) may take over a goal's grant that still waits; a spent grant is never granted again.
+            const takeover = !goalId && !!op?.grantGoalId && op.grantedAttemptId === attemptId && !spentGrants.has(grantKey(operationId, attemptId));
+            if (!op || op.attempts.at(-1)?.attemptId !== attemptId || !op.attempts.at(-1)?.settled || pendingExecutors.has(op.executor) || op.abandoned || (op.indeterminateGrantUsed && !takeover)) return false;
 			return recovery.grant(operationId, attemptId, nonce, goalId);
 		},
         /** The goal's one retry of this operation, granted and not yet started; null otherwise. */
         goalRetry(operationId: string): { operationId: string; attemptId: string; goalId: string; contract: string; executor: string; agent: string | null; params: unknown } | null {
             const op = recovery.inspect(operationId), latest = op?.attempts.at(-1);
-            if (!op || !latest || op.abandoned || op.taskId !== taskId || !op.grantGoalId || op.grantedAttemptId !== latest.attemptId || latest.category !== 'indeterminate' || pendingExecutors.has(op.executor)) return null;
+            if (!op || !latest || op.abandoned || op.taskId !== taskId || !op.grantGoalId || op.grantedAttemptId !== latest.attemptId || latest.category !== 'indeterminate' || pendingExecutors.has(op.executor) || spentGrants.has(grantKey(operationId, latest.attemptId))) return null;
             const invocation = invocations.get(latest.attemptId);
             const params = invocation?.tool === 'dispatch_agent' ? invocation.params as unknown as Record<string, unknown> : null;
             return { operationId, attemptId: latest.attemptId, goalId: op.grantGoalId, contract: op.contract, executor: op.executor, agent: typeof params?.agent === 'string' ? params.agent : null, params: params ? structuredClone(params) : null };
@@ -569,7 +596,7 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
             const op = recovery.inspect(operationId), attempt = op?.attempts.at(-1);
             // A cancellation fence follows the agent identity across task resets (adopt keeps it), so its one-use human
             // grant must stay reachable from the next task too; otherwise the agent is refused for the rest of the session.
-            return !!op && !op.abandoned && attempt?.attemptId === attemptId && !!attempt.category && !pendingExecutors.has(op.executor) && (attempt.category === 'indeterminate' ? op.taskId === taskId && !!attempt.settled && !op.indeterminateGrantUsed : attempt.category === 'operator_cancelled' && !!cancellations.get(attempt.dispatchId) && !cancellations.get(attempt.dispatchId)!.entry.authorized);
+            return !!op && !op.abandoned && attempt?.attemptId === attemptId && !!attempt.category && !pendingExecutors.has(op.executor) && (attempt.category === 'indeterminate' ? op.taskId === taskId && !!attempt.settled && (!op.indeterminateGrantUsed || (!!op.grantGoalId && op.grantedAttemptId === attemptId && !spentGrants.has(grantKey(operationId, attemptId)))) : attempt.category === 'operator_cancelled' && !!cancellations.get(attempt.dispatchId) && !cancellations.get(attempt.dispatchId)!.entry.authorized);
         },
         canContinue(operationId: string, attemptId: string) {
             const op = recovery.inspect(operationId), attempt = op?.attempts.at(-1);
@@ -767,6 +794,7 @@ export function withNoProgress<P extends DispatchAgentParams | SpawnResearchPara
 		// punctuation, spacing) is the same question; Poll asks one question of several voices
 		// through its own workflow and is not guarded here.
 		const question = research ? researchQuestionIdentity(params.task, research.goal, research.expectedResult) : undefined;
+		let goalRetryBinding: { operationId: string; goalId: string } | undefined;
 		let key = canonical([kind, resolve(cwd), actor, scope, inputs.map(input => input.path).sort(), contractIdentity, ...practiceIdentity, ...(question ? [{ question }] : [])]);
 		if (retryOf) {
 			// The goal's retry continues the original operation: its guard key, its one grant. The retry may
@@ -782,6 +810,9 @@ export function withNoProgress<P extends DispatchAgentParams | SpawnResearchPara
 			const widened = retryWidens(contractOf(original), contractOf(dispatch!));
 			if (widened) return refuse("retry_widens_scope", `RETRY_OF ${retryOf}: the retry is not narrower than the original (${widened}). Dispatch it within the original scope and deliverables, or use /af-recover.`);
 			key = granted.contract;
+			goalRetryBinding = { operationId: retryOf, goalId: granted.goalId };
+			// The goal is checked again at physical admission: a pause while the retry waits for a slot stops it (goal-retry.ts).
+			bindRetryAdmission(params, () => d.activeGoalId?.() === granted.goalId);
 		}
 		const conditions = executionConditions(params, ctx);
 		const fingerprint = () => canonical({
@@ -802,7 +833,7 @@ export function withNoProgress<P extends DispatchAgentParams | SpawnResearchPara
             try { d.noProgress.recordOrchestratorAnswer(JSON.parse(parentAnswer[1]), scope); }
             catch { /* Invalid clarification never authorizes retry. */ }
         }
-        const ticket = d.noProgress.begin(key, fingerprint(), executorKey, scope, revisionOf(cwd, revisionScopes(cwd, [...scope, ...((d as any).state?.getProcessState?.()?.changedFiles ?? [])])));
+        const ticket = d.noProgress.begin(key, fingerprint(), executorKey, scope, revisionOf(cwd, revisionScopes(cwd, [...scope, ...((d as any).state?.getProcessState?.()?.changedFiles ?? [])])), goalRetryBinding);
         // Persist before executor launch. False and throwing ports are both no-launch
         // failures; release the reservation even when storage itself is unavailable.
         if (ticket.allowed && ticket.operationId) {

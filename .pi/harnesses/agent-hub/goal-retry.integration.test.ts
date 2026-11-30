@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { createAssertionsArtifactsContext } from "./context/assertions-artifacts.ts";
 import { createGoalRecord, evaluateGoal, goalFingerprint, pausedGoal, type Assertion } from "./goal.ts";
 import { createGoalLoop, createGoalStore } from "./goal-runtime.ts";
-import { goalRetryInstruction, recoveryHold } from "./goal-retry.ts";
+import { goalRetryInstruction, recoveryHold, retryAdmitted } from "./goal-retry.ts";
 import { spawnPiAgent } from "./spawn.ts";
 import { createDispatchExecutor } from "./tools/dispatch-execution.ts";
 import { prepareDeps } from "./tools/dispatch-execution.test-support.ts";
@@ -51,7 +51,10 @@ function scenario(t: TestContext, goal: boolean) {
 	// As index.ts wires it: only a running goal of the current task grants the retry.
 	d.activeGoalId = () => { const current = store.current(); return current?.status === "active" && current.taskId === guard.taskId() ? current.goalId : null; };
 	const tasks: string[] = [];
-	d.dispatchAgent = async (agent: string, task: string) => {
+	// As dispatch-native-prepare.ts: physical admission rechecks the carried goal check before the spawn.
+	let beforeSpawn: (access: unknown) => boolean = access => retryAdmitted(access as object);
+	d.dispatchAgent = async (agent: string, task: string, ...rest: unknown[]) => {
+		if (!beforeSpawn(rest[8])) return { output: "Native admission changed while queued; no child started.", exitCode: 143, elapsed: 0, dispatchId: `refused-${tasks.length}`, lifecycle: { launched: false, closeSeen: false } };
 		tasks.push(task);
 		const res = await spawnPiAgent({
 			model: "fake/model", tools: "read,grep,find,ls", thinking: "off", appendSystemPrompt: "fixture", prompt: task,
@@ -79,7 +82,7 @@ function scenario(t: TestContext, goal: boolean) {
 	const settle = () => loop.settle(ctx, false);
 	/** Pi starts the follow-up the goal sent. */
 	const startFollowUp = () => { const text = sent.at(-1)!; loop.onInput(text, "extension", "continue", ctx); loop.agentStart(); loop.messageStart({ role: "user", content: [{ type: "text", text }] }); };
-	return { guard, store, dispatch, tasks, sent, notices, settle, startFollowUp };
+	return { guard, store, dispatch, tasks, sent, notices, settle, startFollowUp, beforeSpawn: (fn: (access: unknown) => boolean) => { beforeSpawn = fn; } };
 }
 
 const text = (result: any) => result.content.map((item: any) => item.text).join("\n");
@@ -135,6 +138,27 @@ test("the grant waits for the goal that gave it: once the human pauses the goal,
 	assert.match(text(retry), /the goal that authorized this retry is no longer active/);
 	assert.equal(s.tasks.length, 1, "nothing launched");
 	assert.notEqual(s.guard.goalRetry(operationId), null, "the grant still waits for the human");
+});
+
+test("a paused goal's grant is not spent by re-dispatching the original contract without RETRY_OF", { timeout: 60_000 }, async t => {
+	const s = scenario(t, true);
+	const first = await s.dispatch({});
+	const operationId = first.details.goalRetry.operationId;
+	s.store.commit(pausedGoal(s.store.current()!, "interrupted", "Esc", 3));
+	const plain = await s.dispatch({});
+	assert.equal(plain.details.status, "no_progress_refused");
+	assert.equal(s.tasks.length, 1, "no second child under the same operation");
+	assert.equal(s.guard.inspect(operationId)?.attempts.length, 1);
+});
+
+test("a goal paused while its retry waits for physical admission launches nothing", { timeout: 60_000 }, async t => {
+	const s = scenario(t, true);
+	const first = await s.dispatch({});
+	const operationId = first.details.goalRetry.operationId;
+	s.beforeSpawn((access: any) => { s.store.commit(pausedGoal(s.store.current()!, "interrupted", "Esc", 3)); return retryAdmitted(access); });
+	const retry = await s.dispatch({ task: `RETRY_OF: ${operationId}\nreview only the tokenizer`, scope: ["src/tokenizer"] });
+	assert.equal(s.tasks.length, 1, "the retry did not start");
+	assert.equal(retry.details.lifecycle?.launched, false);
 });
 
 test("a RETRY_OF line below the first line is task text, not a retry", { timeout: 60_000 }, async t => {

@@ -237,6 +237,29 @@ function hasGlob(scope) {
 	return /[*?]/.test(scope);
 }
 
+/** The literal directory every path a scope entry can match lies under ("" for the root). */
+function literalBase(scope) {
+	if (!hasGlob(scope)) return scope;
+	const head = scope.slice(0, scope.search(/[*?]/));
+	return head.includes("/") ? head.slice(0, head.lastIndexOf("/")) : "";
+}
+
+/**
+ * Whether every path the scope entry `inner` covers is also covered by `outer` — proved, never
+ * guessed from how the patterns are spelled. A literal entry covers itself and everything below it.
+ * Proof exists only for an equal entry, an outer "." or "**", an outer literal directory, or an
+ * outer "<literal>/**"; any other outer pattern (src/*, src/*.ts) proves nothing and returns false.
+ */
+export function scopeWithin(inner, outer) {
+	const a = normalizePath(inner).replace(/\/$/, ""), b = normalizePath(outer).replace(/\/$/, "");
+	if (!a || !b) return false;
+	if (a === b || b === "." || b === "**") return true;
+	const tree = !hasGlob(b) ? b : /^[^*?]+\/\*\*$/.test(b) ? b.slice(0, -3) : null;
+	if (tree === null) return false;
+	const base = literalBase(a);
+	return hasGlob(a) ? base === tree || base.startsWith(`${tree}/`) : a === tree || a.startsWith(`${tree}/`);
+}
+
 function globToRegExp(glob) {
 	let out = "^";
 	for (let i = 0; i < glob.length; i++) {

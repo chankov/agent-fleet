@@ -26,6 +26,7 @@ import { crossCheck, validateBoundAssertionIds } from "../return-contract.js";
 import { shouldExtractReturn } from "../return-extract.js";
 import { normalizeAgentInput, safeAgentKey, safePathWithin, taskFingerprint } from "../helpers.ts";
 import { MAX_AUTO_RESEARCH_QUESTIONS, MAX_AUTO_RESEARCH_ROUNDS } from "../research/runtime.ts";
+import { carryRetryAdmission } from "../goal-retry.ts";
 import type { InputArtifactPreview } from "../context/assertions-artifacts.ts";
 import type { DispatchAgentParams, SpawnResearchParams, ToolExecutionResult, ToolExecutor, ToolUpdate } from "./context.ts";
 import { evaluateProcessObligations, processAllowsPersona, processPreEffectGate } from "../process-obligations.ts";
@@ -223,6 +224,7 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
 	const assignment = resolvedAssignment;
 	const def = s.getAgentStates().get(agent)?.def;
 	const access = { ...dispatchAccess(def ?? { tools: "" }, params.review_mode), comsWriter: needsComsWriter(d, agent, params) };
+	carryRetryAdmission(params, access);
 	if (runChecks && (!isReviewerRole(agent) || !access.tools.split(",").some(tool => tool.trim() === "bash") || params.backend === "coms")) {
 		return refusal(d, agent, task, "review_checks_requires_native", "run-checks requires a native reviewer configured with bash; it runs in the write-denying sandbox.");
 	}
