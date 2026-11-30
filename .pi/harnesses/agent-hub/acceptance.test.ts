@@ -147,7 +147,7 @@ test("current bound runtime check supersedes old ledger stamps; code-grep is che
  }
 });
 
-test("T11 risk obligations are independent of budget tier and ratchet until a genuine new task", () => {
+test("T11 risk obligations are independent of budget tier and ratchet within the task; only a new task starts fresh", () => {
  let state = createProcessState();
  for (const mode of ["operator", "orchestrator"] as const) for (const tier of ["trivial", "small", "feature", "project"]) {
   const unknown = evaluateProcessObligations(state, { writable: true, budgetTier: tier, workMode: mode });
@@ -164,8 +164,12 @@ test("T11 risk obligations are independent of budget tier and ratchet until a ge
  assert.equal(evaluateProcessObligations(state, { writable: true, budgetTier: "trivial", t2Accepted: true }).obligations.review.status, "open", "low does not erase an open high-risk review");
  state = noteProcessStage(state, "review", { evidenceRef: "review:run-1", revision: "rev-1" });
  assert.equal(evaluateProcessObligations(state, { writable: true, budgetTier: "trivial", t2Accepted: true, currentRevision: "rev-1" }).accepted, true);
- const reset = applyProcessClassification(state, { newTask: true, risk: "low", scope: "small", reason: "genuine new task" });
- assert.equal(reset.ok, true); assert.equal(reset.state.review.required, false); assert.equal(reset.state.review.evidenceRef, null);
+ // A classification never starts a new task: the review requirement stays.
+ const reclassified = applyProcessClassification(state, { newTask: true, risk: "low", scope: "small", reason: "genuine new task" } as any);
+ assert.equal(reclassified.ok, true); assert.equal(reclassified.state.review.required, true);
+ // Only a confirmed goal's new task starts from fresh process state (goal-transition.ts).
+ const fresh = applyProcessClassification(createProcessState(), { risk: "low", scope: "small", reason: "the goal's new task" });
+ assert.equal(fresh.state.review.required, false); assert.equal(fresh.state.review.evidenceRef, null);
 });
 
 test("T2 acceptance closes after a confirmed action without waiving per-effect confirmation", () => {
