@@ -4,6 +4,7 @@ import { extractSystem1Questions, system1QuestionNotice } from "../system1-quest
 import { beginDispatchEvidence, collectDispatchReceipts, completeDispatchEvidence, diagnoseObservation, incompleteObservation, prepareDispatchCompiler, retainDispatchAssessment } from "./dispatch-evidence.ts";
 import type { DispatchExecutorDeps, PreparedDispatch, RunData, Tracking } from "./dispatch-execution-types.ts";
 import { renderDispatchResult } from "./dispatch-result.ts";
+import { retainedRegressionCoverage, wideRegressionRequired } from "../orchestration-activation.ts";
 import { privateRequirements } from '../private-config-review.ts';
 import { capturePrivateConfig, privateConfigRevision, type PrivateConfigBinding } from '../private-config-current-state.ts';
 import { beginReceiptCapture, receiptDeclarationHash } from "../runtime-receipts.ts";
@@ -13,7 +14,7 @@ import { captureOperatorState, OperatorScopeObservationError, operatorReviewStat
 import { earlyOperatorScopeDiagnostic, formatScopeDiagnostic, type ScopeDiagnostic } from "../scope-diagnostic.ts";
 import { minimalChangeRequirement, preflightDeliverables, type AcceptanceRequirement, type DeliverableContract } from "../acceptance.ts";
 import { normalizeResearchContract, withNoProgress } from "../no-progress.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { checkTierPersonaGate, isReviewPersona, parallelInstanceName, reviewBudgetClause } from "../run-budget.js";
@@ -130,8 +131,8 @@ export function validateDispatchAgent(d: DispatchExecutorDeps, agent: string, ta
 	return null;
 }
 
-function dispatchRequirements(d: DispatchExecutorDeps, access: DispatchAccess, task: string): AcceptanceRequirement[] {
-	if (!isTrackedAccess(access)) return [];
+function dispatchRequirements(d: DispatchExecutorDeps, access: DispatchAccess, task: string, inspection = false): AcceptanceRequirement[] {
+	if (!inspection && !isTrackedAccess(access)) return [];
 	// validateBoundAssertionIds returns undefined only for an undefined input (legacy caller marker); the ledger map is always an array,
 	// so `?? []` is a type narrowing with no runtime effect — an invalid ledger still throws, an empty ledger still yields an empty set.
 	const ledgerIds = validateBoundAssertionIds(d.state.getAssertions().map(assertion => assertion.id)) ?? [];
@@ -282,15 +283,38 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
 	let inputArtifacts: InputArtifactPreview[];
 	try { inputArtifacts = d.artifacts.loadInputArtifacts(artifacts, ctx); }
 	catch (err: any) { return { content: [{ type: "text", text: `⚠ Dispatch NOT sent and NOT counted — input artifact could not be resolved:\n${err?.message || err}\n\nFix the path and dispatch again.` }], details: { agent, task, status: "artifact_preflight_failed", reason: "artifact_preflight_failed", recoveryCategory: "not_started" as const, elapsed: 0, exitCode: 1, fullOutput: "", started: false, notStarted: true, effects: "none" } }; }
+	const scopeGlobs = (scope || []).map(String).map(x => x.trim()).filter(Boolean);
+	const requirements = privateMode ? privateRequirements(s.getAssertions() as AcceptanceRequirement[]) : dispatchRequirements(d, access, operatorMode || runChecks ? '' : task);
+ const staticReviewRequirements = !requirements.length && isReviewPersona(agent) ? dispatchRequirements(d, access, "", true) : undefined;
+ const processState = s.getProcessState?.();
+ const wideReview = assignmentPracticeIds(assignment).includes("independent-review") && wideRegressionRequired(processState);
+ const automated = (staticReviewRequirements ?? requirements).filter(r => ["test","code-grep"].includes(r.tag) && r.id !== "AF-MIN-CHANGE");
+ if (wideReview) {
+  const unbound = automated.filter(r => !r.source || !(r.testCommand || r.compilerCommand));
+  if (!automated.length || unbound.length) return refusal(d, agent, task, "regression_contract_missing",
+   "Declare sourced automated regression checks before acceptance review. Missing declarations: " + (unbound.map(r => r.id).join(", ") || "all scoped checks"));
+  if (staticReviewRequirements && processState?.changedFiles.length && scopeGlobs.length &&
+      !checkScope(processState.changedFiles, scopeGlobs).outOfScope.length) {
+   const coverage = retainedRegressionCoverage(processState.runtimeReceipts, staticReviewRequirements, d.noProgress.taskId(),
+    beforeRevision, s.getSessionDir(), scopeGlobs, s.getAcceptedUserInput?.(), inputArtifacts);
+   if (!coverage.complete) return refusal(d, agent, task, "regression_evidence_missing",
+    "Static review cannot supply missing runtime evidence. Verify these declared checks: " + JSON.stringify(coverage.missing));
+  }
+ }
 	s.setTurnDispatchCount(s.getTurnDispatchCount() + 1); s.setTaskDispatchCount(s.getTaskDispatchCount() + 1);
 	if (isReviewPersona(agent)) s.setTaskReviewRounds(s.getTaskReviewRounds() + 1);
 	s.getSessionTotals().dispatches++; d.budget.updateModeStatus();
-	const scopeGlobs = (scope || []).map(String).map(x => x.trim()).filter(Boolean);
 	try { s.recordDelegation?.({ agent, kind: "specialist", task, scope: scopeGlobs }); } catch { /* the brief is a record, never a gate */ }
-	const requirements = privateMode ? privateRequirements(s.getAssertions() as AcceptanceRequirement[]) : dispatchRequirements(d, access, operatorMode || runChecks ? '' : task);
  const privateConfig: PrivateConfigBinding | undefined = privateMode ? {files: [...params.private_config_files!].sort(), sources: [...params.verifier_sources!].sort(), taskId: d.noProgress.taskId(), sessionDir: s.getSessionDir(), declarationHash: receiptDeclarationHash(requirements, scopeGlobs, s.getAcceptedUserInput?.(), inputArtifacts), captureId: '', generation: '', epoch: 0} : undefined;
-	const acceptedTask = appendRuntimeAcceptanceContract(withAssignment(task, assignment), requirements) + (privateConfig ? '\n\n## Private configuration current-state review\nReview the declared verifier/helper sources for semantic adequacy and completeness of declared dependencies. Private bodies are NOT input artifacts: never attach, copy, quote or export them. Run each exact declared offline command through approved bash. No activation, notification runtime, sockets, grants, policy changes or journal replay. Return an explicit APPROVE/REJECT and full scoped regression evidence. This private proof cannot satisfy Git source obligations.\nVerifier/helper sources: ' + JSON.stringify(privateConfig.sources) : '') + (operatorCandidate ? '\n\n## Explicit operator-current-state verification\nInspect the exact current candidate; do not modify source or claim historical authorship. Run every explicit automated verification command through approved bash, and report full scoped regression evidence. Manual assertions remain unsupported by automation. Return an explicit APPROVE/REJECT; runtime verifies unchanged scope/revision and actual checks. This does not make your read-only task a changed-task success.' : '');
-	const declaredTask = contract.files.length ? `${acceptedTask}\n\n## Expected deliverables (explicit contract)\nProduce these exact files and report their paths. The hub will read them back; a prose claim is not delivery.\n${contract.files.map(file => `- ${file.path}`).join("\n")}` : acceptedTask;
+	const acceptedTask = appendRuntimeAcceptanceContract(withAssignment(task, assignment), requirements) + (privateConfig ? '\n\n## Private configuration current-state review\nReview the declared verifier/helper sources for semantic adequacy and completeness of declared dependencies. Private bodies are NOT input artifacts: never attach, copy, quote or export them. Run each exact declared offline command through approved bash. No activation, notification runtime, sockets, grants, policy changes or journal replay. Return an explicit APPROVE/REJECT and full scoped regression evidence. This private proof cannot satisfy Git source obligations.\nVerifier/helper sources: ' + JSON.stringify(privateConfig.sources) : '') + (operatorCandidate ? '\n\n## Explicit operator-current-state verification\nInspect the exact current candidate; do not modify source or claim historical authorship. Use approved bash for the declared automated checks that lack current receipts, and report the coverage of the reviewed scope. Manual assertions remain unsupported by automation. Return an explicit APPROVE/REJECT; runtime verifies unchanged scope/revision and actual checks. This does not make your read-only task a changed-task success.' : '');
+ let coverageBrief = wideReview ? "\n\nFull scoped regression requires current runtime receipts for every declared automated check. Report any gap in the sufficiency of the declared suite. Requirements: " + JSON.stringify(automated.map(r => ({id:r.id, commands:[r.testCommand,r.compilerCommand].filter(Boolean)}))) : "";
+ if (wideReview && operatorCandidate && processState?.runtimeReceipts?.records.length) {
+  const coverage = retainedRegressionCoverage(processState.runtimeReceipts, requirements, d.noProgress.taskId(),
+   beforeRevision, s.getSessionDir(), scopeGlobs, s.getAcceptedUserInput?.(), inputArtifacts);
+  const outstanding = [...new Set(coverage.missing.flatMap(r => r.commands))];
+  coverageBrief += "\nThe runtime revalidated existing receipts for this candidate. For the automated checks, execute only the outstanding commands: " + JSON.stringify(outstanding) + ". Complete the independent source review and report any open findings.";
+ }
+ const declaredTask = contract.files.length ? `${acceptedTask}${coverageBrief}\n\n## Expected deliverables (explicit contract)\nProduce these exact files and report their paths. The hub will read them back; a prose claim is not delivery.\n${contract.files.map(file => `- ${file.path}`).join("\n")}` : acceptedTask + coverageBrief;
 	const agentState = s.getAgentStates().get(agent.toLowerCase());
 	const resumeContract = {
   declaredChecks: Object.freeze([...new Set(requirements.flatMap(r => [r.testCommand, r.compilerCommand].filter((c): c is string => !!c)))]),
@@ -304,7 +328,7 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
 		model: agentState ? (d.resolvedAgentModel?.(agentState.def, ctx, assignmentPracticeIds(assignment)) ?? agentState.def.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null)) : null,
 		permissions: access.tools,
 	};
- return { assignment, access, privateConfig, operatorCandidate, beforeSnapshot, reviewInput: !privateMode && s.getProcessState ? reviewInput(ctx.cwd || process.cwd(), d.noProgress.taskId(), agent, scopeGlobs, operatorReviewState(s.getProcessState(),operatorCandidate), s.getAssertions(), inputArtifacts, s.getAcceptedUserInput?.(), assignmentPracticeIds(assignment)) : null, taskToken: d.noProgress.taskToken(), taskId: resumeContract.taskId, beforeRevision, revisionScopes: revisionBasis, requirements, contract, resumeContract, sessionDir: s.getSessionDir(), agent, task: declaredTask, inputArtifacts, scopeGlobs, fingerprint, parallel: params.parallel === true };
+ return { assignment, access, privateConfig, operatorCandidate, staticReviewRequirements, beforeSnapshot, reviewInput: !privateMode && s.getProcessState ? reviewInput(ctx.cwd || process.cwd(), d.noProgress.taskId(), agent, scopeGlobs, operatorReviewState(s.getProcessState(),operatorCandidate), s.getAssertions(), inputArtifacts, s.getAcceptedUserInput?.(), assignmentPracticeIds(assignment)) : null, taskToken: d.noProgress.taskToken(), taskId: resumeContract.taskId, beforeRevision, revisionScopes: revisionBasis, requirements, contract, resumeContract, sessionDir: s.getSessionDir(), agent, task: declaredTask, inputArtifacts, scopeGlobs, fingerprint, parallel: params.parallel === true };
 }
 
 function startTracking(d: DispatchExecutorDeps, prepared: PreparedDispatch, ctx: ExtensionContext): Tracking {
@@ -414,10 +438,31 @@ async function finishDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, para
 }
 
 function dispatchExecutionConditions(d: DispatchExecutorDeps, params: DispatchAgentParams, ctx: ExtensionContext): Record<string, unknown> {
-	const state = d.state.getAgentStates().get(normalizeAgentInput(params.agent));
+	const agent = normalizeAgentInput(params.agent);
+	const state = d.state.getAgentStates().get(agent);
+	const processState = isReviewPersona(agent) ? d.state.getProcessState?.() : undefined;
+	let regressionPrerequisites: string | undefined;
+	if (processState && wideRegressionRequired(processState)) {
+		try {
+			const scope = params.scope ?? [];
+			const cwd = ctx.cwd || process.cwd();
+			const requirements = privateRequirements(d.state.getAssertions() as AcceptanceRequirement[]);
+			const declaration = receiptDeclarationHash(requirements, scope, d.state.getAcceptedUserInput?.());
+			// Only a material change of the declarations or usable coverage can unblock
+			// a no-launch refusal. A fresh dispatch ID or a paraphrase is immaterial.
+			const staticReview = !params.review_mode || params.review_mode === "changes";
+			const revision = revisionOf(cwd, processState.acceptance.revisionScopes ?? []);
+			const coverage = staticReview ? retainedRegressionCoverage(processState.runtimeReceipts, requirements,
+				d.noProgress.taskId(), revision, d.state.getSessionDir(), scope, d.state.getAcceptedUserInput?.(),
+				d.artifacts.loadInputArtifacts(params.artifacts, ctx)) : undefined;
+			regressionPrerequisites = createHash("sha256").update(JSON.stringify([declaration, coverage])).digest("hex");
+		} catch { regressionPrerequisites = "unavailable"; }
+	}
 	return {
+		...(regressionPrerequisites ? {regressionPrerequisites} : {}),
 		model: (state ? d.resolvedAgentModel?.(state.def, ctx) : undefined) ?? state?.def.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null),
 		backend: params.backend ?? "auto",
+		...(params.review_mode === "operator-current-state" && process.platform === "linux" ? { operatorReviewSandbox: "isolated-cargo-memlock-v3" } : {}),
         externalBlockerAcknowledged: d.state.getExternalBlockerAcknowledged(),
 	};
 }
@@ -679,7 +724,18 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
         if (independentReview && isReviewPersona(agent) && (!params.review_mode || params.review_mode === "changes") && !needsComsWriter(d, agent, params) && !params.review_reason && !params.deliverables?.length && !/(?:USER|ORCHESTRATOR)_ANSWER:/.test(params.task) && !d.state.getActiveWritableDispatches() && !d.state.getActiveWriters?.().length && d.state.getProcessState && !d.state.getProcessState().independentRuntimeRequired) {
             const state=d.state.getProcessState();
             let cached=null;
-            try { cached=reusableReview(state,reviewInput(ctx.cwd,d.noProgress.taskId(),agent,params.scope??[],state,d.state.getAssertions(),d.artifacts.loadInputArtifacts(params.artifacts,ctx),d.state.getAcceptedUserInput?.(),guardedPractices),ctx.cwd); } catch { /* incomplete evidence must run the normal path */ }
+            try {
+                const scope = params.scope ?? [];
+                const artifacts = d.artifacts.loadInputArtifacts(params.artifacts, ctx);
+                const taskId = d.noProgress.taskId(), userInput = d.state.getAcceptedUserInput?.();
+                const input = reviewInput(ctx.cwd, taskId, agent, scope, state, d.state.getAssertions(), artifacts, userInput, guardedPractices);
+                cached = reusableReview(state, input, ctx.cwd);
+                if (cached && wideRegressionRequired(state)) {
+                    const requirements = privateRequirements(d.state.getAssertions() as AcceptanceRequirement[]);
+                    if (!retainedRegressionCoverage(state.runtimeReceipts, requirements, taskId, state.review.revision!,
+                        d.state.getSessionDir(), scope, userInput, artifacts).complete) cached = null;
+                }
+            } catch { cached = null; }
             if(cached){
                 const verdict=evaluateProcessObligations(state,{writable:true,budgetTier:d.state.getTaskTier()??"small",currentRevision:(scopes:readonly string[])=>revisionOf(ctx.cwd,[...scopes])});
                 d.state.persistProcessVerdict?.(state,verdict);

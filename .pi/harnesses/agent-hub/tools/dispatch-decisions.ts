@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { buildRuntimeResult, type AcceptanceRequirement } from "../acceptance.ts";
 import { canonicalExecutor } from "../no-progress.ts";
 import { operatorReviewState, operatorStateChecksDiagnostic, operatorStateNextStep, persistOperatorStateProof, type OperatorStateCandidate } from "../operator-current-state.ts";
-import { reviewMayClose } from "../orchestration-activation.ts";
+import { reviewMayClose, scopedRegressionCoverage, retainedRegressionCoverage, wideRegressionRequired } from "../orchestration-activation.ts";
 import { authorizePlanStatusUpdate } from "../orchestration-route.ts";
 import { finishPrivateConfigReview, privateClassification, privateDeclarationHash, type PrivateProofUse } from "../private-config-review.ts";
 import { evaluateProcessObligations, noteProcessStage, recordChangeAuthors, type ProcessVerdict } from "../process-obligations.ts";
@@ -22,7 +22,7 @@ import type { DispatchExecutorDeps, DispatchResult, PreparedDispatch, ReviewRunE
 
 type RuntimeResult = ReturnType<typeof buildRuntimeResult> & { process?: ProcessVerdict };
 /** A refused self-review names the reviewer identity and the in-scope files it authored. */
-type ReviewStageEvidence = ReviewRunEvidence & { selfAuthored?: { reviewer: string; paths: string[] } };
+type ReviewStageEvidence = ReviewRunEvidence & { regressionCoverage?: ReturnType<typeof scopedRegressionCoverage>; selfAuthored?: { reviewer: string; paths: string[] } };
 
 interface OperatorStateVerification {
 	status: "unproven" | "accepted";
@@ -112,6 +112,13 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
             ["review_input_changed", !p.reviewInput || JSON.stringify(p.reviewInput) === JSON.stringify(candidateReviewInput)],
         ];
         const checksRefusal = p.operatorCandidate ? operatorStateChecksDiagnostic({candidate:p.operatorCandidate,revision:afterRevision,sameTask:sameTaskNow(),native:backendUsed==='native',exclusive,verification:runtimeResult.verification}) : null;
+        const wide = wideRegressionRequired(processState);
+        const coverage = stage === "review" && wide && p.staticReviewRequirements
+            ? retainedRegressionCoverage(processState.runtimeReceipts, p.staticReviewRequirements, p.taskId, afterRevision,
+                p.sessionDir, p.scopeGlobs, s.getAcceptedUserInput?.(), p.inputArtifacts)
+            : scopedRegressionCoverage(runtimeResult.verification);
+        const canClose = (scope: string[]) => reviewMayClose({revision:afterRevision, scope, output:result.output,
+            evidenceRef:runPath ?? undefined, declared:!!parsedReturn, wide, coverage});
         const candidateQualifiers: Array<[string, boolean]> = p.operatorCandidate ? [
             ...reviewQualifiers,
             ["not_review_stage", stage==='review'],
@@ -120,7 +127,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
             ["submission_incomplete", !result.specialistResultTool||submission?.status==='completed'],
             ["review_input_missing", !!p.reviewInput],
             ["verdict_not_affirmative", affirmativeReview],
-            ["regression_not_closed", reviewMayClose({revision:afterRevision,scope:p.operatorCandidate.paths,output:result.output,evidenceRef:runPath??undefined,declared:!!parsedReturn,wide:processState.scope==='wide'||!!processState.additions?.some(item=>item.status==='active'&&item.reason==='wide_change')})],
+            ["regression_not_closed", checksRefusal !== null || canClose(p.operatorCandidate.paths)],
             [checksRefusal ?? "runtime_checks", checksRefusal === null],
         ] : [];
         const failedQualifiers = [...new Set(candidateQualifiers.filter(([, ok]) => !ok).map(([code]) => code))];
@@ -142,7 +149,8 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
             runtimeRequirements.every(r => (!r.testCommand || independentEvidence.has(`${r.tag}:${r.testCommand}`)) &&
                 (!r.compilerCommand || independentEvidence.has(`compilation:${r.compilerCommand}`)));
 		if (stage === "review" && disposition.delivered && runPath) {
-			const reviewScope = checkScope(processState.changedFiles, p.scopeGlobs);
+			const scopeToReview = operatorReviewState(processState, p.operatorCandidate).changedFiles;
+			const reviewScope = checkScope(scopeToReview, p.scopeGlobs);
 			const qualifies: Array<[string, boolean]> = [
 				["writer_overlap", !reviewOverlapped],
 				["revision_unavailable", revisionAvailable],
@@ -153,10 +161,10 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
 				["not_same_task", sameTask],
 				["operator_state_unproven", !p.operatorCandidate || operatorStateVerification?.status === "accepted"],
 				["not_approved", affirmativeReview],
-				["incomplete_scope", processState.changedFiles.length > 0 && reviewScope.outOfScope.length === 0],
+				["incomplete_scope", scopeToReview.length > 0 && reviewScope.outOfScope.length === 0],
 			];
 			const reasons = qualifies.filter(([, ok]) => !ok).map(([reason]) => reason);
-			if (!reasons.length && !reviewMayClose({ revision: afterRevision, scope: processState.changedFiles, output: result.output, evidenceRef: runPath, declared: !!parsedReturn, wide: processState.scope === "wide" || !!processState.additions?.some(item => item.status === "active" && item.reason === "wide_change") })) reasons.push("regression_not_closed");
+			if (!reasons.length && !canClose(processState.changedFiles)) reasons.push("regression_not_closed");
 			// The registered task files and declaration are comparable only against a
 			// stable, same-task input. Neither the declaration nor command receipts
 			// enumerate what the reviewer actually inspected or tests exercised.
@@ -172,7 +180,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
                 }, null, 2), "evidence", randomUUID(), p.sessionDir);
                 if (!evidenceRef) reasons.push("independent_runtime_unverified");
             }
-			reviewEvidence = { status: reasons.length ? "preliminary" : "final", scope: p.scopeGlobs, beforeRevision: p.beforeRevision, afterRevision, revisionScopes: p.revisionScopes, evidenceRef, reasons, ...(scopeDiagnostic ? { scopeDiagnostic } : {}), ...(selfAuthored.length ? { selfAuthored: { reviewer: executor, paths: selfAuthored } } : {}) };
+			reviewEvidence = { status: reasons.length ? "preliminary" : "final", scope: p.scopeGlobs, ...(wide ? {regressionCoverage: coverage} : {}), beforeRevision: p.beforeRevision, afterRevision, revisionScopes: p.revisionScopes, evidenceRef, reasons, ...(scopeDiagnostic ? { scopeDiagnostic } : {}), ...(selfAuthored.length ? { selfAuthored: { reviewer: executor, paths: selfAuthored } } : {}) };
 		}
 		// A declared plan must read back successfully; a refusal or unresolved
 		// decision is not plan evidence. No declaration still permits a retained
@@ -238,7 +246,7 @@ export function recordDispatchRecoveryEvidence(d: DispatchExecutorDeps, p: Prepa
             completed: disposition.delivered && result.exitCode === 0,
             // A nonblocking review (the reconcile contract) approves with zero blocking findings;
             // whether it also lists suggestions is irrelevant.
-            blockingFindings: isSourceReview && reviewEvidence?.reasons.every(reason => reason === "regression_not_closed" || reason === "incomplete_scope") ? 0 : -1,
+            blockingFindings: isSourceReview && reviewEvidence?.reasons.every(reason => reason === "incomplete_scope") ? 0 : -1,
             coveredScope: isReviewPersona(p.agent) && result.exitCode === 0 ? d.noProgress.reviewCoverage(p.taskId).filter(path => checkScope([path], p.scopeGlobs).outOfScope.length === 0) : [],
             edited: p.beforeRevision !== afterRevision || !!observation && (observation.skipped || observation.paths.length > 0),
             evidenceRef: runPath ?? '', openRequirements: runtimeResult.verification.requirements.filter(r => r.status !== 'passed').map(r => r.id),

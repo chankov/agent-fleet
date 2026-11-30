@@ -56,6 +56,16 @@ export function anchorRuntimeReceipt(capture: ReceiptCapture, check: Verificatio
 }
 export function reusableRuntimeChecks(state: RuntimeReceiptState, capture: ReceiptCapture, revision: string): VerificationCheckInput[] {
  if (state.generation !== capture.generation || state.epoch !== capture.epoch || state.pending.length !== 1 || state.pending[0] !== capture.captureId || !hex(revision)) return [];
+ return matchingRuntimeChecks(state, capture, revision);
+}
+
+/** Read an idle journal for static review without opening a capture. */
+export function staticReviewChecks(state: RuntimeReceiptState | undefined, contract: Pick<ReceiptCapture, "taskId" | "sessionDir" | "scope" | "declarationHash">, revision: string) {
+ if (!state || state.pending.length || !hex(revision)) return [];
+ return matchingRuntimeChecks(state, {...contract, epoch: state.epoch}, revision);
+}
+
+function matchingRuntimeChecks(state: RuntimeReceiptState, capture: Pick<ReceiptCapture, "taskId" | "sessionDir" | "scope" | "declarationHash" | "epoch">, revision: string) {
  return state.records.filter(r => {
   if (r.taskId !== capture.taskId || r.sessionDir !== capture.sessionDir || r.declarationHash !== capture.declarationHash || r.epoch !== capture.epoch || JSON.stringify(r.scope) !== JSON.stringify(capture.scope) || r.check.inspectedRevision !== revision) return false;
   try { return hash(evidenceBytes(capture.sessionDir, r.check.evidenceRef)) === r.evidenceHash; } catch { return false; }

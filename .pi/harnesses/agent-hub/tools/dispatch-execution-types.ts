@@ -104,6 +104,7 @@ export interface PreparedDispatch {
 	/** Task revision basis (D8). Empty at a root repository. */
 	revisionScopes: string[];
 	requirements: AcceptanceRequirement[];
+	staticReviewRequirements?: AcceptanceRequirement[];
 	contract: DeliverableContract;
 	resumeContract: Omit<TaskResumeInput, "previous">;
 	sessionDir: string;

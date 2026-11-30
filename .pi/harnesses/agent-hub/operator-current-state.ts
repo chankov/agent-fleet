@@ -116,7 +116,7 @@ export function operatorStateNextStep(reason:string):string {
   not_delivered:'The review did not complete and deliver; re-run it.',
   submission_incomplete:'The reviewer did not submit a completed structured result; re-run it.',
   verdict_not_affirmative:'The reviewer did not return an unambiguous APPROVE.',
-  regression_not_closed:'The review did not report the required full-regression coverage for this scope.',
+  regression_not_closed:'Check the declared regression requirements and their current runtime receipts before requesting another review.',
   evidence_readback_failed:'The verification record could not be written and read back; check the session evidence directory and re-run.',
  };
  return steps[code]??'Re-run the current-state review after resolving the refusal.';

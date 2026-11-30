@@ -484,8 +484,9 @@ for (const integrity of ['complete', 'tainted', 'missing'] as const) test(`fresh
 test('operator same-task recovery combines only anchored producers and leaves manual acceptance unsupported', async t => {
  const f=await operatorStateFixture(t); const prior=f.d.state.getAssertions();
  f.d.state.getAssertions=()=>prior.map(r=>r.id==='A2'?{...r,compilerCommand:'compile-exact'}:r);
- let runs=0; const original=f.d.dispatchAgent;
- f.d.dispatchAgent=async()=>{
+ let runs=0; const original=f.d.dispatchAgent; const prompts: string[] = [];
+ f.d.dispatchAgent=async(_agent: string, task: string)=>{
+  prompts.push(task);
   const response:any=await original();const revision=worktreeRevision(f.cwd,[]);
   response.dispatchId=`operator-continuation-${++runs}`;response.lifecycle=nativeCleanLifecycle;
   response.runtimeTests=runs===1?[{producer:'agent-fleet.runtime-test/v1',command:'node --test candidate.test.js',exitCode:0,beforeRevision:revision,afterRevision:revision},{producer:'agent-fleet.runtime-test/v1',command:'compile-exact',exitCode:null,beforeRevision:'unavailable',afterRevision:'unavailable'}]:[{producer:'agent-fleet.runtime-test/v1',command:'compile-exact',exitCode:0,beforeRevision:revision,afterRevision:revision}];
@@ -493,10 +494,14 @@ test('operator same-task recovery combines only anchored producers and leaves ma
  };
  const params:any={agent:'reviewer',task:'A2 inspect candidate',scope:['a.ts'],backend:'native',review_mode:'operator-current-state'};
  const one:any=await f.run('first',params,undefined,undefined,{cwd:f.cwd} as any);
+ assert.equal(one.details.reviewEvidence.reasons.includes('incomplete_scope'), false, 'an unregistered operator candidate has no separate missing-files finding');
  assert.equal(one.details.operatorStateVerification.status,'unproven');assert.equal(f.state().acceptance.evidenceRef,null);
  const journal=processAuditRecord(f.state(),evaluateProcessObligations(f.state(),{writable:true,budgetTier:'small'}));
  f.d.state.setProcessState(latestProcessState([{customType:'agent-hub-process-state',data:JSON.parse(JSON.stringify(journal))}]));
  const two:any=await f.run('second',{...params,task:'A2 complete explicit compiler'},undefined,undefined,{cwd:f.cwd} as any);
+ const outstanding = prompts[1].match(/only the outstanding commands: (\[[^\n]*?\])/);
+ assert.ok(outstanding, "the resumed reviewer receives the commands that still require verification");
+ assert.deepEqual(JSON.parse(outstanding[1]), ['compile-exact']);
  assert.equal(two.details.operatorStateVerification.status,'accepted',JSON.stringify(two.details));
  assert.equal(two.details.taskAccepted,false);assert.equal(two.details.changeResult.status,'unchanged');
  assert.equal(two.details.verificationResult.requirements.find((r:any)=>r.id==='A1').status,'unsupported');
@@ -900,9 +905,9 @@ test('compiler continuation retains checks after overlapping preparatory inspect
  assert.equal(result.details.processVerdict.accepted, true);
 });
 
-for (const marker of ['Full-regression marker: all suites passed', 'full regression', 'tests_run: full']) test('review closure accepts regression marker: ' + marker, async () => {
+for (const marker of ['Full-regression marker: all suites passed', 'full regression', 'tests_run: full', 'full regression was not run']) test('wide review cannot close on prose alone: ' + marker, async () => {
  const { reviewMayClose } = await import('../orchestration-activation.ts');
- assert.equal(reviewMayClose({ revision: 'a'.repeat(64), scope: ['a.ts'], output: '**Verdict:** APPROVE\n' + marker, evidenceRef: 'evidence:current', declared: true, wide: true }), true);
+ assert.equal(reviewMayClose({ revision: 'a'.repeat(64), scope: ['a.ts'], output: '**Verdict:** APPROVE\n' + marker, evidenceRef: 'evidence:current', declared: true, wide: true }), false);
 });
 
 test('unrelated clean inspection preserves receipts without borrowing their evidence (offline only)', async t => {

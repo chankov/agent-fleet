@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { PRIVATE_CONFIG_ENV, privateConfigRevision, type PrivateConfigBinding } from './private-config-current-state.ts';
-import { REVIEW_TEST_IMAGE_ENV, REVIEW_TEST_TEMP_ENV, runIsolatedReviewTest, validReviewTestSource, type IsolatedTestOutcome } from "./isolated-review-test.ts";
+import { REVIEW_TEST_IMAGE_ENV, REVIEW_TEST_TEMP_ENV, runIsolatedReviewTest, reviewTestInvocation, validReviewTestSource, type IsolatedTestOutcome } from "./isolated-review-test.ts";
 import { worktreeRevision } from "./scope-gate.js";
 
 /** Set by the native dispatcher, never inferred from a command's shell cwd. */
@@ -59,8 +59,9 @@ export function instrumentBash(createTool: any, operations: any, cwd: string, re
    const beforeRevision = revision();
    const prefix = options.commandPrefix ? `${options.commandPrefix}\n` : '';
    const exact = typeof params.command === 'string' && args[0] === prefix + params.command;
-   if (options.isolated) {
-    const invocation = exact && options.declaredChecks?.includes(params.command) ?
+   const declared = exact && options.declaredChecks?.includes(params.command);
+   if (options.isolated && (!options.isolatedCargoOnly || declared && reviewTestInvocation(params.command))) {
+    const invocation = declared ?
      await runIsolatedReviewTest({ cwd, command: params.command, ...options.isolated, onData: args[2].onData, signal: args[2].signal, timeoutMs: args[2].timeout === undefined ? undefined : args[2].timeout * 1000 }) :
      { exitCode: null, notRunReason: "unsupported_command" as const, detail: "Only exact declared checks can run in this review. Use read, grep, find and ls for inspection." };
     record = { producer: "agent-fleet.runtime-test/v1", command: params.command, ...invocation, beforeRevision, afterRevision: revision() };
@@ -123,13 +124,15 @@ export default async function runtimeTestCheck(pi: any) {
  const api = await import("@mariozechner/pi-coding-agent");
  const cwd = process.cwd();
  const settings = api.SettingsManager.create(cwd);
- const isolated = process.env[RUNTIME_TEST_ISOLATED_ENV] === "1" ? {
+ const isolationMode = process.env[RUNTIME_TEST_ISOLATED_ENV];
+ const isolated = isolationMode === "1" || isolationMode === "cargo" ? {
   image: process.env[REVIEW_TEST_IMAGE_ENV] ?? "",
   tempRoot: process.env[REVIEW_TEST_TEMP_ENV] ?? "",
   scopes: JSON.parse(process.env[RUNTIME_TEST_SCOPE_ENV] ?? "[]"),
  } : undefined;
  registerObservedBash(pi, api, cwd, { shellPath: settings.getShellPath(), declaredChecks: declaredChecks(),
-  ...(isolated ? { isolated } : { commandPrefix: settings.getShellCommandPrefix() }) });
+  ...(isolated ? { isolated, isolatedCargoOnly: isolationMode === "cargo" } : {}),
+  ...(isolationMode !== "1" ? { commandPrefix: settings.getShellCommandPrefix() } : {}) });
 }
 
 /** Accept observer events only on the explicitly enabled native transport and a matching tool start. */

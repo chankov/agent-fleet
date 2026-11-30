@@ -35,7 +35,7 @@ export function reviewInput(cwd:string,taskId:string,agent:string,scope:string[]
   const inputs=artifacts.map(a=>[a.path,digest(readFileSync(resolve(cwd,a.path)))]).sort(([a],[b])=>a.localeCompare(b));
   // Practices are part of the contract: a security review and a plain review of one scope are different evidence.
   const assignedPractices=[...new Set(practices.map(p=>String(p).trim().toLowerCase()).filter(Boolean))].sort();
-  return {taskId,agent,scope:normalized,scopeRevision,contractHash:digest(JSON.stringify({...(assignedPractices.length?{practices:assignedPractices}:{}),acceptedInput:acceptedInput===undefined?undefined:digest(acceptedInput),risk:state.risk,scope:state.scope,...(state.workOrigin?{workOrigin:state.workOrigin}:{}),changedFiles:[...state.changedFiles].sort(),additions:state.additions,requirements:declarations,inputs}))};
+  return {taskId,agent,scope:normalized,scopeRevision,contractHash:digest(JSON.stringify({...(state.scope === "wide" || state.additions?.some(a => a.status === "active" && a.reason === "wide_change") ? { regressionContractVersion: 2 } : {}),...(assignedPractices.length?{practices:assignedPractices}:{}),acceptedInput:acceptedInput===undefined?undefined:digest(acceptedInput),risk:state.risk,scope:state.scope,...(state.workOrigin?{workOrigin:state.workOrigin}:{}),changedFiles:[...state.changedFiles].sort(),additions:state.additions,requirements:declarations,inputs}))};
  } catch { return null; }
 }
 export function retainReview(state:ProcessObligationState,input:ReviewInput|null,evidenceRef:string,cwd:string,executor?:string):ProcessObligationState {

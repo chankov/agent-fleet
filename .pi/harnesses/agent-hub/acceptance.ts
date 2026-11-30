@@ -128,7 +128,7 @@ export function mapCompatibilityStatus(input: {
 
 const unique = (values: Array<string | undefined>) => [...new Set(values.map(value => String(value || "").trim()).filter(Boolean))];
 
-export function buildRuntimeResult(input: RuntimeResultInput) {
+export function evaluateRuntimeChecks(input: Pick<RuntimeResultInput, "task" | "requirements" | "checks">) {
  const checks = input.checks.map(check => {
   let status: VerificationStatus = "unsupported";
   if (check.producer === "runtime" && !!check.taskId && check.command.length > 0 && Number.isInteger(check.exitCode) && check.evidenceRef) {
@@ -174,6 +174,11 @@ export function buildRuntimeResult(input: RuntimeResultInput) {
    evidenceRefs: unique(matching.filter(check => check.producer === "runtime").map(check => check.evidenceRef)),
   };
  });
+ return {requirements, checks};
+}
+
+export function buildRuntimeResult(input: RuntimeResultInput) {
+ const {requirements, checks} = evaluateRuntimeChecks(input);
  const deliverableFailed = input.deliverables.some(deliverable => deliverable.status !== "read" || deliverable.changed !== true);
  let verification: VerificationStatus;
  if (input.execution.status !== "completed") verification = "unsupported";
