@@ -87,3 +87,13 @@ test('optional compiler command preserves AF-MIN-CHANGE ledger declarations', ()
  assert.equal(result.assertions[0].compilerCommand, row.compiler_command);
  assert.deepEqual(result.assertions[0].criticalConditions, row.critical_conditions);
 });
+
+test("a numbered checkpoint refuses future plan steps without dropping cross-cutting or prior criteria", () => {
+ const batch = ["Контролни точки", "Task 1", "Task 2", "Tasks 3–4", "Task 5"].map((reference,i)=>({...sourced("A"+(i+1)),reference}));
+ assert.equal(validateAssertionBatch(batch).ok,true);
+ const refusal=validateAssertionBatch(batch,2);
+ assert.equal(refusal.ok,false);
+ assert.match(refusal.refusal,/A4, A5/);
+ assert.deepEqual(refusal.assertions,[]);
+ assert.equal(validateAssertionBatch(batch.slice(0,3),2).assertions.length,3);
+});

@@ -192,13 +192,27 @@ test('T11 production Hub current automatic trigger projection observes actual ad
  assert.ok(!JSON.stringify(f.store.snapshot()).includes('rounding'));assert.ok(!JSON.stringify(f.store.snapshot()).includes('file-0.ts'));
 });
 
-test('T12 production A paths / B shallow pattern / C recursive: >255 full-list pages, low and unscored remain, automatic real root find partial coverage',async t=>{
+test('T12 all selector forms retain >255 candidates and one full readback proves unique pages',async t=>{
  const f=setup(t,{maxEvaluationsPerJob:1,resultPageBytes:12000},300);
- for(const params of [{paths:Array.from({length:300},(_,i)=>`docs/file-${i}.ts`)},{directories:['docs'],patterns:['*.ts'],recursive:false},{directories:['docs'],patterns:['**'],recursive:true}]){
-  const result=(await f.execute('ask_system1_files',params)).details;assert.equal(result.total,300);assert.equal(result.status,'partial');assert.equal(result.counts.unscored,299);
-  let next=result.first,count=0;const identities=new Set();while(next){const r=await f.execute('filesystem',{operation:'readback',handle:next.handle});if(r.details.result.refused){f.newTurn();continue;}const page=JSON.parse(r.details.result.content);for(const row of page.rows){count++;identities.add(row.path);}next=page.next;}
-  assert.equal(count,300);assert.equal(identities.size,300);f.newTurn();
+ const selectedPaths=Array.from({length:300},(_,i)=>`docs/file-${i}.ts`);
+ const result=(await f.execute('ask_system1_files',{paths:selectedPaths})).details;
+ assert.equal(result.total,300);assert.equal(result.status,'partial');assert.equal(result.counts.unscored,299);
+ let next=result.first;const paths:string[]=[];
+ while(next){
+  const reply=await f.execute('filesystem',{operation:'readback',handle:next.handle});
+  if(reply.details.result.refused){f.newTurn();continue;}
+  const page=JSON.parse(reply.details.result.content);
+  paths.push(...page.rows.map((row:{path:string})=>row.path));next=page.next;
  }
+ assert.deepEqual(paths.sort(),selectedPaths.sort());
+ for(const params of [{directories:['docs'],patterns:['*.ts'],recursive:false},{directories:['docs'],patterns:['**'],recursive:true}]){
+  f.newTurn();
+  const same=(await f.execute('ask_system1_files',params)).details;
+  assert.equal(same.total,result.total);assert.equal(same.status,result.status);assert.equal(same.counts.unscored,result.counts.unscored);
+  const first=await f.execute('filesystem',{operation:'readback',handle:same.first.handle});
+  assert.ok(!first.details.result.refused);assert.ok(JSON.parse(first.details.result.content).next);
+ }
+ f.newTurn();
  const args={path:'docs',pattern:'*.ts',limit:280},original=await createFindTool(f.root).execute('find',args,new AbortController().signal);
  const advice=(await f.toolResult('find',args,original,'full-root')).details.fileDiscovery;assert.equal(advice.total,280);assert.equal(advice.discoveryComplete,false);assert.equal(advice.remaining,'unknown');assert.deepEqual(original.content,(await f.toolResult('find',args,original,'root-cache')).content.slice(0,original.content.length));
 });

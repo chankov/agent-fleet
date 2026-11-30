@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as net from "node:net";
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { MonitorRegistry } from "../../agent-fleet/scripts/lib/hermes-monitor-registry.ts";
 import { monitorLifecycleConfig } from "./monitor-lifecycle.ts";
@@ -101,8 +103,8 @@ test("agent-hub index owns registered handles and exposes an authenticated UDS c
 
 	const signals: string[] = [];
 	const workspace = { closeCalls: 0, close() { this.closeCalls += 1; } };
-	const runtimeDir = await import("node:fs/promises").then(({ mkdtemp }) => mkdtemp("/tmp/agent-hub-monitor-index-"));
 	const fs = await import("node:fs/promises");
+	const runtimeDir = await fs.mkdtemp(join(tmpdir(), "af-mon-"));
 	await fs.mkdir(`${runtimeDir}/profile`);
 	const lifecycle = (index.createMonitorLifecycle as Function)({
 		registry: new MonitorRegistry({ runtimeDir: `${runtimeDir}/runtime` }),

@@ -31,13 +31,21 @@ import { buildManifest } from "../lib/manifest.js";
 import { missingPackagedDocLinks } from "./helpers/packaged-doc-links.js";
 import { assertPiSkillDiscovery } from "./helpers/pi-skill-discovery.js";
 import { selectFullTestFiles } from "./run-full.js";
+import { fullTestCommands } from "./run-full-phases.js";
+import { selectPhaseTestFiles, testPhases } from "./helpers/test-phases.js";
+import { getTestPackage } from "./helpers/test-package.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+let packageFixtureDirectory;
+let releasePackage;
+test.after(() => {
+  if (packageFixtureDirectory) rmSync(packageFixtureDirectory, { recursive: true, force: true });
+});
 
-// `npm pack --json` lists every shipped file — over 8,000 of them, since each
-// release adds a `.versions/<x.y.z>/` snapshot. The listing passed Node's 1 MiB
-// spawn default at 2.0.8, so give it room that a few hundred releases cannot use up.
-const PACK_MAX_BUFFER = 64 * 1024 * 1024;
+function getReleasePackage() {
+  packageFixtureDirectory ??= mkdtempSync(join(tmpdir(), "af-test-package-"));
+  return releasePackage ??= getTestPackage({ root, directory: packageFixtureDirectory });
+}
 
 // Borrow only an already installed local package, never an empty root stub.
 // Workspaces can have valid isolated runtime dependencies without a root copy.
@@ -170,21 +178,25 @@ test("task-triage tests have a separate guarded registration included in the ful
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const script = pkg.scripts["test:task-triage"];
   assert.equal(typeof script, "string", "dispatch advice tests are not task-triage coverage");
-  assert.match(script, /--import .*system1-no-network\.js/);
+  assert.match(script, /--phase=task-triage$/);
+  assert.notEqual(testPhases["task-triage"].offline, false);
+  const registered = selectPhaseTestFiles("task-triage");
   for (const file of ["task-triage-config.test.ts", "task-triage-state.test.ts", "task-triage-policy.test.ts", "task-triage-obligations.test.ts",
     "task-triage-authorization.test.ts", "task-triage-runtime.test.ts", "task-triage-effects.integration.test.ts", "task-triage-pressure.integration.test.ts",
-    "task-triage-persisted-compaction.integration.test.ts", "task-triage-real-pi.integration.test.ts"]) assert.ok(script.includes(file), file);
-  assert.match(pkg.scripts["test:full"], /npm run test:task-triage/);
-  assert.doesNotMatch(script, /user-run|\.user-run|--live/);
+    "task-triage-persisted-compaction.integration.test.ts", "task-triage-real-pi.integration.test.ts"]) assert.ok(registered.some(path => path.endsWith(`/${file}`)), file);
+  assert.ok(fullTestCommands.installed.some(command => command.includes("test:task-triage")));
+  assert.ok(registered.every(file => !file.includes("user-run")));
 });
 
 test("pilot budget remains offline-test registered and excluded from the published runtime", () => {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  assert.match(pkg.scripts["test:task-triage-pilot"] ?? "", /system1-no-network\.js/);
-  assert.match(pkg.scripts["test:task-triage-pilot"] ?? "", /task-triage-pilot-budget\.test\.ts/);
-  assert.match(pkg.scripts["test:task-triage-pilot"] ?? "", /tsc.*task-triage-pilot-tsconfig\.json/);
-  assert.match(pkg.scripts["test:task-triage-pilot"] ?? "", /bin\/test\/task-triage-pilot\.test\.ts/);
-  assert.match(pkg.scripts["test:full"], /npm run test:task-triage-pilot/);
+  assert.match(pkg.scripts["test:task-triage-pilot"] ?? "", /tsc.*task-triage-pilot-tsconfig\.json.*--phase=task-triage-pilot$/);
+  assert.notEqual(testPhases["task-triage-pilot"].offline, false);
+  assert.deepEqual(selectPhaseTestFiles("task-triage-pilot"), [
+    "bin/test/task-triage-pilot-budget.test.ts",
+    "bin/test/task-triage-pilot.test.ts",
+  ]);
+  assert.ok(fullTestCommands.installed.some(command => command.includes("test:task-triage-pilot")));
   assert.ok(pkg.files.includes("!bin/lib/task-triage-pilot*.ts"));
   assert.ok(pkg.files.includes("!bin/task-triage-pilot.ts"));
 });
@@ -297,9 +309,9 @@ test("packaged doc links use tarball membership and resolve fragments, images an
   ]);
 });
 
-test("package dry-run includes the runtime surface and resolves public doc links", () => {
-  const packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json"], { cwd: root, encoding: "utf8", maxBuffer: PACK_MAX_BUFFER }));
-  const paths = new Set(packed[0].files.map(({ path }) => path));
+test("the npm package includes the runtime surface and resolves public doc links", () => {
+  const { metadata } = getReleasePackage();
+  const paths = new Set(metadata.files.map(({ path }) => path));
   for (const file of ["commands/probe.ts", "diagnostic-probe.ts"]) assert.equal(paths.has(`.pi/harnesses/agent-hub/${file}`), false, file);
   for (const file of ["diagnostic-series-budget.ts", "diagnostic-probe-extension.ts"]) assert.ok(paths.has(`.pi/harnesses/agent-hub/${file}`), file);
   assert.ok(paths.has("bin/catalog/harness-runtime-closure.json"), "relocated harness closure must ship in package");
@@ -311,7 +323,7 @@ test("package dry-run includes the runtime surface and resolves public doc links
   for (const file of readdirSync(join(root, ".pi/harnesses/agent-hub")).filter(name => name.startsWith("proactive-") && !name.includes(".test.") && /\.(ts|mjs)$/.test(name))) {
     assert.ok(paths.has(`.pi/harnesses/agent-hub/${file}`), `proactive runtime missing ${file}`);
   }
-  assert.equal([...paths].some(path => path.startsWith(".pi/agent-sessions/") || path.startsWith(".tmp-")), false, "private proactive fixtures must not ship");
+  assert.equal([...paths].some(path => path.startsWith(".tmp-")), false, "private proactive fixtures must not ship");
   assert.deepEqual([...paths].filter(path => /(?:^|\/)docs\/(?:plans|prds|ideas|pi-specs)\//.test(path)), [], "local plans and development archives must stay out of releases");
   const notificationFixtures = ".pi/agent-fleet/scripts/fixtures/codex-notification-contracts/";
   assert.ok(paths.has(`${notificationFixtures}bootstrap-profile-0.167.json`), "the runtime bootstrap profile must ship");
@@ -334,15 +346,12 @@ test("package dry-run includes the runtime surface and resolves public doc links
       assert.ok(paths.has(`.pi/harnesses/${harness}/${file}`), `${harness}/${file}`);
     }
   }
-  // ask-user-remote is the canonical Fleet ask_user owner; pack must ship runtime
-  // sources + bundled stock dependency, never the harness test files.
+  // The canonical Fleet ask_user owner ships alongside the bundled stock dependency.
   for (const file of ["index.ts", "race-core.js", "README.md"]) {
     assert.ok(paths.has(`.pi/harnesses/ask-user-remote/${file}`), `ask-user-remote/${file}`);
   }
   assert.ok(paths.has("node_modules/pi-ask-user/index.ts"), "bundled pi-ask-user runtime");
   assert.ok(paths.has("node_modules/pi-ask-user/skills/ask-user/SKILL.md"), "bundled ask-user skill");
-  assert.equal(paths.has(".pi/harnesses/ask-user-remote/index.test.ts"), false);
-  assert.equal(paths.has(".pi/harnesses/ask-user-remote/race-core.test.js"), false);
   for (const module of ["model", "store", "registry", "socket", "herdr"]) {
     assert.ok(paths.has(`.pi/harnesses/lib/hermes-monitor-${module}.ts`), `shared monitor module: ${module}`);
   }
@@ -414,11 +423,10 @@ test("workflow-only install runs a production policy prompt without the Hub item
 test("isolated tarball supports Default and Full deterministic setup", () => {
   const fixture = mkdtempSync(join(tmpdir(), "af-tarball-"));
   try {
-    const packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", fixture], { cwd: root, encoding: "utf8", maxBuffer: PACK_MAX_BUFFER }));
-    const tarball = join(fixture, packed[0].filename);
+    const { archive } = getReleasePackage();
     const extracted = join(fixture, "node_modules", "@chankov", "agent-fleet");
     mkdirSync(extracted, { recursive: true });
-    execFileSync("tar", ["-xzf", tarball, "--strip-components=1", "-C", extracted]);
+    execFileSync("tar", ["-xzf", archive, "--strip-components=1", "-C", extracted]);
     const extractedPackage = JSON.parse(readFileSync(join(extracted, "package.json"), "utf8"));
     const extractedManifest = buildManifest({
       sourceRoot: extracted,

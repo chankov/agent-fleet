@@ -38,6 +38,14 @@ test('transport delay reduces rather than restarts inference budget',async()=>{
 test('human wait is distinct from technical timeout',async()=>{
  const f=await fixture(async(_i:any,_e:any,c:any)=>{c.held();await pause(70);return 'granted';},{technicalMs:30,humanMs:150});try{assert.equal((await createDamageClient(f.assignment,{technicalMs:30,humanMs:150}).assess('bash',input)).outcome,'granted');}finally{await f.close();}
 });
+test('an unanswered local socket reports the assessment deadline before bash execution',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'af-d6-delay-'));
+ const path=join(dir,'s'),server=createServer(socket=>socket.resume());
+ await new Promise<void>(resolve=>server.listen(path,resolve));
+ t.after(async()=>{await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(dir,{recursive:true,force:true});});
+ const client=createDamageClient({path,capability:'a'.repeat(64)},{technicalMs:150});
+ assert.deepEqual(await client.assess('bash',{command:'npm run test:full',timeout:3600}),{outcome:'indeterminate',diagnostic:'reply_deadline'});
+});
 test('disconnect before held notification remains indeterminate not allow',async()=>{
  for(const reply of [()=>'',(r:any)=>JSON.stringify({v:1,id:r.id,outcome:'held'})+'\n']){const f=await malicious(reply,false);try{assert.equal((await createDamageClient(f.assignment).assess('bash',input)).outcome,'indeterminate');}finally{await f.close();}}
 });

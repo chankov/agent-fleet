@@ -268,6 +268,7 @@ export interface NativeRunBase {
 }
 
 export interface PreparedNativeRun extends NativeRunBase {
+ readonly assignedEvidenceFile?: string;
  admittedCwd: string;
  nativeAdmitted(): boolean;
  damageRegistration?: import('./damage-guard-owners.ts').DamageSpawnRegistration | null;

@@ -145,12 +145,12 @@ export async function operatorStateFixture(t:any,scenario='pass',layout:'single'
  d.state.getProcessState=()=>state;d.state.setProcessState=(value:any)=>{state=value;};
  const command='node --test candidate.test.js';
  d.state.getAssertions=()=>[{id:'A2',tag:'test',text:'candidate check',source:'fixture',testCommand:command,status:'open'},{id:'A1',tag:'manual',text:'relay recorded',source:'fixture',status:'open'}];
- d.dispatchAgent=async()=>{
+ d.dispatchAgent=async(_agent?:unknown,_task?:unknown,ctx?:{cwd:string})=>{
   if(scenario==='modified')writeFileSync(join(cwd,'a.ts'),'export const a=2;\n');
   if(scenario==='overlap')d._setOverlap(1);
   // The child observes the basis the Hub passes in AGENT_FLEET_RUNTIME_TEST_SCOPES: the
   // whole repository at a root repository, each touched nested repository otherwise (D8).
-  const revision=layout==='nested'?revisionOf(cwd,revisionScopes(cwd,scope)):worktreeRevision(cwd,[]);
+  const revision=layout==='nested'?revisionOf(cwd,revisionScopes(cwd,scope)):worktreeRevision(ctx?.cwd ?? cwd,[]);
   const {validateSpecialistResult}=await import('../specialist-result.ts');
   const submission=validateSpecialistResult({status:['partial','blocked'].includes(scenario)?scenario:'completed',summary:'Read-only current-state fixture',changed_files:[],assertions_proven:[],assertions_unproven:[],assertions_failed:scenario==='assertion-failed'?[{id:'A2',reason:'Unresolved assertion'}]:[],tests_run:['full scoped regression'],open_risks:[],requires_user_decision:scenario==='question'?['Choose behavior']:[],evidence:[]},cwd);
   return {output:scenario==='reject'?'**Verdict:** REJECT':'**Verdict:** APPROVE\ntests_run: full regression',exitCode:0,elapsed:1,dispatchId:'current-state',

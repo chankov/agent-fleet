@@ -296,9 +296,10 @@ export default function (pi) {
 		// The opt-in triage trace adds two fields; keep the original budget for
 		// the existing schema and bound the new fields independently.
 		const dispatch = selected.find((tool: any) => tool.name === "dispatch_agent");
-		const { triage_id, triage_reason, review_mode, parallel, practices, after, ...baseProperties } = dispatch.parameters.properties;
+		const { triage_id, triage_reason, worktree, review_head, review_base, review_mode, parallel, practices, after, ...baseProperties } = dispatch.parameters.properties;
 		assert.ok(triage_id && triage_reason, "triage trace fields must be present");
         assert.ok(review_mode && JSON.stringify(review_mode).length < 400, "explicit current-state review field remains separately bounded");
+		assert.ok(worktree && review_head && JSON.stringify([worktree,review_head]).length < 180, "linked checkout and expected commit are bounded");
 		assert.ok(parallel && JSON.stringify(parallel).length < 120, "parallel writer flag (2026-11-11) is separately bounded");
 		assert.ok(practices && JSON.stringify(practices).length < 260, "role practices (PLAN-11-01) are separately bounded");
 		assert.ok(after && JSON.stringify(after).length < 120, "dependent assignments (PLAN-11-01 D13) are separately bounded");
@@ -311,8 +312,8 @@ export default function (pi) {
 		assert.ok(JSON.stringify(baseTools).length < 8_000, `compact baseline schemas=${JSON.stringify(baseTools).length}`);
 		// +100 over the earlier 8,500 for the separately bounded parallel flag (2026-11-11),
 		// +350 for the separately bounded role practices and +100 for `after` (PLAN-11-01).
-		assert.ok(JSON.stringify(selected).length < 9_050, `compact serialized schemas=${JSON.stringify(selected).length}`);
-		for (const [name, fields] of [["dispatch_agent", ["triage_id", "triage_reason", "agent", "practices", "task", "artifacts", "scope", "deliverables", "scope_mode", "watchdog", "review_reason", "private_config_files", "verifier_sources", "review_mode", "parallel", "after", "backend"]], ["spawn_research", ["task", "practices", "persona", "model", "artifacts", "read_scope", "goal", "expected_result"]], ["set_assertions", ["assertions"]], ["coms_send", ["target", "prompt", "handoff_token", "conversation_id", "response_schema", "reply_timeout_ms"]], ["herdr_spawn_peer", ["name", "runner", "persona", "no_persona", "model", "read_only", "direction"]]] as const) {
+		assert.ok(JSON.stringify(selected).length < 9_130, `compact serialized schemas=${JSON.stringify(selected).length}`);
+		for (const [name, fields] of [["dispatch_agent", ["triage_id", "triage_reason", "agent", "practices", "task", "artifacts", "scope", "deliverables", "scope_mode", "watchdog", "review_reason", "private_config_files", "verifier_sources", "worktree", "review_head", "review_base", "review_mode", "parallel", "after", "backend"]], ["spawn_research", ["task", "practices", "persona", "model", "artifacts", "read_scope", "goal", "expected_result"]], ["set_assertions", ["plan_step", "assertions"]], ["coms_send", ["target", "prompt", "handoff_token", "conversation_id", "response_schema", "reply_timeout_ms"]], ["herdr_spawn_peer", ["name", "runner", "persona", "no_persona", "model", "read_only", "direction"]]] as const) {
 			const tool = selected.find((entry: any) => entry.name === name);
 			assert.deepEqual(Object.keys(tool.parameters.properties), fields, `${name} accepted fields`);
 		}
@@ -536,7 +537,8 @@ for (const mode of ["off", "recommended"] as const) {
 }
 
 test("tool-result pressure aborts before a tool loop can make another provider request", async () => {
-	const workspace = mkdtempSync(join(repoRoot, ".tmp-context-pressure-e2e-"));
+	const workspace = mkdtempSync(join(tmpdir(), "context-pressure-e2e-"));
+	symlinkSync(join(repoRoot, "node_modules"), join(workspace, "node_modules"), "dir");
 	const probePath = join(workspace, "pressure-provider.ts");
 	const eventPath = join(workspace, "events.ndjson");
 	writeFileSync(probePath, String.raw`

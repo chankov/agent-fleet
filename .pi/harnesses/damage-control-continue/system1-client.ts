@@ -2,7 +2,8 @@ import {projectDamageResult,validDamageResultMetadata,damageResultGap,type Damag
 import {randomUUID} from 'node:crypto';
 import {connect,type Socket} from 'node:net';
 import {DAMAGE_FRAME_BYTES,exactKeys,decodeDamageFrame,validDamageAssignment,validDamageInput,damageAssessmentFrame,damageControlFrame,verifyDamageFrame,type DamageOutcome} from '../agent-hub/damage-guard-broker.ts';
-export interface DamageClientResult {outcome:DamageOutcome;}
+type AssessmentDiagnostic = 'connect_deadline' | 'reply_deadline' | 'close_deadline' | 'broker_indeterminate';
+export interface DamageClientResult {outcome:DamageOutcome; diagnostic?:AssessmentDiagnostic;}
 /** Transport only. No configuration discovery, providers, hooks, grants or effects.
  * A granted result is semantic evidence only: callers must revalidate their own
  * baseline authority. Lost replies never become an allow. No reconnect/retry.
@@ -51,18 +52,20 @@ export function createDamageClient(assignment?:unknown,limits:{technicalMs?:numb
    return new Promise(resolve=>{
     let deadline=technicalDeadline;
     let socket:Socket|undefined,buffer=Buffer.alloc(DAMAGE_FRAME_BYTES),used=0,total=0,held=false,terminal:DamageOutcome|undefined,settled=false;
-    const finish=(outcome:DamageOutcome)=>{
+    let connected=false;
+    const finish=(outcome:DamageOutcome,diagnostic?:AssessmentDiagnostic)=>{
      if(settled)return;settled=true;clearTimeout(timer);cancellations.delete(cancel);options.signal?.removeEventListener('abort',cancel);
-     socket?.removeAllListeners();socket?.on('error',()=>{});socket?.destroy();resolve({outcome});
+     socket?.removeAllListeners();socket?.on('error',()=>{});socket?.destroy();resolve(diagnostic ? {outcome,diagnostic} : {outcome});
     };
     const fail=()=>finish(held?'blocked':'indeterminate');
+    const expired=()=>held?finish('blocked'):finish('indeterminate',terminal?'close_deadline':connected?'reply_deadline':'connect_deadline');
     const cancel=()=>finish(held?'blocked':'cancelled');
-    let timer=setTimeout(fail,Math.max(0,deadline-performance.now()));cancellations.add(cancel);options.signal?.addEventListener('abort',cancel,{once:true});
+    let timer=setTimeout(expired,Math.max(0,deadline-performance.now()));cancellations.add(cancel);options.signal?.addEventListener('abort',cancel,{once:true});
     try{socket=connect(trusted.path);}catch{fail();return;}
-    socket.once('connect',()=>{if(!settled)socket!.write(frame);});
+    socket.once('connect',()=>{connected=true;if(!settled)socket!.write(frame);});
     socket.on('error',fail);
     socket.on('data',(chunk:Buffer|string)=>{
-     if(performance.now()>=deadline){fail();return;}
+     if(performance.now()>=deadline){expired();return;}
      const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);total+=bytes.length;if(total>DAMAGE_FRAME_BYTES){fail();return;}bytes.copy(buffer,used);used+=bytes.length;
      for(let newline;(newline=buffer.subarray(0,used).indexOf(10))>=0;){
       let row:unknown;try{row=decodeDamageFrame(buffer.subarray(0,newline));}catch{fail();return;}buffer.copyWithin(0,newline+1,used);used-=newline+1;
@@ -75,7 +78,7 @@ export function createDamageClient(assignment?:unknown,limits:{technicalMs?:numb
      }
     });
     // Commit only at clean EOF: duplicate/extra/partial replies cannot race an allow.
-    socket.once('end',()=>{if(performance.now()>=deadline||used||!terminal)fail();else finish(terminal);});
+    socket.once('end',()=>{if(performance.now()>=deadline)expired();else if(used||!terminal)fail();else finish(terminal,terminal==='indeterminate'?'broker_indeterminate':undefined);});
     socket.once('close',()=>{if(!settled)fail();});
     if(options.signal?.aborted)cancel();
    });

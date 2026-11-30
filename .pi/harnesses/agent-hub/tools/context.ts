@@ -17,6 +17,9 @@ export interface DispatchAgentParams {
 	deliverables?: string[];
 	watchdog?: boolean;
 	review_reason?: string;
+ worktree?: string;
+ review_head?: string;
+ review_base?: string;
  review_mode?: "changes" | "run-checks" | "operator-current-state" | "private-config-current-state";
  private_config_files?: string[];
  verifier_sources?: string[];
@@ -51,6 +54,7 @@ export interface SetTaskTierParams {
 }
 
 export interface SetAssertionsParams {
+ plan_step?: number;
 	assertions: Array<{ id: string; tag: string; text: string; source?: string; reference?: string; critical_conditions?: string[]; test_command?: string; compiler_command?: string }>;
 }
 

@@ -140,7 +140,7 @@ export function buildSpecialistContextManifest(input: {
 	};
 }
 
-export function nativeSpecialistSystemPrompt(input: { manifest: SpecialistContextManifest; userLanguage: string; agentKey: string; runNumber: number; artifactRoot?: string; dispatchId?: string }): string {
+export function nativeSpecialistSystemPrompt(input: { manifest: SpecialistContextManifest; userLanguage: string; agentKey: string; runNumber: number; artifactRoot?: string; dispatchId?: string; assignedEvidenceFile?: string }): string {
 	const { manifest } = input;
 	const paths = (label: string, values: string[]) => values.length ? `\n${label}: ${values.join(", ")}` : "";
 	const framing = [
@@ -152,7 +152,9 @@ export function nativeSpecialistSystemPrompt(input: { manifest: SpecialistContex
 	let prompt = references + buildSelectedProjectPolicyProtocol(manifest) + buildClarificationProtocol(input.userLanguage);
 	if (manifest.flags.assertions) prompt += "\n\n## Verification\nRead skills/orchestration-verification/SKILL.md for the structured return contract; apply the assertions supplied in the task.";
 	if (manifest.delegateRoles.length) prompt += buildDelegationProtocol(manifest.delegateRoles);
-	prompt += buildDeliverableProtocol(input.agentKey, input.runNumber, input.artifactRoot, input.dispatchId);
+	prompt += input.assignedEvidenceFile
+		? `\n\n## Review evidence\nWrite your report to the assigned parent file: ${input.assignedEvidenceFile}. Cite this single report path in submit_result and use the same path for each assertion supported by the report. Keep the reviewed checkout unchanged. Return your explicit verdict in your response.`
+		: buildDeliverableProtocol(input.agentKey, input.runNumber, input.artifactRoot, input.dispatchId);
 	return prompt;
 }
 

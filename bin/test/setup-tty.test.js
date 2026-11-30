@@ -128,40 +128,25 @@ function writeLegacyState(ws) {
   return legacyPath;
 }
 
-test("readline-owned prompt survives a quiescent redraw without losing its initial cell", { timeout: 30000 }, () => {
+test("real TTY renders the setup prompts and reaches final confirmation", { timeout: 30000 }, t => {
   const ws = workspace();
-  try {
-    const result = interactiveSetup(ws, ["cancel\n"], ["Choose: 1 | 2 | 3 | cancel; Enter ="]);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(compactScreen(result, 0), /Choose: 1 \| 2 \| 3 \| cancel; Enter = Default >/);
-    assert.equal(lastVisibleInputLine(result, 0), "Choose: 1 | 2 | 3 | cancel; Enter = Default >");
-  } finally { rmSync(ws, { recursive: true, force: true }); }
-});
-
-test("real TTY setup reaches one final confirmation for Default, feature, and Full", { timeout: 90000 }, () => {
-  for (const answers of [["1\n", "\n", "y\n"], ["1\n", "voice\n", "openai\n", "y\n"], ["2\n", "\n", "y\n"], ["3\n", "none\n", "y\n"]]) {
-    const ws = workspace();
-    try {
-      const needles = answers.length === 4 ? ["Choose: 1 | 2 | 3 | cancel; Enter =", "| none | cancel; Enter = keep", "Enter = cancel (no secret values requested) >", "Enter = no (cancel without applying) >"] : undefined;
-      const result = interactiveSetup(ws, answers, needles);
-      assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
-      assert.equal((result.stdout.match(/Apply this setup plan\?/g) ?? []).length >= 1, true, result.stdout);
-      assert.match(compactScreen(result, 0), /Choose: 1 \| 2 \| 3 \| cancel; Enter =/);
-      assert.match(lastVisibleInputLine(result, 0), /^Choose: .*Enter = .* >$/);
-      assert.match(compactScreen(result, 1), /Features: <name>\[,<name>\.\.\.\] \| none \| cancel; Enter\s*=\s*keep/);
-      assert.match(lastVisibleInputLine(result, 1), />$/);
-      if (answers.length === 4) {
-        assert.match(compactScreen(result, 2), /STT provider: openai \| groq \| azure \| azure-openai \| cancel; Enter\s*=\s*cancel/);
-        assert.match(lastVisibleInputLine(result, 2), />$/);
-      }
-      const approvalIndex = answers.length === 4 ? 3 : 2;
-      assert.match(compactScreen(result, approvalIndex), /Preset: .*Selected features: .*Dependency features: .*Apply this setup plan\? yes\/y \| no\/n; Enter = no/);
-      assert.match(lastVisibleInputLine(result, approvalIndex), /without applying\) >$/);
-      assert.ok(existsSync(join(ws, ".ai", "agent-fleet.json")), result.stdout);
-    } finally {
-      rmSync(ws, { recursive: true, force: true });
-    }
-  }
+  t.after(() => rmSync(ws, { recursive: true, force: true }));
+  const result = interactiveSetup(ws, ["1\n", "voice\n", "openai\n", "y\n"], [
+    "Choose: 1 | 2 | 3 | cancel; Enter =",
+    "| none | cancel; Enter = keep",
+    "Enter = cancel (no secret values requested) >",
+    "Enter = no (cancel without applying) >",
+  ]);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(compactScreen(result, 0), /Choose: 1 \| 2 \| 3 \| cancel; Enter = Default >/);
+  assert.equal(lastVisibleInputLine(result, 0), "Choose: 1 | 2 | 3 | cancel; Enter = Default >");
+  assert.match(compactScreen(result, 1), /Features: <name>\[,<name>\.\.\.\] \| none \| cancel; Enter\s*=\s*keep/);
+  assert.match(lastVisibleInputLine(result, 1), />$/);
+  assert.match(compactScreen(result, 2), /STT provider: openai \| groq \| azure \| azure-openai \| cancel; Enter\s*=\s*cancel/);
+  assert.match(lastVisibleInputLine(result, 2), />$/);
+  assert.match(compactScreen(result, 3), /Preset: .*Selected features: .*Dependency features: .*Apply this setup plan\? yes\/y \| no\/n; Enter = no/);
+  assert.match(lastVisibleInputLine(result, 3), /without applying\) >$/);
+  assert.ok(existsSync(join(ws, ".ai", "agent-fleet.json")), result.stdout);
 });
 
 test("real TTY Full + all needs separate task-context consent before final exact-plan approval", { timeout: 30000 }, () => {

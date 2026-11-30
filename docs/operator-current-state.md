@@ -120,3 +120,31 @@ Source tests не доказват, че работещият Pi е зареди
 6. Cleanup: няма server/listener, smoke grant, store deletion или config uninstall от този contract. Не закривайте чужди jobs. Eventual S5b native multi-target smoke е отделна човешка стъпка с explicit targets/grants и последващ forget.
 
 Пълен scoped regression и independent security/code review са необходими преди да се препоръча activation. Не рестартирайте докато работата/прегледите са активни.
+
+## Accepting a committed plan checkpoint
+
+Start a Hub task for the checkpoint in the checkout under review. A targeted
+launch uses the workspace's installed harness and the selected worktree's source.
+Pass the numbered checkpoint as `plan_step` to `set_assertions`. Declare its
+sourced checks, relevant prerequisite checks, and common controls. The declaration
+refuses an exact numbered reference to a future task or range before replacing
+the ledger. Keep the full plan as the source for later checkpoints. Free-form
+references require operator judgment.
+
+For a committed delta, pass `review_base` (full ancestor commit ID) with
+`review_mode: "operator-current-state"` and the exact paths from
+`git diff --no-renames --name-only <base> HEAD`. The runtime validates the range,
+tracked working tree and complete path list, then uses normal independent review
+and runtime receipt checks. This mode supports existing regular files in a single
+repository. The proof records both commits. Legacy operator logs can guide the
+reviewer. Only matching runtime receipts count towards automated acceptance.
+
+A Hub running in the main checkout can dispatch this review directly. Set
+`dispatch_agent.worktree` to a registered linked checkout of the same repository,
+alongside `review_base`, `review_head` (the exact expected HEAD commit), exact scope, native backend and operator-current-state
+mode. The reviewer runs with the selected execution root and workspace resources.
+The parent task owns its receipts and report. The acceptance record identifies
+the checkout and the committed range. A later proof checks the target identity
+and revision again. Changed parent state also makes the checkpoint stale.
+Use a separate task within the same Hub if the current task already owns changes
+from another checkout. Ordinary dispatches continue in their original checkout.

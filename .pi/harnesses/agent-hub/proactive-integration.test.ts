@@ -1,3 +1,4 @@
+import { createPiFixtureWorkspace } from "../../../bin/test/helpers/pi-fixture-workspace.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -14,7 +15,7 @@ const pinnedPi=new RegExp('^'+JSON.parse(readFileSync(join(repo,'package.json'),
 test('P13 real local Pi code/text -> production capture/runtime/assessment/feedback; off and local-only isolation', {timeout:90000}, async t=>{
  assert.match(spawnSync(pi,['--version'],{encoding:'utf8'}).stdout,pinnedPi);
  for(const variant of ['off','local','advisory','text'] as const){
-  const dir=mkdtempSync(join(repo,'.tmp-p13-proactive-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const dir=createPiFixtureWorkspace(t, '.tmp-p13-proactive-');
   mkdirSync(join(dir,'rules'));mkdirSync(join(dir,'agent'));
   writeFileSync(join(dir,'rules','README.md'),'# Required writing rule\nDo not write FORBIDDEN.\n');
   writeFileSync(join(dir,'sample.md'),'baseline\n');
@@ -85,7 +86,7 @@ interface P13aFixtureSpec {
 
 async function runP13aFixture(t: any, spec: P13aFixtureSpec) {
   assert.match(spawnSync(pi, ['--version'], { encoding: 'utf8' }).stdout, pinnedPi);
-  const dir = mkdtempSync(join(repo, '.tmp-p13a-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = createPiFixtureWorkspace(t, '.tmp-p13a-');
   mkdirSync(join(dir, 'rules')); mkdirSync(join(dir, 'agent'));
   writeFileSync(join(dir, 'rules', 'README.md'), '# Required writing rule\nDo not write FORBIDDEN.\n');
   writeFileSync(join(dir, 'sample.md'), 'baseline\n');

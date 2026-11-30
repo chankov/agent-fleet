@@ -10,6 +10,15 @@ type Parent={path:string;identity:string};
 type Entry={allowGroupWrite:boolean;file:FileHandle;path:string;threadId:string;identity:string;parents:Parent[];offset:number;skip:boolean;pending:Buffer;bytes:number;records:number;used:boolean;closed:boolean;signal:AbortSignal;cancel:AbortController;abandon?:()=>void;closing?:Promise<void>};
 function fail(code:string):never{throw Error(code);}
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
+function rolloutForThread(path:string,threadId:string):boolean{
+ const name=basename(path);
+ if(!name.startsWith('rollout-')||!name.endsWith('.jsonl'))return false;
+ const stem=name.slice(0,-'.jsonl'.length),suffix='-'+threadId;
+ if(stem.endsWith(suffix))return true;
+ // A resumed Codex thread can use a distinct rollout segment UUID.
+ const separator=stem.lastIndexOf('_');
+ return separator>=0&&stem.slice(0,separator).endsWith(suffix)&&uuid(stem.slice(separator+1));
+}
 const identity=(s:BigIntStats)=>[s.dev,s.ino,s.uid,s.mode,s.nlink].join(':');
 const parentIdentity=(s:BigIntStats)=>[s.dev,s.ino,s.uid,s.mode].join(':');
 const object=(v:unknown):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -55,7 +64,7 @@ export class CodexProbeTranscript {
   const work=this.#checkpoint(path,threadId,signal,allowGroupWrite);this.#openingTasks.add(work);void work.then(()=>this.#openingTasks.delete(work),()=>this.#openingTasks.delete(work));return work;
  }
  async #checkpoint(path:string,threadId:string,signal:AbortSignal,allowGroupWrite=false):Promise<ProbeCheckpoint>{
-  if(typeof path!=='string'||path.length>4096||/[\u0000-\u001f\u007f]/.test(path)||!isAbsolute(path)||normalize(path)!==path||!path.startsWith(this.#sessions+sep)||!uuid(threadId)||!basename(path).startsWith('rollout-')||!basename(path).endsWith('-'+threadId+'.jsonl')||this.#active.size+this.#closing.size+this.#opening>=16)fail('probe_reader_unsafe_path');
+  if(typeof path!=='string'||path.length>4096||/[\u0000-\u001f\u007f]/.test(path)||!isAbsolute(path)||normalize(path)!==path||!path.startsWith(this.#sessions+sep)||!uuid(threadId)||!rolloutForThread(path,threadId)||this.#active.size+this.#closing.size+this.#opening>=16)fail('probe_reader_unsafe_path');
   const scoped=this.#signal(signal),deadline=performance.now()+this.#timeout;this.#check(scoped,deadline);this.#opening++;
   let file:FileHandle|undefined;
   try{

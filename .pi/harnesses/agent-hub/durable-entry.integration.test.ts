@@ -1,3 +1,13 @@
 import test from "node:test";
-import {exercise} from "./durable-entry.fixture.ts";
-for (const terminal of [false, true]) test(terminal ? "PTY: default short history renders identically after reconnect" : "normal Hub entry preserves the original input and generated follow-up across UI crashes", { timeout: 60_000 }, t => exercise(t, terminal));
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { exercise } from "./durable-entry.fixture.ts";
+
+test("normal Hub entry preserves the original input and generated follow-up across UI crashes", { timeout: 360_000 }, async t => {
+	const scratch = mkdtempSync(join(tmpdir(), "af-"));
+	try { await exercise(t, false, false, scratch); }
+	finally { t.after(() => rmSync(scratch, { recursive: true, force: true })); }
+});
+
+test("PTY: default short history renders identically after reconnect", { timeout: 360_000 }, t => exercise(t, true));

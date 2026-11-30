@@ -1,3 +1,4 @@
+import {checkedWorktreeReview,worktreeReviewRevision,type WorktreeReview} from "./worktree-review.ts";
 import { basePersonaName, isReviewPersona } from "./run-budget.js";
 import { privateProcessProofCurrent, type PrivateProcessProof, type PrivateProofUse } from './private-config-review.ts';
 import { normalizeRuntimeReceipts, type RuntimeReceiptState } from "./runtime-receipts.ts";
@@ -11,7 +12,7 @@ export type TaskScope = "unknown" | "read-only" | "small" | "wide";
 export type ObligationStatus = "satisfied" | "unverified" | "open" | "unsupported" | "waived";
 export type ProcessStage = "classify-risk" | "plan" | "execute" | "acceptance" | "review" | "confirm-action" | "complete";
 
-export interface ProcessStageState { required: boolean; evidenceRef: string | null; revision: string | null; revisionScopes?: string[]; }
+export interface ProcessStageState { worktree?: WorktreeReview; required: boolean; evidenceRef: string | null; revision: string | null; revisionScopes?: string[]; }
 /** The current revision: one value, or the revision over a stage's own basis
  * (revisionScopes; [] is the root repository, whole). */
 export type CurrentRevision = string | ((scopes: readonly string[]) => string);
@@ -30,6 +31,10 @@ function revisionStatus(stage: ProcessStageState, current: CurrentRevision | und
  if (!current || !stage.revision || stage.revision === "unavailable") return "unverified";
  const observed = typeof current === "function" ? current(scopes) : current;
  if (!observed || observed === "unavailable") return "unverified";
+ if(stage.worktree){
+  if(observed!==stage.revision && observed!==stage.worktree.parentRevision)return "open";
+  return worktreeReviewRevision(stage.worktree)===stage.revision ? "satisfied" : "open";
+ }
  return observed === stage.revision ? "satisfied" : "open";
 }
 export interface ProcessAddition { id: string; source: "system1"; taskId: string; evaluationId: string; inputRevision: string; policyVersion: string; questionVersion: string; provider: string; model: string; reason: "security_change" | "wide_change" | "irreversible_execution"; status: "active" | "waived"; waiverReason: string | null; }
@@ -76,7 +81,7 @@ export function normalizeProcessState(value: unknown): ProcessObligationState {
  }
  if(row.workOrigin!==undefined){if(row.workOrigin!=="operator-current-state")throw new Error("Invalid work origin; dependent effects are blocked.");state.workOrigin=row.workOrigin;}
  if (RISKS.has(row.risk)) state.risk = row.risk; if (SCOPES.has(row.scope)) state.scope = row.scope;
- for (const key of ["acceptance", "review", "plan"] as const) { const stage = row[key] && typeof row[key] === "object" ? row[key] : {}; state[key] = { required: key !== "plan" && (key === "acceptance" || stage.required === true || key === "review" && (state.independentRuntimeRequired || state.risk === "high" || state.scope === "wide")), evidenceRef: typeof stage.evidenceRef === "string" && stage.evidenceRef ? stage.evidenceRef : null, revision: typeof stage.revision === "string" && stage.revision ? stage.revision : null, ...(Array.isArray(stage.revisionScopes) && stage.revisionScopes.length && stage.revisionScopes.every((scope: unknown) => typeof scope === "string" && scope) ? { revisionScopes: [...stage.revisionScopes].sort() } : {}) }; }
+ for (const key of ["acceptance", "review", "plan"] as const) { const stage = row[key] && typeof row[key] === "object" ? row[key] : {}; state[key] = { ...(stage.worktree!==undefined?{worktree:checkedWorktreeReview(stage.worktree)}:{}), required: key !== "plan" && (key === "acceptance" || stage.required === true || key === "review" && (state.independentRuntimeRequired || state.risk === "high" || state.scope === "wide")), evidenceRef: typeof stage.evidenceRef === "string" && stage.evidenceRef ? stage.evidenceRef : null, revision: typeof stage.revision === "string" && stage.revision ? stage.revision : null, ...(Array.isArray(stage.revisionScopes) && stage.revisionScopes.length && stage.revisionScopes.every((scope: unknown) => typeof scope === "string" && scope) ? { revisionScopes: [...stage.revisionScopes].sort() } : {}) }; }
  // Review/acceptance remain independent of S1. Planning is optional under the current policy; retain old evidence and source additions.
  if (Array.isArray(row.additions) && (row.additions.length > 300 || Buffer.byteLength(JSON.stringify(row.additions)) > 64 * 1024)) throw new Error("Process additions exceed the persistence limit; dependent effects are blocked.");
  if(Array.isArray(row.reviews))state.reviews=normalizeReviewEvidence(row.reviews);
@@ -121,7 +126,7 @@ export function applyProcessClassification(current: ProcessObligationState, inpu
  return { ok: true, state: next, message: `Process classified: risk ${next.risk}, scope ${next.scope}.` };
 }
 export function effectiveProcessStage(state: ProcessObligationState, stage: "plan" | "review" | "confirmation"): boolean { if (stage === "plan") return false; const s = normalizeProcessState(state); return (stage !== "confirmation" && s[stage].required) || !!s.additions?.some(a => a.status === "active" && (stage === "confirmation" ? a.reason === "irreversible_execution" : a.reason === "wide_change" || a.reason === "security_change")); }
-export function noteProcessStage(state: ProcessObligationState, stage: "acceptance" | "plan" | "review", evidence: { evidenceRef: string; revision: string; revisionScopes?: readonly string[]; changedFiles?: string[]; workOrigin?: "operator-current-state" }): ProcessObligationState { const next = normalizeProcessState(state); if ((stage === "plan" || stage === "acceptance" || effectiveProcessStage(next, stage)) && evidence.evidenceRef && evidence.revision) { const { revisionScopes: _previous, ...rest } = next[stage]; next[stage] = { ...rest, evidenceRef: evidence.evidenceRef, revision: evidence.revision, ...(evidence.revisionScopes?.length ? { revisionScopes: [...new Set(evidence.revisionScopes)].sort() } : {}) }; } if (stage === "acceptance" && evidence.changedFiles) { delete next.privateVerification; delete next.privateVerificationRequired; next.changedFiles = strings(evidence.changedFiles); if(evidence.workOrigin)next.workOrigin=evidence.workOrigin;else delete next.workOrigin; } return next; }
+export function noteProcessStage(state: ProcessObligationState, stage: "acceptance" | "plan" | "review", evidence: { worktree?:WorktreeReview; evidenceRef: string; revision: string; revisionScopes?: readonly string[]; changedFiles?: string[]; workOrigin?: "operator-current-state" }): ProcessObligationState { const next = normalizeProcessState(state); if ((stage === "plan" || stage === "acceptance" || effectiveProcessStage(next, stage)) && evidence.evidenceRef && evidence.revision) { const { revisionScopes: _previous, worktree: _previousTarget, ...rest } = next[stage]; next[stage] = { ...rest, ...(evidence.worktree?{worktree:checkedWorktreeReview(evidence.worktree)}:{}), evidenceRef: evidence.evidenceRef, revision: evidence.revision, ...(evidence.revisionScopes?.length ? { revisionScopes: [...new Set(evidence.revisionScopes)].sort() } : {}) }; } if (stage === "acceptance" && evidence.changedFiles) { delete next.privateVerification; delete next.privateVerificationRequired; next.changedFiles = strings(evidence.changedFiles); if(evidence.workOrigin)next.workOrigin=evidence.workOrigin;else delete next.workOrigin; } return next; }
 export function processOpenObligations(state: ProcessObligationState, revision?: CurrentRevision, privateUse?: PrivateProofUse): string[] { const s = normalizeProcessState(state); const privateRequired = s.privateVerificationRequired || !!s.privateVerification; if (privateProcessProofCurrent(s, privateUse)) return [s.risk === 'unknown' ? 'risk' : '', effectiveProcessStage(s, 'confirmation') ? 'action_confirmation' : ''].filter(Boolean); return [s.risk === "unknown" ? "risk" : "", privateRequired || s.acceptance.required && (!s.acceptance.evidenceRef || !stageRevisionCurrent(s.acceptance, revision, s.changedFiles)) ? "acceptance" : "", privateRequired || effectiveProcessStage(s, "review") && (!s.review.evidenceRef || !stageRevisionCurrent(s.review, revision, s.changedFiles)) ? "review" : "", effectiveProcessStage(s, "confirmation") ? "action_confirmation" : ""].filter(Boolean); }
 // Recovery guidance is derived from effective obligations, not roster size or model advice.
 export function missingProcessRoleRecoveryHints(state: ProcessObligationState, roster: ReadonlySet<string>, currentRevision?: CurrentRevision): string {

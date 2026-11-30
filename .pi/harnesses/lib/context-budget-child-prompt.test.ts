@@ -24,6 +24,10 @@ test("specialist manifest composes only selected references and protocols", () =
 		hasAssertions: true, hasScope: true, hasArtifacts: true, delegateRoles: ["coverage-scout"],
 	});
 	const prompt = nativeSpecialistSystemPrompt({ manifest, userLanguage: "English", agentKey: "editor", runNumber: 2 });
+	const assignedEvidenceFile = "/parent/artifacts/evidence/reviewer-attempt.md";
+	const reviewPrompt = nativeSpecialistSystemPrompt({ manifest, userLanguage: "English", agentKey: "reviewer", runNumber: 2, assignedEvidenceFile });
+	assert.ok(reviewPrompt.includes(assignedEvidenceFile));
+	assert.doesNotMatch(reviewPrompt, /<kind>/);
 	const parts = specialistStandingParts({ replacementPrompt: prompt, toolChars: 12 });
 	assert.deepEqual(manifest.persona.primarySkillPaths, ["skills/incremental-implementation/SKILL.md"]);
 	assert.deepEqual(manifest.taskSkillPaths, ["skills/test-driven-development/SKILL.md"]);

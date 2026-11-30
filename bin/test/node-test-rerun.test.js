@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { configuredConcurrency, configuredRetries, retriedPasses, runNodeTestWithRerun } from "./helpers/node-test-rerun.js";
+import { configuredConcurrency, configuredRetries, retriedPasses, runNodeTestWithRerun, withTestConcurrency } from "./helpers/node-test-rerun.js";
 
 test("retries default to one under CI, zero locally, and accept a bounded override", () => {
   assert.equal(configuredRetries({}), 0);
@@ -22,6 +22,16 @@ test("runner concurrency defaults to four, CI included, and accepts a bounded ov
   assert.equal(configuredConcurrency({ AF_TEST_CONCURRENCY: "1" }), 1);
   assert.equal(configuredConcurrency({ AF_TEST_CONCURRENCY: "8" }), 8);
   for (const raw of ["0", "-1", "1.5", "x", "65"]) assert.throws(() => configuredConcurrency({ AF_TEST_CONCURRENCY: raw }), /1-64/);
+});
+
+test("the configured limit also applies to direct and explicitly capped Node phases", () => {
+  assert.deepEqual(withTestConcurrency(["--test", "example.test.js"], {}),
+    ["--test-concurrency=4", "--test", "example.test.js"]);
+  const args = ["--test", "--test-concurrency=2", "example.test.js"];
+  for (const [limit, expected] of [["1", 1], ["4", 2]]) {
+    assert.deepEqual(withTestConcurrency(args, { AF_TEST_CONCURRENCY: limit }),
+      [`--test-concurrency=${expected}`, "--test", "example.test.js"]);
+  }
 });
 
 test("only tests that passed after the first attempt are reported as retried", () => {

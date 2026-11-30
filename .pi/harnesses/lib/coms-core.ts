@@ -650,6 +650,27 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		return { status: "complete", response: "response" in result ? result.response : undefined };
 	}
 
+	// Only the dispatched, owner-checked instruction on the current branch
+	// supplies a guard context. Queue ACKs and persisted messages alone cannot.
+	function activeInstructionId(): string | undefined {
+		const inbound = currentInbound;
+		if (shuttingDown || !identity || !inbound?.instruction || inbound.fulfilled ||
+			inbound.sender_session !== "local-codex-instruction" || !sameOwner(inbound.instruction.owner, ownerOf(identity))) return;
+		const manager = deps.getContext()?.sessionManager;
+		if (!manager) return;
+		for (let id = manager.getLeafId(); id;) {
+			const entry = manager.getEntry(id);
+			if (!entry) return;
+			if (entry.type === "message" && entry.message.role === "user") return;
+			if (entry.type === "custom_message") {
+				const details = entry.details as {msg_id?: string; sender_session?: string} | undefined;
+				return entry.customType === "coms-inbound" && details?.msg_id === inbound.msg_id &&
+					details.sender_session === inbound.sender_session ? inbound.msg_id : undefined;
+			}
+			id = entry.parentId;
+		}
+	}
+
 	function responseForInbound(ctx: ExtensionContext, inbound: InboundContext): { response: any; error: string | null; sourceEntryId?: string } {
 		const branch = ctx.sessionManager.getBranch();
 		let markerIndex = -1;
@@ -780,7 +801,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 
 	return {
 		connect, send, list, get, await: awaitReply, refresh, respond, settleTurn, dispatchQueued, shutdown,
-		setTurnState, updateScope, writeLiveRegistry, ping, peersInScope, resolveTarget,
+		activeInstructionId, setTurnState, updateScope, writeLiveRegistry, ping, peersInScope, resolveTarget,
 		peerCards, pendingReplies, inboundQueue, scope,
 		get identity() { return identity; },
 		get ready() { return identity !== null && server !== null; },

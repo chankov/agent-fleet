@@ -475,7 +475,7 @@ export function createJevProvider(options: CreateJevProviderOptions): System1Pro
             if (controller.signal.aborted) throw new Aborted();
             return { status: "ok", evaluation };
           }
-          if ((httpResponse.status === 429 || httpResponse.status === 529) && attempts === 1) {
+          if ((httpResponse.status === 429 || httpResponse.status === 529) && attempts === 1 && request.retry !== false) {
             const delay = retryDelay(responseHeader(httpResponse.headers, "retry-after"), now());
             if (now() + delay >= deadline) return { status: "unavailable", reason: statusReason(httpResponse.status) };
             await raceAbort(sleep(delay, controller.signal), controller.signal);

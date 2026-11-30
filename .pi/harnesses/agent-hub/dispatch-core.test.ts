@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createExecutionTrace, createNativeExecutionTrace, projectExecutionTrace } from "./execution-trace.ts";
 import { linuxUserNamespaceSandboxAvailable } from "./write-isolation.ts";
 import { createDispatchComs, createDispatchNative, createDispatchObservability, type ComsDispatchState, type DelegationObservableState, type NativeDispatchState } from "./dispatch-core.ts";
@@ -10,6 +13,9 @@ import { parseAgentFile } from "./config/agents.ts";
 import { applyRoleCeiling, selectRoleDefinitions } from "./config/roles.ts";
 import { dispatchAccess } from "./dispatch-access.ts";
 import { bindResume } from "./task-resume-contract.ts";
+
+const fixtureSession = mkdtempSync(join(tmpdir(), "af-dispatch-"));
+test.after(() => rmSync(fixtureSession, { recursive: true, force: true }));
 
 function comsDeps(overrides: Record<string, unknown> = {}) {
 	let pending: any;
@@ -28,7 +34,7 @@ function comsDeps(overrides: Record<string, unknown> = {}) {
 		},
 		getPendingReply: () => pending,
 		deletePendingReply: () => { pending = undefined; },
-		getSessionDir: () => "/tmp",
+		getSessionDir: () => fixtureSession,
 		getWatchdogJudgeModel: () => null,
 		getResearcherModel: () => null,
 		displayName: (name: string) => name,
@@ -136,7 +142,7 @@ function nativeDeps(state: NativeDispatchState, overrides: Record<string, unknow
 	return {
 		getAgentState: () => state,
 		listAgentStates: () => [state],
-		getSessionDir: () => "/tmp/agent-hub-native-test",
+		getSessionDir: () => fixtureSession,
 		getDispatchPolicy: () => ({ default: "native", grace_s: 0, substitutions: {} }),
 		isComsReady: () => false,
 		getIdentity: () => null,
@@ -751,12 +757,67 @@ test("native retries preserve complete per-dispatch evidence and previous raw se
  assert.notEqual(rawPaths[0], rawPaths[1]); assert.equal(readFileSync(rawPaths[0], "utf8"), "session 1");
 });
 
+async function offlineReviewProvider(sessionDir: string, command: string, inspect?: string) {
+ const { mkdirSync, symlinkSync, writeFileSync } = await import("node:fs");
+ const { join } = await import("node:path");
+ const { resolvePiTestRuntime } = await import("../../../bin/test/helpers/pi-runtime.js");
+ const agentHome = join(sessionDir, "fixture-pi");
+ const bin = join(agentHome, "bin");
+ mkdirSync(bin, { recursive: true });
+ const runtime = resolvePiTestRuntime({ root: process.cwd() });
+ symlinkSync(runtime.cli, join(bin, "pi"));
+ symlinkSync(join(process.cwd(), "node_modules"), join(agentHome, "node_modules"), "dir");
+ const provider = join(agentHome, "provider.ts");
+ const toolCalls = [
+  ...(inspect ? [{ type: "toolCall", id: "review-read", name: "read", arguments: { path: inspect } }] : []),
+  { type: "toolCall", id: "review-check", name: "bash", arguments: { command, ...(inspect ? { timeout: 15 } : {}) } },
+ ];
+ writeFileSync(provider, `
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+let calls = 0;
+export default function(pi) {
+ pi.registerProvider("review-fixture", {
+  name: "Fixture", baseUrl: "http://127.0.0.1", apiKey: "fixture", api: "fixture-api",
+  models: [{ id: "m", name: "m", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64000, maxTokens: 1000 }],
+  streamSimple(model) {
+   const stream = createAssistantMessageEventStream();
+   queueMicrotask(() => {
+    const tool = ${JSON.stringify(toolCalls)}[calls++];
+    const verdict = "**Verdict:** APPROVE";
+    const progress = ${Boolean(inspect)} && tool?.name === "bash";
+    const content = progress ? [{ type: "text", text: "" }, tool] : tool ? [tool] : [{ type: "text", text: verdict }];
+    const message = { role: "assistant", content, api: model.api, provider: model.provider, model: model.id,
+     usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 110, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+     stopReason: tool ? "toolUse" : "stop", timestamp: Date.now() };
+    stream.push({ type: "start", partial: message });
+    if (progress) {
+     stream.push({ type: "text_start", contentIndex: 0, partial: message });
+     for (let i = 0; i < 64; i++) {
+      content[0].text += ".";
+      stream.push({ type: "text_delta", contentIndex: 0, delta: ".", partial: message });
+     }
+     stream.push({ type: "text_end", contentIndex: 0, content: content[0].text, partial: message });
+    }
+    if (tool) {
+     stream.push({ type: "toolcall_start", contentIndex: progress ? 1 : 0, partial: message });
+     stream.push({ type: "toolcall_end", contentIndex: progress ? 1 : 0, toolCall: tool, partial: message });
+    } else stream.push({ type: "text_delta", contentIndex: 0, delta: verdict, partial: message });
+    stream.push({ type: "done", reason: message.stopReason, message });
+    stream.end();
+   });
+   return stream;
+  }
+ });
+}
+`);
+ return { bin, provider };
+}
+
 test("native reviewer runs Cargo through real Pi and closes the checkpoint with a bound receipt", {
  skip: !process.env.AGENT_FLEET_TEST_REVIEW_IMAGE && "set AGENT_FLEET_TEST_REVIEW_IMAGE to a local Rust image"
 }, async t => {
- const { mkdirSync, readFileSync, symlinkSync, writeFileSync } = await import("node:fs");
+ const { readFileSync, writeFileSync } = await import("node:fs");
  const { join } = await import("node:path");
- const { resolvePiTestRuntime } = await import("../../../bin/test/helpers/pi-runtime.js");
  const { spawnPiAgent } = await import("./spawn.ts");
  const { highRiskChangedFixture } = await import("./tools/dispatch-execution.test-support.ts");
  const { createDispatchExecutor } = await import("./tools/dispatch-execution.ts");
@@ -773,41 +834,7 @@ test("native reviewer runs Cargo through real Pi and closes the checkpoint with 
  await createDispatchExecutor(d as any)("build-final", { agent: "editor", task: "Final checkpoint implementation" }, undefined, undefined, { cwd } as any);
  writeFileSync(join(cwd, ".git/info/exclude"), "/.pi/agent-sessions/\n");
  const sessionDir = d.state.getSessionDir();
- const agentHome = join(sessionDir, "fixture-pi");
- const bin = join(agentHome, "bin");
- mkdirSync(bin, { recursive: true });
- const runtime = resolvePiTestRuntime({ root: process.cwd() });
- symlinkSync(runtime.cli, join(bin, "pi"));
- const provider = join(agentHome, "provider.ts");
- writeFileSync(provider, `
-import { createAssistantMessageEventStream } from ${JSON.stringify(join(process.cwd(), "node_modules/@earendil-works/pi-ai/dist/index.js"))};
-let calls = 0;
-export default function(pi) {
- pi.registerProvider("review-fixture", {
-  name: "Fixture", baseUrl: "http://127.0.0.1", apiKey: "fixture", api: "fixture-api",
-  models: [{ id: "m", name: "m", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64000, maxTokens: 1000 }],
-  streamSimple(model) {
-   const stream = createAssistantMessageEventStream();
-   queueMicrotask(() => {
-    const tool = { type: "toolCall", id: "cargo", name: "bash", arguments: { command: ${JSON.stringify(command)} } };
-    const verdict = "**Verdict:** APPROVE";
-    const first = ++calls === 1;
-    const message = { role: "assistant", content: first ? [tool] : [{ type: "text", text: verdict }], api: model.api, provider: model.provider, model: model.id,
-     usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 110, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-     stopReason: first ? "toolUse" : "stop", timestamp: Date.now() };
-    stream.push({ type: "start", partial: message });
-    if (first) {
-     stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
-     stream.push({ type: "toolcall_end", contentIndex: 0, toolCall: tool, partial: message });
-    } else stream.push({ type: "text_delta", contentIndex: 0, delta: verdict, partial: message });
-    stream.push({ type: "done", reason: message.stopReason, message });
-    stream.end();
-   });
-   return stream;
-  }
- });
-}
-`);
+ const { bin, provider } = await offlineReviewProvider(sessionDir, command);
  const reviewer = nativeState();
  reviewer.def = { ...reviewer.def, name: "reviewer", tools: "read,bash,grep,find,ls", readOnly: true };
  d._agents.set("reviewer", reviewer as any);
@@ -841,4 +868,95 @@ export default function(pi) {
  assert.equal(testReceipt.observation.isolation, "docker");
  assert.equal(testReceipt.observation.beforeRevision, review.revision);
  assert.match(testReceipt.observation.source.fingerprint, /^[a-f0-9]{64}$/);
+});
+
+test("main Hub receives exit code zero from guarded bash in a real native linked-worktree reviewer", {
+ skip: process.platform !== "darwin" && (process.platform !== "linux" || !linuxUserNamespaceSandboxAvailable()), timeout: 120_000,
+}, async t => {
+ const { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+ const { tmpdir } = await import("node:os");
+ const { join } = await import("node:path");
+ const { execFileSync } = await import("node:child_process");
+ const { spawnPiAgent } = await import("./spawn.ts");
+ const { createDamageHubSession } = await import("./damage-guard-hub.ts");
+ const { normalizeSystem1Config } = await import("../lib/system1/config-v2.js");
+ const { resolveSessionRoots, withSessionRoots } = await import("../lib/workspace-context.ts");
+ const { bindWorktreeReview, remoteReview } = await import("./worktree-review.ts");
+
+ const dir = realpathSync(mkdtempSync(join(tmpdir(), "fleet-guarded-review-")));
+ t.after(() => rmSync(dir, { recursive: true, force: true }));
+ const workspace = join(dir, "main"), checkout = join(dir, "review");
+ const sessionDir = join(workspace, ".pi/agent-sessions/sessions/hub");
+ mkdirSync(sessionDir, { recursive: true });
+ const git = (...args: string[]) => execFileSync("git", ["-C", workspace, ...args], { stdio: "pipe" });
+ git("init");
+ symlinkSync(join(process.cwd(), ".pi/harnesses"), join(workspace, ".pi/harnesses"), "dir");
+ copyFileSync(join(process.cwd(), ".pi/damage-control-rules.yaml"), join(workspace, ".pi/damage-control-rules.yaml"));
+ writeFileSync(join(workspace, ".gitignore"), ".pi/agent-sessions/\n");
+ writeFileSync(join(workspace, "review-check.cjs"), "if (process.cwd() !== process.argv[2]) process.exit(1);\n");
+ git("add", ".");
+ git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-m", "review fixture");
+ git("worktree", "add", "--detach", checkout);
+ const command = `node review-check.cjs ${checkout}`;
+ const { bin, provider } = await offlineReviewProvider(sessionDir, command, "review-check.cjs");
+ await withSessionRoots(resolveSessionRoots(workspace), async () => {
+  const assessments: string[] = [];
+  const hub = createDamageHubSession({
+   root: workspace, snapshot: normalizeSystem1Config({ version: 2, mode: "auto", provider: "typesafe", model: "jev-1.13.0", apiKeyEnv: "TYPESAFE_API_KEY", consumers: { damageGuard: { mode: "active", remoteScopes: { commands: true }, include: ["docs"] } } }),
+   taskId: () => "step-2", append() {}, entries: () => [], canRead: () => true, selected: true,
+   childAuthority: { taskToken: () => "step-2", admit: () => true },
+   traceBus: { emit: (_channel, value) => { const { start } = value as import("../lib/execution-trace.ts").TraceEnvelope; if (start.source === "damage-guard" && start.tool) assessments.push(start.tool); } },
+   ask: async () => assert.fail("benign declared check requested human approval"),
+  });
+  t.after(() => hub.dispose());
+  hub.accept("review step 2");
+  await hub.start();
+  const { roots, proof } = bindWorktreeReview(workspace, checkout);
+  const def = applyRoleCeiling(parseAgentFile("agents/reviewer.md")!);
+  const reviewer = { ...nativeState(), def };
+  const eventDelay = new Int32Array(new SharedArrayBuffer(4));
+  let timelineDeltas = 0;
+  const native = createDispatchNative(nativeDeps(reviewer, {
+   // Model the synchronous timeline work of a long-lived Hub when a streamed
+   // tool call and many preceding deltas are waiting together on child stdout.
+   appendTimelineText(_state: unknown, _kind: string, delta: string) {
+    if (delta === ".") {
+     timelineDeltas++;
+     Atomics.wait(eventDelay, 0, 0, 65);
+    }
+   },
+   getSessionDir: () => sessionDir,
+   getSafetyHarnessPath: () => join(workspace, ".pi/harnesses/damage-control-continue/index.ts"),
+   resolvedModel: () => "review-fixture/m",
+   getDelegateExtensionPath: () => join(workspace, ".pi/harnesses/agent-hub/delegate.ts"),
+   currentBudget: () => ({ delegation: true, agentTurnMs: null }),
+   prepareDamageGuard: (input: Parameters<typeof hub.prepare>[0]) => {
+    const registration = hub.prepare(input);
+    assert.ok(registration, "the parent broker must register the physical reviewer");
+    return registration;
+   },
+   spawnPiAgentWithModelFallback: (settings: any, _fallback: unknown, callbacks: any) => {
+    const home = settings.writeIsolation.tempPaths[0];
+    return spawnPiAgent({ ...settings, extensions: [...settings.extensions, provider], turnDeadlineMs: 90_000,
+     env: { ...settings.env, HOME: home, PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", PATH: bin + ":" + process.env.PATH } }, callbacks);
+   },
+  }));
+  const result = await withSessionRoots(roots, () => native.dispatchAgent(def.name, "verify step 2", {
+   ...extensionContext, cwd: checkout, [remoteReview]: proof,
+  }, [], ["review-check.cjs"], undefined, "native", false, {
+   taskId: "step-2", instructions: "verify step 2", scope: ["review-check.cjs"], declaredChecks: [command],
+  }, ["independent-review"], dispatchAccess(def, "operator-current-state")));
+  const diagnostics = JSON.stringify({ output: result.output, tools: result.toolEvents, bashResult: reviewer.timeline.find(row => row.title === "Result: bash")?.content });
+  assert.equal(result.lifecycle?.launched, true, diagnostics);
+  assert.equal(result.writeIsolation?.applied, true);
+  assert.equal(timelineDeltas, 64, diagnostics);
+  assert.deepEqual(assessments, ["bash"], diagnostics);
+  const receipt = result.runtimeTests?.find(record => record.command === command);
+  assert.equal(receipt?.exitCode, 0, diagnostics);
+  assert.match(receipt!.beforeRevision, /^[0-9a-f]{64}$/);
+  assert.equal(receipt!.afterRevision, receipt!.beforeRevision);
+  assert.ok(result.evidencePath, "Hub persisted the dispatch evidence");
+  const saved = JSON.parse(readFileSync(result.evidencePath, "utf8"));
+  assert.deepEqual(saved.runtimeTests, result.runtimeTests);
+ });
 });

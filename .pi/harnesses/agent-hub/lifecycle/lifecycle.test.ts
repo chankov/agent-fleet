@@ -52,7 +52,7 @@ test("a concurrent dispatch waits for the matching external blocker answer", () 
 	});
 	const gate = () => checkExternalBlockerGate({ blockers: [{ what: "missing destination" }], marker, acknowledged, askUserAvailable: true });
 	const ask = (id: string, context: string) => handlers.toolStart({ toolName: "ask_user", toolCallId: id, args: { context } });
-	const finish = (id: string, response: string, isError = false, cancelled = false) =>
+	const finish = (id: string, response: unknown, isError = false, cancelled = false) =>
 		handlers.toolEnd({ toolName: "ask_user", toolCallId: id, result: { details: { response, cancelled } }, isError });
 
 	ask("first", marker);
@@ -70,7 +70,10 @@ test("a concurrent dispatch waits for the matching external blocker answer", () 
 	ask("declined", marker);
 	finish("declined", "Cancel");
 	assert.ok(gate());
+	ask("decorated", marker);
+	finish("decorated", { kind: "selection", selections: ["Потвърждавам (Confirm)"] });
+	assert.ok(gate());
 	ask("current", marker);
-	finish("current", "Confirm");
+	finish("current", { kind: "selection", selections: ["Confirm"] });
 	assert.equal(gate(), null);
 });

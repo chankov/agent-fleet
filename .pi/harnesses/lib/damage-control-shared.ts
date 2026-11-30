@@ -20,17 +20,13 @@ import * as path from "path";
 import { parse as parseYaml } from 'yaml';
 import { safeSourceRead } from './safe-source-read.js';
 import { readDamagePolicy } from './damage-policy.ts';
-import { sessionRootsFromEnv } from './workspace-context.ts';
+import { sessionRootsFromEnv, type SessionRoots } from './workspace-context.ts';
 
 /** Explicit file-access check for consumers outside the named tool hook. Invalid policy fails closed. */
 export function currentFileAccessAllowed(root: string, target: string): boolean {
  try {
   const roots=sessionRootsFromEnv();
-  if(roots?.mode==='targeted') {
-   if(fs.realpathSync(root)!==roots.executionRoot)return false;
-   const policy=readDamagePolicy(root)!;
-   return !policy.rules.zeroAccessPaths.some(p=>damageControlPathMatches(path.resolve(root,target),p,roots.executionRoot));
-  }
+  if(roots?.mode==='targeted') return fs.realpathSync(root)===roots.executionRoot&&currentTargetFileAccessAllowed(roots,target);
  } catch { return false; }
  const project = path.join(root, '.pi/damage-control-rules.yaml');
  const global = path.join(os.homedir(), '.pi/damage-control-rules.yaml');
@@ -41,6 +37,16 @@ export function currentFileAccessAllowed(root: string, target: string): boolean 
   if (!policy || typeof policy !== 'object' || Array.isArray(policy) || (policy.zeroAccessPaths !== undefined && (!Array.isArray(policy.zeroAccessPaths) || policy.zeroAccessPaths.some((p: unknown) => typeof p !== 'string')))) return false;
   return !(policy.zeroAccessPaths ?? []).some((p: string) => damageControlPathMatches(path.resolve(root, target), p, root));
  } catch { return false; }
+}
+
+// The broker calls this behind its live root authority and the provider's
+// checkout gate. Re-read workspace policy here, without a second Git round.
+export function currentTargetFileAccessAllowed(roots:SessionRoots,target:string):boolean {
+ try {
+  if(roots.mode!=='targeted'||fs.realpathSync(roots.executionRoot)!==roots.executionRoot)return false;
+  const policy=readDamagePolicy(roots.executionRoot,roots);
+  return !!policy&&!policy.rules.zeroAccessPaths.some(p=>damageControlPathMatches(path.resolve(roots.executionRoot,target),p,roots.executionRoot));
+ }catch{return false;}
 }
 
 // Env plumbing agent-hub sets on spawned children. spawnPiAgent spreads

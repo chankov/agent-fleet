@@ -1,3 +1,4 @@
+import { createPiFixtureWorkspace } from "../../../bin/test/helpers/pi-fixture-workspace.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -15,8 +16,7 @@ const pi = join(repo, "node_modules/.bin/pi");
 const observer = fileURLToPath(new URL("./proactive-observer.ts", import.meta.url));
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 function fixture(t: { after: (fn: () => void) => void }) {
- const dir = mkdtempSync(join(repo, ".tmp-p4-observer-"));
- t.after(() => rmSync(dir, { recursive: true, force: true }));
+ const dir = createPiFixtureWorkspace(t, ".tmp-p4-observer-");
  assert.equal(spawnSync("git", ["init", "-q", dir]).status, 0);
  writeFileSync(join(dir, "sample.md"), "original\n");
  assert.equal(spawnSync("git", ["-C", dir, "add", "sample.md"]).status, 0);

@@ -32,7 +32,8 @@ import { evaluateProcessObligations, processAllowsPersona, processPreEffectGate 
 import { dispatchAccess, isInspectionAccess, isTrackedAccess, type DispatchAccess } from "../dispatch-access.ts";
 import { assignmentPracticeIds, formatAssignmentBlock, isResearcherRole, isReviewerRole, isRoleName, resolveAssignment, ROLE_NAMES, type ResolvedAssignment } from "../config/roles.ts";
 import { PRACTICE_IDS } from "../config/practices.ts";
-import { sessionRootsFromEnv, workspaceRoot } from "../../lib/workspace-context.ts";
+import {bindWorktreeReview,remoteReview,type ReviewContext} from "../worktree-review.ts";
+import { withSessionRoots, sessionRootsFromEnv, workspaceRoot } from "../../lib/workspace-context.ts";
 
 type Gate = { reason: string; message: string } | null;
 export type { DispatchExecutionState, DispatchExecutorDeps, WriterEntry } from "./dispatch-execution-types.ts";
@@ -198,10 +199,19 @@ export function parallelWriterGate(d: DispatchExecutorDeps, agent: string, param
 	return null;
 }
 
+
 export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentParams, ctx: ExtensionContext): PreparedDispatch | ToolExecutionResult {
 	const s = d.state; const { task, artifacts, scope, review_reason } = params; const agent = normalizeAgentInput(params.agent);
+ const reviewTarget=(ctx as ReviewContext)[remoteReview];
+ const registeredTarget=s.getProcessState?.()?.acceptance.worktree;
+ if(isReviewPersona(agent) && registeredTarget && registeredTarget.targetId!==reviewTarget?.targetId)
+  return refusal(d,agent,task,"worktree_review_refused","This checkpoint belongs to "+registeredTarget.checkout+". Dispatch its review with that worktree.");
+ if(reviewTarget && s.getProcessState?.()?.changedFiles.length && registeredTarget?.targetId!==reviewTarget.targetId)
+  return refusal(d,agent,task,"worktree_review_refused","Registered task changes belong to another checkout. Open a separate checkpoint task in this Hub.");
  const privateMode = params.review_mode === 'private-config-current-state';
  const operatorMode = params.review_mode === 'operator-current-state';
+ if(params.review_head!==undefined && (!params.review_base || !operatorMode))return refusal(d,agent,task,"operator_state_preflight_failed","review_head requires a committed current-state review.");
+ if(params.review_base!==undefined && !operatorMode)return refusal(d,agent,task,"operator_state_preflight_failed","review_base requires operator-current-state mode.");
  const runChecks = params.review_mode === "run-checks";
  if (!privateMode && (params.private_config_files !== undefined || params.verifier_sources !== undefined)) return refusal(d,agent,task,'private_config_preflight_failed','Private declarations require explicit private-config-current-state mode.');
  if (privateMode) {
@@ -251,10 +261,12 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
  if(operatorMode){
   try {
    const state=s.getAgentStates().get(agent),tools=String(state?.def.tools??'').split(',').map(t=>t.trim());
-   if(!state||tools.some(t=>['edit','write'].includes(t)))throw Error('operator_state_writable_tools');
+   if(!state || (reviewTarget && (access.writable || !access.activeCheck)) || tools.some(t=>['edit','write'].includes(t)))throw Error('operator_state_writable_tools');
    if(!tools.includes('bash'))throw Error('operator_state_tests_unavailable');
    operatorSnapshot=takeSnapshot();
-   operatorCandidate=captureOperatorState({scope,cwd:ctx.cwd||process.cwd(),snapshot:operatorSnapshot,revision:revisionFor(operatorSnapshot,basisFor(operatorSnapshot))});
+   if(params.review_head!==undefined && params.review_head!==operatorSnapshot.head)throw Error("operator_state_commit_head_changed");
+   operatorCandidate=captureOperatorState({scope,reviewBase:params.review_base,cwd:ctx.cwd||process.cwd(),snapshot:operatorSnapshot,revision:revisionFor(operatorSnapshot,basisFor(operatorSnapshot))});
+   operatorCandidate.worktree=(ctx as ReviewContext)[remoteReview];
    const registered = s.getProcessState!().changedFiles;
    const omitted = checkScope(registered, operatorCandidate.paths).outOfScope;
    if (omitted.length) {
@@ -274,7 +286,7 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
 	const beforeSnapshot = operatorSnapshot ?? takeSnapshot();
 	const revisionBasis = basisFor(beforeSnapshot);
 	const beforeRevision = revisionFor(beforeSnapshot, revisionBasis);
-	const reviewConditions = [review_reason ?? "", scope ?? [], params.review_mode ?? "changes", beforeRevision,
+	const reviewConditions = [review_reason ?? "", scope ?? [], params.review_mode ?? "changes", beforeRevision, ...(params.review_base ? [params.review_base] : []),
 		s.getWriterGeneration?.(), s.getActiveWritableDispatches() > 0 || !!s.getActiveWriters?.().length];
 	const fingerprint = taskFingerprint(agent, isReviewPersona(agent) ? `${task}\n${JSON.stringify(reviewConditions)}` : task);
 	// A consumed continuation permit is the explicit, human-confirmed repeat of an
@@ -290,6 +302,8 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
  const wideReview = assignmentPracticeIds(assignment).includes("independent-review") && wideRegressionRequired(processState);
  const automated = (staticReviewRequirements ?? requirements).filter(r => ["test","code-grep"].includes(r.tag) && r.id !== "AF-MIN-CHANGE");
  if (wideReview) {
+  const registered=processState?.changedFiles ?? [];
+  if(staticReviewRequirements && registered.length && !scopeGlobs.length)return refusal(d,agent,task,"review_scope_incomplete","Wide acceptance review needs the registered task files in the structured scope before launch. For a separate plan step use a dedicated task ledger and its complete Git delta. Read the registered paths in the task state.");
   const unbound = automated.filter(r => !r.source || !(r.testCommand || r.compilerCommand));
   if (!automated.length || unbound.length) return refusal(d, agent, task, "regression_contract_missing",
    "Declare sourced automated regression checks before acceptance review. Missing declarations: " + (unbound.map(r => r.id).join(", ") || "all scoped checks"));
@@ -314,11 +328,17 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
   const outstanding = [...new Set(coverage.missing.flatMap(r => r.commands))];
   coverageBrief += "\nThe runtime revalidated existing receipts for this candidate. For the automated checks, execute only the outstanding commands: " + JSON.stringify(outstanding) + ". Complete the independent source review and report any open findings.";
  }
+ if (operatorCandidate?.commitRange) {
+  const {base,head}=operatorCandidate.commitRange;
+  if(operatorCandidate.worktree)coverageBrief += `\nLinked checkout: ${operatorCandidate.worktree.checkout} (target ${operatorCandidate.worktree.targetId}).`;
+  coverageBrief += `\nInspect the complete committed delta from ${base} to ${head} in the declared files. Record a verdict for the integrated checkpoint.`;
+ }
  const declaredTask = contract.files.length ? `${acceptedTask}${coverageBrief}\n\n## Expected deliverables (explicit contract)\nProduce these exact files and report their paths. The hub will read them back; a prose claim is not delivery.\n${contract.files.map(file => `- ${file.path}`).join("\n")}` : acceptedTask + coverageBrief;
 	const agentState = s.getAgentStates().get(agent.toLowerCase());
 	const resumeContract = {
   declaredChecks: Object.freeze([...new Set(requirements.flatMap(r => [r.testCommand, r.compilerCommand].filter((c): c is string => !!c)))]),
   ...(privateConfig ? {privateConfig} : {}),
+  ...(reviewTarget ? {worktreeId:reviewTarget.targetId} : {}),
 		taskId: d.noProgress.taskId(), instructions: declaredTask, scope: scopeGlobs,
   // No parent ledger is the supported legacy task-text contract, not a bound minimal-only contract.
   boundAssertionIds: s.getAssertions().length ? Object.freeze(validateBoundAssertionIds(requirements.map(requirement => requirement.id))) : undefined,
@@ -369,7 +389,7 @@ async function runWithAutoResearch(d: DispatchExecutorDeps, p: PreparedDispatch,
 	const findingClause = reviewBudgetClause(d.state.getTaskTier(), p.agent); const dispatchedTask = findingClause ? `${p.task}\n\n${findingClause}` : p.task;
 	let result = await d.dispatchAgent(p.agent, dispatchedTask, ctx, p.inputArtifacts, p.scopeGlobs, params.watchdog, params.backend ?? "auto", false, p.resumeContract, p.revisionScopes, p.access);
 	let billed = result.billed ?? 0; let out = result.out ?? 0; const researchRounds: RunData["researchRounds"] = [];
-	while (result.exitCode === 0 && !signal?.aborted && researchRounds.length < MAX_AUTO_RESEARCH_ROUNDS && p.taskToken === d.noProgress.taskToken() && p.sessionDir === d.state.getSessionDir()) {
+	while (!p.operatorCandidate?.worktree && result.exitCode === 0 && !signal?.aborted && researchRounds.length < MAX_AUTO_RESEARCH_ROUNDS && p.taskToken === d.noProgress.taskToken() && p.sessionDir === d.state.getSessionDir()) {
 		const questions = d.extractNeedsResearch(result.output).slice(0, MAX_AUTO_RESEARCH_QUESTIONS); if (!questions.length) break;
 		d.state.setTaskResearchCount(d.state.getTaskResearchCount() + questions.length); d.budget.updateModeStatus();
 		onUpdate?.({ content: [{ type: "text", text: `${p.agent} paused for research (${questions.length} question(s)) — spawning read-only helpers...` }], details: { agent: p.agent, task: p.task, status: "researching" } });
@@ -463,6 +483,8 @@ function dispatchExecutionConditions(d: DispatchExecutorDeps, params: DispatchAg
 		model: (state ? d.resolvedAgentModel?.(state.def, ctx) : undefined) ?? state?.def.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null),
 		backend: params.backend ?? "auto",
 		...(params.review_mode === "operator-current-state" && process.platform === "linux" ? { operatorReviewSandbox: "isolated-cargo-memlock-v3" } : {}),
+		...(params.backend !== "coms" && d.fleetInstructionActive?.() ? { fleetInstructionContext: true } : {}),
+		...(params.backend !== "coms" && d.damageGuardNativeRegistrationReady?.() ? { damageGuardNativeRegistrationReady: true } : {}),
         externalBlockerAcknowledged: d.state.getExternalBlockerAcknowledged(),
 	};
 }
@@ -680,7 +702,7 @@ export function createDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 	const reserved = new Map<string, number>();
 	const assignments = createAssignmentTracker(d, reserved);
 	const guarded = createGuardedDispatchExecutor(d);
-	return async (id, params, signal, onUpdate, ctx) => {
+ const execute:ToolExecutor<DispatchAgentParams> = async (id, params, signal, onUpdate, ctx) => {
 		const requested = normalizeAgentInput(params.agent);
 		let queue: { leave: () => void } | null = null;
 		if (params.after !== undefined) {
@@ -701,6 +723,19 @@ export function createDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		try { result = await guarded(id, routed.params, signal, onUpdate, ctx); return attributeInstance(result, requested, routed.params.agent); }
 		finally { assignments.settle(routed.params.agent, taskToken, result); routed.release(); assignments.notify(); }
 	};
+ return (id,params,signal,onUpdate,ctx)=>{
+  if(params.worktree===undefined)return execute(id,params,signal,onUpdate,ctx);
+  const reject=(message:string)=>refusal(d,params.agent,params.task,"worktree_review_refused",message);
+  if(!isReviewerRole(normalizeAgentInput(params.agent)) || params.backend!=="native" ||
+    params.review_mode!=="operator-current-state" || !params.review_base || !params.review_head || typeof params.worktree!=="string" || !params.worktree.trim() ||
+    (params.practices?.length && !params.practices.includes("independent-review")))
+   return Promise.resolve(reject("A linked checkout requires native independent operator-current-state review with review_base and review_head."));
+  let target:ReturnType<typeof bindWorktreeReview>;
+  try{target=bindWorktreeReview(ctx.cwd,params.worktree);}
+  catch(error){return Promise.resolve(reject(String(error)));}
+  const child=Object.create(ctx,{cwd:{value:target.roots.executionRoot},[remoteReview]:{value:target.proof}}) as ReviewContext;
+  return withSessionRoots(target.roots,()=>execute(id,{...params,worktree:target.roots.executionRoot},signal,onUpdate,child));
+ };
 }
 
 function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<DispatchAgentParams> {
@@ -721,7 +756,7 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		try { preflightDeliverables(params, { cwd: ctx.cwd || process.cwd(), sessionDir: d.state.getSessionDir() }); }
 		catch (error) { return refusal(d, agent, params.task, "scope_preflight_failed", String(error)); }
 		if (signal?.aborted) return refusal(d, agent, params.task, "cancelled", "Operation cancelled before dispatch.");
-        if (independentReview && isReviewPersona(agent) && (!params.review_mode || params.review_mode === "changes") && !needsComsWriter(d, agent, params) && !params.review_reason && !params.deliverables?.length && !/(?:USER|ORCHESTRATOR)_ANSWER:/.test(params.task) && !d.state.getActiveWritableDispatches() && !d.state.getActiveWriters?.().length && d.state.getProcessState && !d.state.getProcessState().independentRuntimeRequired) {
+        if (independentReview && params.review_base === undefined && params.review_head === undefined && isReviewPersona(agent) && (!params.review_mode || params.review_mode === "changes") && !needsComsWriter(d, agent, params) && !params.review_reason && !params.deliverables?.length && !/(?:USER|ORCHESTRATOR)_ANSWER:/.test(params.task) && !d.state.getActiveWritableDispatches() && !d.state.getActiveWriters?.().length && d.state.getProcessState && !d.state.getProcessState().independentRuntimeRequired) {
             const state=d.state.getProcessState();
             let cached=null;
             try {
@@ -743,6 +778,7 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
                 return {content:[{type:"text",text:`Independent ${agent} review already covers this unchanged scope and requirements. Reused evidence: ${cached.evidenceRef}. No child launched. New review focus requires review_reason.`}],details:{status:"review_reused",reused:true,started:false,notStarted:true,exitCode:0,elapsed:0,returnPath:cached.evidenceRef,processVerdict:verdict,accepted:verdict.accepted}};
             }
         }
+		const prepared = prepareDispatch(d, params, ctx); if (!("agent" in prepared)) return prepared;
         if(independentReview && params.review_mode !== 'private-config-current-state' && isReviewPersona(agent) && d.state.getProcessState){
             const state=d.state.getProcessState();
             if(state.review.evidenceRef){
@@ -751,7 +787,6 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
                 if(d.state.processBlock?.())return refusal(d,agent,params.task,"process_state_corrupt","Fresh review invalidation could not be persisted.");
             }
         }
-		const prepared = prepareDispatch(d, params, ctx); if (!("agent" in prepared)) return prepared;
         if (independentReview && prepared.access.reviewMode === "run-checks" && d.state.getProcessState) {
             const state = d.state.getProcessState();
             const next = { ...state, independentRuntimeRequired: true as const, review: { ...state.review, required: true, evidenceRef: null, revision: null } };

@@ -15,9 +15,9 @@ import { commandPath, digest, receiptPath } from "./durable-entry-store.ts";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding'=false) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding'=false, tempRoot = tmpdir()) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
-	const dir = mkdtempSync(join(tmpdir(), "fleet-durable-entry-"));
+	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
 	const agentDir = join(dir, "agent");
 	mkdirSync(join(cwd, "agents"), { recursive: true });
@@ -65,6 +65,8 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const preload = join(dir, "fixture-fetch.mjs");
 	writeFileSync(preload, `
 import {appendFileSync,readFileSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+if (tmpdir() !== ${JSON.stringify(tempRoot)}) throw Error('Durable fixture child lost its private temporary directory');
 if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash==='journal'}) {
  const journal=readFileSync(${JSON.stringify(join(dir,'journal-path'))},'utf8');
  writeFileSync(${JSON.stringify(join(dir,'journal-at-host-entry'))},readFileSync(journal));
@@ -85,6 +87,12 @@ globalThis.fetch = (input, init) => {
  return request(input, {...init, headers});
 };
 `);
+	// Keep fixture secrets isolated while forwarding the designated writable scratch
+	// to just, tmux, the UI and detached hosts. Pi also uses it for its loader cache.
+	const childEnv = {
+		HOME: dir, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", NODE_OPTIONS: `--import=${preload}`,
+		TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot,
+	};
 	const uiChildren = new Set<ReturnType<typeof start>>();
 	function start(...args: string[]) {
 		const pi = fileURLToPath(new URL("./bundle/cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
@@ -92,7 +100,7 @@ globalThis.fetch = (input, init) => {
 		if (!readdirSync(dir).includes("bin")) { mkdirSync(bin); symlinkSync(pi, join(bin, "pi")); }
 		const child = spawn("just", ["fleet", "hub", "--mode", "rpc", "--model", "fixture/offline", ...args], {
 			cwd, detached: true, stdio: ["pipe", "pipe", "pipe"],
-			env: { ...(panelMode?{HERDR_PANE_ID:"wT:p1",AGENT_FLEET_PROFILE_ID:"test",AGENT_FLEET_MONITOR_RUNTIME_DIR:join(dir,"m")}:{}), PATH: `${bin}:${process.env.PATH}`, HOME: dir, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", NODE_OPTIONS: `--import=${preload}` },
+			env: { ...childEnv, ...(panelMode?{HERDR_PANE_ID:"wT:p1",AGENT_FLEET_PROFILE_ID:"test",AGENT_FLEET_MONITOR_RUNTIME_DIR:join(dir,"m")}:{}), PATH: `${bin}:${process.env.PATH}` },
 		});
 		const events: any[] = [];
 		let stderr = "";
@@ -120,7 +128,9 @@ globalThis.fetch = (input, init) => {
 		return ui;
 	}
 	async function until<T>(read: () => T | undefined, detail: () => string = () => JSON.stringify(calls)) {
-		for (let i = 0; i < 320; i++) {
+		// A cold Pi extension load can exceed 16 seconds in a confined reviewer.
+		const deadline = performance.now() + 90_000;
+		while (performance.now() < deadline) {
 			const value = read();
 			if (value !== undefined) return value;
 			await delay(50);
@@ -148,7 +158,7 @@ globalThis.fetch = (input, init) => {
 		mkdirSync(bin);
 		symlinkSync(fileURLToPath(new URL("./bundle/cli.js", import.meta.resolve("@earendil-works/pi-coding-agent"))), join(bin, "pi"));
 		const tmux = (...args: string[]) => execFileSync("tmux", ["-S", socket, ...args], { encoding: "utf8", cwd,
-			env: { HOME: dir, PATH: `${bin}:${process.env.PATH}`, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", NODE_OPTIONS: `--import=${preload}` } });
+			env: { ...childEnv, PATH: `${bin}:${process.env.PATH}` } });
 		const launch = (name: string, ...args: string[]) => tmux("new-session", "-d", "-x", "180", "-y", "90", "-s", name, "just", "fleet", "hub", "--provider", "fixture", "--model", "offline", ...args);
 		const screen = (name: string) => tmux("capture-pane", "-p", "-t", name);
 		const wait = (name: string, marker: string) => until(() => screen(name).includes(marker) || undefined, () => screen(name));
@@ -217,7 +227,7 @@ globalThis.fetch = (input, init) => {
     if(crash==='batch') {
         const bin=join(dir,'bin'); mkdirSync(bin); symlinkSync(fileURLToPath(new URL('./bundle/cli.js',import.meta.resolve('@earendil-works/pi-coding-agent'))),join(bin,'pi'));
         for(const [flags,input] of [[['--print','batch print'],''],[['--mode','json','batch json'],''],[[],'batch pipe']] as [string[],string][]) {
-            const child=spawn('just',['fleet','hub','--model','fixture/offline',...flags],{cwd,env:{PATH:`${bin}:${process.env.PATH}`,HOME:dir,PI_CODING_AGENT_DIR:agentDir,PI_OFFLINE:'1',NODE_OPTIONS:`--import=${preload}`}});
+            const child=spawn('just',['fleet','hub','--model','fixture/offline',...flags],{cwd,env:{...childEnv,PATH:`${bin}:${process.env.PATH}`}});
             const done=once(child,'close'); let out='',err=''; child.stdout.on('data',d=>out+=d); child.stderr.on('data',d=>err+=d); child.stdin.end(input);
             const count=calls.length; assert.equal((await done)[0],0,err); assert.equal(calls.length,count+1,err);
             assert.match(out,new RegExp(`fixture-original-${count+1}`)); assert.match(JSON.stringify(calls[count].messages),new RegExp(input||flags.at(-1)!));
@@ -324,7 +334,7 @@ globalThis.fetch = (input, init) => {
             const file=admitted.fleetJournalFile;
             writeFileSync(file,readFileSync(file,'utf8').split('\n').filter(line=>!line.includes('agent-hub-durable-submission')).join('\n'));
         }
-        const restarts=Array.from({length:2},()=>spawn(process.execPath,[join(root,'.pi/harnesses/agent-hub/durable-entry-host.ts'),store,key],{cwd:crash==='worktree'?dir:cwd,env:{HOME:dir,PI_CODING_AGENT_DIR:agentDir,PI_OFFLINE:'1',FIXTURE_RECOVERY:'1',NODE_OPTIONS:`--import=${preload}`},stdio:'ignore'}));
+        const restarts=Array.from({length:2},()=>spawn(process.execPath,[join(root,'.pi/harnesses/agent-hub/durable-entry-host.ts'),store,key],{cwd:crash==='worktree'?dir:cwd,env:{...childEnv,FIXTURE_RECOVERY:'1'},stdio:'ignore'}));
 		assert.deepEqual(await Promise.all(restarts.map(async p=>(await once(p,'exit'))[0])),[0,0]);
         if(crash==='stale') {
             assert.equal(JSON.parse(readFileSync(receiptPath(store,key),'utf8')).failure,'superseded_or_unordered');
@@ -364,7 +374,7 @@ globalThis.fetch = (input, init) => {
         assert.equal(digest(unknown.details.requestId),key);
         assert.deepEqual(starts(),[String(pid)],'observation must not start a host');
         // Explicitly restart the real host on the original admitted command.
-        const restart=()=>spawn(process.execPath,[join(root,'.pi/harnesses/agent-hub/durable-entry-host.ts'),store,key],{cwd,env:{HOME:dir,PI_CODING_AGENT_DIR:agentDir,PI_OFFLINE:'1',NODE_OPTIONS:`--import=${preload}`},stdio:'ignore'});
+        const restart=()=>spawn(process.execPath,[join(root,'.pi/harnesses/agent-hub/durable-entry-host.ts'),store,key],{cwd,env:childEnv,stdio:'ignore'});
         const retries=[restart(),restart()];
         const exits=await Promise.all(retries.map(child=>once(child,'exit')));
         assert.deepEqual(exits.map(([code])=>code),[0,0]);

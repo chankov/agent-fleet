@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { constants } from "node:fs";
 
 export type WriteIsolationBackend = "auto" | "bubblewrap" | "seatbelt" | "missing";
@@ -17,6 +17,8 @@ export interface WriteIsolationRequest {
 	tempPaths?: string[];
 	/** Linux native acceptance checks need their own shared-memory filesystem. */
 	privateSharedMemory?: boolean;
+	/** Let Pi acquire project settings locks without adding host checkout entries. */
+	privateProjectLocks?: boolean;
 	/**
 	 * Directories where Pi creates `<file>.lock` directories beside its state files
 	 * (its agent directory and the project `.pi`). New entries may be created there;
@@ -56,6 +58,8 @@ export interface WriteIsolationResult extends WriteIsolationPolicy {
 }
 
 export const OPERATOR_REVIEW_TEMP = "/.agent-fleet-review-tmp";
+// Keep space for 64-byte managed socket names under the Linux sun_path limit.
+export const OPERATOR_REVIEW_BUILD_TEMP = "/.af-build";
 
 const GLOB_META = /[*?\[\]{}!]/;
 
@@ -184,8 +188,9 @@ function seatbeltProfile(files: string[], directories: string[], lockDirectories
 }
 
 /** Keep host content read-only while giving the namespace its own trusted path ancestors. */
-function operatorReviewRootArgs(): string[] {
+function operatorReviewRootArgs(approvedTemp?: string): string[] {
 	const args = ["--perms", "0755", "--tmpfs", "/"];
+	if (approvedTemp && existsSync(OPERATOR_REVIEW_BUILD_TEMP)) throw new Error("private build path already exists on the host");
 	for (const entry of readdirSync("/")) {
 		if (entry === "dev" || `/${entry}` === OPERATOR_REVIEW_TEMP) continue;
 		const path = `/${entry}`;
@@ -194,7 +199,10 @@ function operatorReviewRootArgs(): string[] {
 	}
 	return [...args, "--dev", "/dev",
 		"--size", "67108864", "--perms", "0700", "--tmpfs", "/dev/shm",
-		"--size", "268435456", "--perms", "0700", "--tmpfs", OPERATOR_REVIEW_TEMP];
+		"--size", "268435456", "--perms", "0700", "--tmpfs", OPERATOR_REVIEW_TEMP,
+		// A short second name for the already granted per-dispatch disk directory.
+		// Package builds can use it without exhausting the private 256 MiB tmpfs.
+		...(approvedTemp ? ["--bind", approvedTemp, OPERATOR_REVIEW_BUILD_TEMP] : [])];
 }
 
 export function confineNativeChild(input: WriteIsolationRequest): WriteIsolationResult {
@@ -221,8 +229,20 @@ export function confineNativeChild(input: WriteIsolationRequest): WriteIsolation
 	if (!backendPath) return { ...base, applied: false, failClosed: true, reason: `${selected} backend unavailable; refusing unsandboxed execution`, cwd };
 	if (selected === "bubblewrap") {
 		let rootArgs: string[];
+		let projectLocks: string | undefined;
+		let lockLinks: string[] = [];
 		try {
-			rootArgs = input.privateSharedMemory ? operatorReviewRootArgs() : ["--ro-bind", "/", "/",
+			if (input.privateProjectLocks && existsSync(join(cwd, ".pi"))) {
+				projectLocks = realpathSync(join(cwd, ".pi"));
+				if (locks.directories.includes(projectLocks)) {
+					lockLinks = readdirSync(projectLocks, {withFileTypes:true}).filter(entry => entry.isSymbolicLink()).flatMap(entry => {
+						const path = join(projectLocks!, entry.name);
+						return ["--symlink", readlinkSync(path), path];
+					});
+				}
+			}
+			const temp = input.tempPaths?.length === 1 ? realpathSync(resolve(cwd, input.tempPaths[0])) : undefined;
+			rootArgs = input.privateSharedMemory ? operatorReviewRootArgs(temp && approved.directories.includes(temp) ? temp : undefined) : ["--ro-bind", "/", "/",
 				...["/dev/null", "/dev/tty"].filter(path => { try { accessSync(path); return true; } catch { return false; } }).flatMap(path => ["--dev-bind", path, path])];
 		} catch (error) {
 			return { ...base, applied: false, failClosed: true, reason: `cannot prepare native review root: ${error instanceof Error ? error.message : String(error)}`, cwd };
@@ -231,7 +251,9 @@ export function confineNativeChild(input: WriteIsolationRequest): WriteIsolation
 		// writable for new entries, their existing entries go back to read-only, then
 		// Pi state files and finally the approved grants (which may lie inside them).
 		const lockBinds = [
-			...locks.directories.flatMap(path => ["--bind", path, path]),
+			...locks.directories.flatMap(path => path === projectLocks
+				? ["--size", "1048576", "--perms", "0700", "--tmpfs", path, ...lockLinks]
+				: ["--bind", path, path]),
 			...locks.readOnlyEntries.flatMap(path => ["--ro-bind", path, path]),
 			...locks.stateFiles.flatMap(path => ["--bind", path, path]),
 		];
@@ -239,11 +261,16 @@ export function confineNativeChild(input: WriteIsolationRequest): WriteIsolation
 			...approved.directories.flatMap(path => ["--bind", path, path]),
 			...approved.files.flatMap(path => ["--bind", path, path]),
 		];
+		// Git otherwise stops at the private .pi filesystem when started in a harness.
+		const gitDiscovery = projectLocks && locks.directories.includes(projectLocks) && existsSync(join(cwd, ".git"))
+			? ["--setenv", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "1", "--setenv", "GIT_CEILING_DIRECTORIES",
+				[dirname(cwd), input.env?.GIT_CEILING_DIRECTORIES ?? process.env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(delimiter)]
+			: [];
 		return {
 			...base, applied: true, failClosed: true, command: backendPath,
 			// Do not use bwrap --new-session: the Hub deliberately owns one detached
 			// process group so its existing cancellation cascade reaches descendants.
-			args: ["--die-with-parent", ...rootArgs, ...lockBinds, ...binds,
+			args: ["--die-with-parent", ...rootArgs, ...lockBinds, ...binds, ...gitDiscovery,
 				...(input.privateSharedMemory ? ["--remount-ro", "/dev", "--remount-ro", "/"] : []),
 				"--chdir", cwd, "--", command, ...originalArgs],
 			cwd, env: input.env, writableFiles: [...approved.files, ...locks.stateFiles], writableDirectories: approved.directories, lockDirectories: locks.directories,

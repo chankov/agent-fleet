@@ -240,3 +240,15 @@ test('operator review routes only declared Cargo tests to the isolated launcher 
  await execute('inspection', { command: 'stat -c %a /dev/shm' }, undefined, undefined);
  assert.equal(nativeCalls, 1);
 });
+
+test("only the declared full suite receives the harness timeout", async () => {
+ const factory = () => ({ execute: async (_id: string, params: any) => ({ details: { timeout: params.timeout } }) });
+ for (const [command, declaredChecks, expected] of [
+  ["npm run test:full", ["npm run test:full"], 7200],
+  ["npm run test:full", [], 1200],
+  ["npm run test:fast", ["npm run test:fast"], 1200],
+ ] as const) {
+  const execute = instrumentBash(factory, {}, "/fixture", undefined, {declaredChecks});
+  assert.equal((await execute("id", {command, timeout:1200}, undefined, undefined)).details.timeout, expected);
+ }
+});

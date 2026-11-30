@@ -152,8 +152,8 @@ export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
 	};
 
 	const executeSetAssertions: ToolExecutor<SetAssertionsParams> = async (_id, params, _signal, _update, ctx) => {
-		const verdict = validateAssertionBatch(params.assertions);
-		if (!verdict.ok) return { content: [{ type: "text", text: verdict.refusal! }], details: { status: "rejected", reason: "missing-source" } };
+		const verdict = validateAssertionBatch(params.assertions, params.plan_step);
+		if (!verdict.ok) return { content: [{ type: "text", text: verdict.refusal! }], details: { status: "rejected", reason: verdict.reason ?? "missing-source" } };
 		const assertions = verdict.assertions.map(a => ({ ...a, status: "open" as AssertionStatus }));
 		const journalRefusal = persistOrRefuse(assertions, "Ledger unchanged");
 		if (journalRefusal) return journalRefusal;
@@ -177,7 +177,7 @@ export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
 		}
 		a.status = wanted as AssertionStatus; a.evidence = wanted === "unproven" ? undefined : (params.evidence?.trim() || undefined);
 		if (wanted === "unproven") { a.evidenceTaskId = undefined; a.evidenceRevision = undefined; }
-		else { a.evidenceTaskId = d.currentTaskId(); a.evidenceRevision = d.currentRevision(ctx); }
+		else { a.evidenceTaskId = d.currentTaskId(); a.evidenceRevision = wanted === "proven" && getProcessState().review.worktree ? getProcessState().review.revision ?? undefined : d.currentRevision(ctx); }
 		const journalRefusal = persistOrRefuse(assertions, `${a.id} unchanged`);
 		if (journalRefusal) return journalRefusal;
 		d.setAssertions(assertions);

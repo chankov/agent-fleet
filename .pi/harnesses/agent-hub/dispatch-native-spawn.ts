@@ -16,9 +16,12 @@ import { bumpMessageCount } from "./ui/activity-dots.ts";
 import { isResearcherRole } from "./config/roles.ts";
 
 
+import {remoteReview,type ReviewContext} from "./worktree-review.ts";
+
 function startDriftRuntime(run: PreparedNativeRun): DriftRuntime {
 	const { deps, state, ctx, watchdogParam, key, scopeGlobs, task, agentKey } = run;
-	const armed = resolveWatchdogActive(
+	const linkedReview = !!(ctx as ReviewContext)[remoteReview];
+	const armed = !linkedReview && resolveWatchdogActive(
 		watchdogParam,
 		deps.getWatchdogAgentOverride(key),
 		deps.getWatchdogSetting(),
@@ -28,7 +31,7 @@ function startDriftRuntime(run: PreparedNativeRun): DriftRuntime {
 	const hubOwnedGlobs = hubOwnedScopeGlobs(sessionDir, relative(ctx.cwd || process.cwd(), sessionDir));
 	const monitorConfig = { scopeGlobs, allowGlobs: hubOwnedGlobs };
 	const coordinator = createShadowCoordinator({
-		session: () => deps.getWatchdogSystem1?.() ?? null,
+		session: () => linkedReview ? null : deps.getWatchdogSystem1?.() ?? null,
 		trace: () => deps.getWatchdogActivity?.() ?? null,
 		task,
 		scopeGlobs,
@@ -171,6 +174,7 @@ export async function runPreparedNative(run: PreparedNativeRun): Promise<NativeS
    open:physical=>run.damageRegistration!.open(physical),
   }:undefined,
   discoveryRegistration:run.discoveryContext?.registration?{...run.discoveryContext.registration,admit:run.discoveryAdmitted}:undefined,
+        assignedEvidenceFile: run.assignedEvidenceFile,
         specialistResultTool: extensions.some(path => path.endsWith("/specialist-result.ts")),
         runtimeTestObserver: extensions.some(path => path.endsWith("/runtime-test-check.ts")),
 		model,

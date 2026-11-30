@@ -80,15 +80,19 @@ syntax rather than matching import-looking fixture strings. Temporary-directory
 checks use `os.tmpdir()` and a second, non-default temp root; real-compiler
 regressions also exercise symlinked worktrees (including macOS path aliases).
 
-The fast and full runners (`bin/test/run-fast.js`, `bin/test/run-full.js`) run
-their parallel phase 4 test files at a time, the same as release CI. Many files
-spawn real Pi, `npm pack`, `tar` or `tsc` children, so on a desktop you can
-lower that with `AF_TEST_CONCURRENCY` (an integer 1-64). Phases pinned to one
-file stay serial, and `npm run test:portability` passes the value on to the fast
-lane it re-runs:
+Node test phases default to 4 parallel test files, with lower caps for some
+integrations. Set `AF_TEST_CONCURRENCY` (an integer 1-64) to lower the limit
+for local runs. The serial phases stay serial. Local `test:portability` runs
+the tests that cover alternate and symlinked temporary roots. Linux CI also
+runs the entire fast lane against a symlinked root.
+
+`npm run test:full` builds one npm archive alongside the source checks.
+Package integration tests start after the archive is ready and use independent
+workspaces. The Python watchdog runs alongside the Node phases. Running one
+package test directly builds its own fixture.
 
 ```bash
-AF_TEST_CONCURRENCY=2 npm test
+AF_TEST_CONCURRENCY=2 npm run test:full
 ```
 
 `AF_TEST_RETRIES` (0-3; default 1 under CI, 0 locally) sets how many times the

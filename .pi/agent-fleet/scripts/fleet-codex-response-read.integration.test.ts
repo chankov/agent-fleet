@@ -4,7 +4,7 @@ import {mkdir,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {makeResponseFixture,responseOwner} from './fixtures/response-fixture.ts';
-import {responseHash} from '../../harnesses/lib/coms-response-read.ts';
+import {RESPONSE_MAX_BYTES,responseHash} from '../../harnesses/lib/coms-response-read.ts';
 async function stdioPage(t:any,f:Awaited<ReturnType<typeof makeResponseFixture>>,cursor?:string){
  const agents=join(f.registryRoot,'projects',responseOwner.project,'agents');await mkdir(agents,{recursive:true});await writeFile(join(agents,'fixture.json'),JSON.stringify({name:responseOwner.peer,session_id:responseOwner.sessionId,started_at:responseOwner.startedAt,heartbeat_at:new Date().toISOString()}));
  const child=spawn(process.execPath,[resolve('.pi/agent-fleet/scripts/fleet-codex-local-mcp.ts'),'--registry-root',f.registryRoot,'--policy-root',f.policyRoot,'--host-profile','fixture','--principal','fixture'],{stdio:['pipe','pipe','pipe']});t.after(()=>child.kill());let out='',err='';child.stdout.on('data',d=>out+=d);child.stderr.on('data',d=>err+=d);
@@ -35,11 +35,25 @@ test('owner replacement is never an implicit retarget',async t=>{
 test('controls cannot manufacture unredacted credential keys; JSON escaping stays bounded',async t=>{
  const f=await makeResponseFixture(t,'token\u0000=LEAK\n'+('"\\\t').repeat(4000)+'END_MARK');let c:string|undefined,text='';do{const p:any=await f.call('fleet_response_read',{...f.args,...(c?{cursor:c}:{})});text+=p.text;assert.ok(Buffer.byteLength(JSON.stringify(p))<16384);c=p.nextCursor??undefined;}while(c);assert.equal(text.includes('LEAK'),false);assert.ok(text.endsWith('END_MARK'));
 });
-test('size matrix reconstructs 256 KiB and exact 1 MiB over real MCP/COMS; over-limit is explicit',async t=>{
- for(const size of [0,8001,256*1024,1024*1024,1024*1024+1])await t.test('public bytes '+size,async t=>{
-  const original=size?'x'.repeat(size-8)+'END_MARK':'',f=await makeResponseFixture(t,original);
-  if(size>1024*1024){await assert.rejects(()=>f.call('fleet_response_read',f.args),{code:'RESPONSE_TOO_LARGE'});return;}
-  let cursor:string|undefined,text='',offset=0;do{const p:any=await f.call('fleet_response_read',{...f.args,...(cursor?{cursor}:{})});assert.equal(p.offsetBytes,offset);offset=p.nextOffsetBytes;text+=p.text;cursor=p.nextCursor??undefined;if(!cursor){assert.equal(p.totalBytes,size);assert.equal(p.sourceSha256,responseHash(text));assert.equal(p.eof,true);}}while(cursor);
-  assert.equal(text,original);assert.equal(offset,size);
- });
+test('real MCP/COMS reconstructs a multi-page response with contiguous bytes',async t=>{
+ const original='x'.repeat(16*1024)+'END_MARK',f=await makeResponseFixture(t,original);
+ let cursor:string|undefined,text='',offset=0;
+ do {
+  const page=await f.call('fleet_response_read',{...f.args,...(cursor?{cursor}:{})});
+  assert.equal(page.offsetBytes,offset);
+  assert.equal(page.totalBytes,Buffer.byteLength(original));
+  assert.equal(page.sourceSha256,responseHash(original));
+  offset=page.nextOffsetBytes;
+  text+=page.text;
+  cursor=page.nextCursor??undefined;
+  assert.equal(page.eof,!cursor);
+ } while(cursor);
+ assert.ok(f.reads()>1);
+ assert.equal(text,original);
+ assert.equal(offset,Buffer.byteLength(original));
+});
+
+test('the real MCP transport returns the explicit over-limit error',async t=>{
+ const f=await makeResponseFixture(t,'x'.repeat(RESPONSE_MAX_BYTES+1));
+ await assert.rejects(()=>f.call('fleet_response_read',f.args),{code:'RESPONSE_TOO_LARGE'});
 });

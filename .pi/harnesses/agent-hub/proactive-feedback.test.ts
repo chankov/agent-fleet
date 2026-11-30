@@ -1,3 +1,4 @@
+import { createPiFixtureWorkspace } from "../../../bin/test/helpers/pi-fixture-workspace.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -17,8 +18,7 @@ const pi = join(repo, "node_modules/.bin/pi");
 const observer = fileURLToPath(new URL("./proactive-observer.ts", import.meta.url));
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 function fixture(t: { after: (fn: () => void) => void }) {
- const dir = mkdtempSync(join(repo, ".tmp-p9-feedback-"));
- t.after(() => rmSync(dir, { recursive: true, force: true }));
+ const dir = createPiFixtureWorkspace(t, ".tmp-p9-feedback-");
  mkdirSync(join(dir, "artifacts", "proactive-inbox"), { recursive: true });
  writeFileSync(join(dir, "sample.md"), "original\n");
  const context = { task: { path: "dispatch", revision: hash("task"), hash: hash("task") }, rules: [], exceptions: [] };

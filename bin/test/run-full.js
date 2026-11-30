@@ -3,6 +3,7 @@ import { globSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fastTestFiles } from "./run-fast.js";
+import { selectFullSpecializedTestFiles } from "./helpers/test-phases.js";
 import { configuredConcurrency } from "./helpers/node-test-rerun.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -67,8 +68,7 @@ const fullTestPatterns = [
   ".pi/agent-fleet/scripts/workflows/wf-scout.test.ts",
   ".pi/agent-fleet/scripts/workflows/wf-build-test.test.ts",
   ".pi/agent-fleet/scripts/workflows/wf-document.test.ts",
-  ".pi/agent-fleet/scripts/workflows/wf-poll.test.ts",
-  ".pi/agent-fleet/scripts/workflows/wf-debate.test.ts",
+  ".pi/agent-fleet/scripts/workflows/wf-panel.test.ts",
   "skills/drafting-workflows/scripts/make-workflow.test.ts",
   ".pi/agent-fleet/scripts/lib/team-project.test.ts",
   ".pi/agent-fleet/scripts/lib/herdr-layout.test.ts",
@@ -241,9 +241,8 @@ const fullTestPatterns = [
 ];
 
 export function selectFullTestFiles() {
-  // The fast lane and the standalone TTY phase already cover these files in
-  // the default environment. The guarded lanes and CLI smoke tests run separately.
-  const covered = new Set([...fastTestFiles, "bin/test/setup-tty.test.js"]);
+  // Specialised phases own their tests, including overlaps with fast.
+  const covered = new Set([...fastTestFiles, ...selectFullSpecializedTestFiles()]);
   const files = new Set(fullTestPatterns.flatMap(pattern => {
     const matches = globSync(pattern, { cwd: root }).sort();
     if (matches.length === 0) throw new Error(`No full-lane tests match ${pattern}`);
@@ -254,8 +253,8 @@ export function selectFullTestFiles() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const files = selectFullTestFiles();
-  // These fixtures give npm pack a fixed subprocess budget. Keep them away
-  // from the other tarball builders so they do not compete for disk bandwidth.
+  // Extracting the tarball and starting real Pi processes compete for disk and CPU.
+  // These deadline-sensitive fixtures run serially.
   const boundedTarballTests = new Set([
     "bin/test/context-continuity-installed.test.js",
     "bin/test/proactive-installed.test.js",

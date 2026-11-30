@@ -97,6 +97,65 @@ test('bounded resources refuse overload without replay reopening',async()=>{
  }finally{socket?.destroy();await h.close();}
 });
 
+test('in-flight root validation reserves capacity and cannot admit a revoked owner',async()=>{
+ let entered!:()=>void,release!:()=>void;
+ const started=new Promise<void>(r=>entered=r),waiting=new Promise<void>(r=>release=r);
+ let identity!:ReturnType<ReturnType<typeof createDamageOwners>['register']>,checks=0,calls=0;
+ const owners=createDamageOwners({current:()=>({session:'session',taskToken:'token',taskId:'task',inputRevision:'revision'}),admit:()=>true});
+ const broker=await createDamageBroker({maxPending:1,authority:{...owners,
+  register(spec,parent){return identity=owners.register(spec,parent);},
+  async validateAsync(owner,tool,cwd,signal){checks++;entered();await waiting;return owners.validateAsync(owner,tool,cwd,signal);},
+ },assess:async()=>{calls++;return 'no_hold';}});
+ try{
+  const assignment=broker.register({owner:'child',tools:['bash'],cwd:process.cwd()});
+  const first=wire(assignment,request(assignment));await started;
+  assert.deepEqual(await wire(assignment,request(assignment,'overloaded')),[]);
+  assert.equal(checks,1);
+  owners.revoke(identity);
+  assert.equal((await first)[0]?.outcome,'revoked'); // reply while validation is still suspended
+  release();
+  assert.deepEqual(await wire(assignment,request(assignment)),[]);
+  assert.equal(calls,0);
+ }finally{release();await broker.close();owners.dispose();}
+});
+
+test('a late exact-action fence blocks otherwise permissive terminal replies',async()=>{
+ for(const outcome of ['unavailable','no_hold','granted'] as const){
+  let checks=0,fenced=false,commitChecks=0;
+  const owners=createDamageOwners({current:()=>({session:'session',taskToken:'token',taskId:'task',inputRevision:'revision'}),admit:()=>true});
+  const broker=await createDamageBroker({authority:{...owners,async validateAsync(owner,tool,cwd,signal){
+   const valid=await owners.validateAsync(owner,tool,cwd,signal);
+   if(++checks===2)fenced=true;
+   return valid;
+  }},assess:async(_owner,_event,ctx)=>{
+   if(outcome==='granted')assert.equal(ctx.held(),true);
+   ctx.beforeReply(()=>{commitChecks++;return !fenced;});return outcome;
+  }});
+  try{
+   const a=broker.register({owner:'child',tools:['bash'],cwd:process.cwd()});
+   const rows=await wire(a,request(a));
+   assert.deepEqual(rows.map(r=>r.outcome),outcome==='granted'?['held','blocked']:['blocked']);
+   assert.equal(checks,2);assert.equal(commitChecks,1);
+  }finally{await broker.close();owners.dispose();}
+ }
+});
+
+test('a result reply rechecks mutable admission after terminal root validation',async()=>{
+ let admitted=true,checks=0;
+ const owners=createDamageOwners({current:()=>({session:'session',taskToken:'token',taskId:'task',inputRevision:'revision'}),admit:()=>admitted});
+ const broker=await createDamageBroker({authority:{...owners,async validateAsync(owner,tool,cwd,signal){
+  const valid=await owners.validateAsync(owner,tool,cwd,signal);
+  if(++checks===2)admitted=false; // Git validation completed before admission changed.
+  return valid;
+ }},assess:async()=>{throw Error('unexpected assessment');},result:async()=>({version:1,status:'evaluated',coverage:'complete',reason:'no_additional_finding',warning:false,sourceTrusted:false})});
+ try{
+  const a=broker.register({owner:'child',tools:['bash'],cwd:process.cwd()});
+  const evidence={toolName:'bash',input:{command:'cat docs/a'},content:[{type:'text',text:'body'}],structuredContent:{output:'body',exit_code:0,truncated:false}};
+  const [reply]=await wire(a,{v:1,id:'result',capability:a.capability,op:'screen_result',deadline:performance.timeOrigin+performance.now()+2000,evidence});
+  assert.equal(checks,2);assert.equal(reply?.result.reason,'cancelled');
+ }finally{await broker.close();owners.dispose();}
+});
+
 test('result client uses advisory-only authenticated reply and never an effect grant',async()=>{
  const {createDamageClient}=await import('../damage-control-continue/system1-client.ts');
  const metadata={version:1,status:'evaluated',coverage:'complete',reason:'severe_source_instructions',warning:true,sourceTrusted:false};

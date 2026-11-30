@@ -38,8 +38,11 @@ export function nativeFixture(t:any,count=3,pageBytes=32768,limits={},extras:any
  (await import(${JSON.stringify(evidence)})).captureDamageResult(event);
  let result=event;for(const hook of hooks.tool_result??[]){const override=await hook(result,{cwd:process.cwd()});if(override)result={...result,...override};}
  let pageRows=0,next=result.details.fileDiscovery?.first,readPages=0;
- const {createReadTool}=await import(${JSON.stringify(pathToFileURL(resolve('node_modules/@earendil-works/pi-coding-agent/dist/index.js')).href)});
- while(next){const pageResult=await createReadTool(process.cwd()).execute('page',{path:next.path},new AbortController().signal);const page=JSON.parse(pageResult.content[0].text);pageRows+=page.rows.length;readPages++;next=page.next;}
+ if(next){
+  const {createReadTool}=await import(${JSON.stringify(pathToFileURL(resolve('node_modules/@earendil-works/pi-coding-agent/dist/index.js')).href)});
+  const readTool=createReadTool(process.cwd());
+  while(next){const pageResult=await readTool.execute('page',{path:next.path},new AbortController().signal);const page=JSON.parse(pageResult.content[0].text);pageRows+=page.rows.length;readPages++;next=page.next;}
+ }
  const report={model,prompt,systemPrompt:args[args.indexOf('--system-prompt')+1],attempt:process.env.AF_D9_ATTEMPT_ID,keyAbsent:process.env.TYPESAFE_API_KEY==null,tools:args[args.indexOf('--tools')+1],resume:args.includes('-c'),original:result.content[0],advice:result.details.fileDiscovery,pageRows,readPages,registered:!!hooks.tool_result,modelStepAfterAdvice:!!result.details.fileDiscovery};
  fs.appendFileSync(process.env.REPORT,JSON.stringify(report)+'\\n');
  if(model==='fake/primary'){console.log(JSON.stringify({type:'message_end',message:{role:'assistant',stopReason:'error',errorMessage:'provider unavailable'}}));process.exitCode=1;return;}
@@ -49,8 +52,8 @@ export function nativeFixture(t:any,count=3,pageBytes=32768,limits={},extras:any
  t.after(async()=>{await resetDiscoveryHub(pi);rmSync(root,{recursive:true,force:true});for(const [key,value]of Object.entries(previous))if(value===undefined)delete process.env[key];else process.env[key]=value;});
  return {root,session,pi,ctx,paths,hooks,service,store:extras.store,prepare:(input:any)=>prepareDiscoveryNative(pi,input),calls:()=>calls,rows:()=>readFileSync(join(root,'report'),'utf8').trim().split('\n').map(s=>JSON.parse(s)),env:{PATH:root+':'+process.env.PATH,REPORT:join(root,'report'),TYPESAFE_API_KEY:'never-child'},switchTask(){taskId='other';},channel:()=>discoveryHubNativeChannel(pi)};
 }
-function until<T>(promise:Promise<T>,ms=5000):Promise<T>{
- return new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('barrier timeout')),ms);promise.then(value=>{clearTimeout(timer);resolve(value);},error=>{clearTimeout(timer);reject(error);});});
+function until<T>(promise:Promise<T>,ms:number,timeoutMessage:()=>string):Promise<T>{
+ return new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(timeoutMessage())),ms);promise.then(value=>{clearTimeout(timer);resolve(value);},error=>{clearTimeout(timer);reject(error);});});
 }
 /** Isolated child process so production child-extension env cannot race other tests. */
 export async function createChildHookHarness(t:any,brokerLimits:Record<string,number>={},semantic=false){
@@ -103,6 +106,6 @@ process.stdout.write(JSON.stringify({status:advice?.status,reason:advice?.reason
   children.add(child);let out='',err='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>err+=c);
   const exited=new Promise<number|null>(resolve=>child.once('exit',code=>resolve(code)));
   if(mode==='deadline'||mode.startsWith('client-'))child.stdin.end();else {const marker=await Promise.race([ready.then(()=>'entered'),exited.then(()=>'exit')]);if(marker!=='entered')throw Error('hook exited before service entry '+err+out);child.stdin.write('abort\n');child.stdin.end();}
-  const code=await Promise.race([exited,new Promise<never>((_,reject)=>setTimeout(()=>reject(Error('child timeout out='+out+' err='+err+' calls='+calls+' ranks='+ranks)),12000))]);return {code,err,advice:JSON.parse(out.trim().split('\n').filter(Boolean).at(-1)!)};
+  const code=await until(exited,12000,()=> 'child timeout out='+out+' err='+err+' calls='+calls+' ranks='+ranks);return {code,err,advice:JSON.parse(out.trim().split('\n').filter(Boolean).at(-1)!)};
  }};
 }

@@ -1,4 +1,6 @@
 import { configuredConcurrency, runNodeTestWithRerun } from "./helpers/node-test-rerun.js";
+import { missingNamedTests } from "./helpers/assert-named-tests.js";
+import { selectFullSpecializedTestFiles } from "./helpers/test-phases.js";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -148,8 +150,8 @@ export const fastTestFiles = [
   ".pi/harnesses/agent-hub/parallel-writers.test.ts",
   ".pi/harnesses/agent-hub/parallel-assignments.test.ts",
   ".pi/harnesses/agent-hub/review-independence.test.ts",
-  ".pi/harnesses/agent-hub/context-window.test.ts",
-  ".pi/harnesses/agent-hub/backend-policy.test.ts",
+  ".pi/harnesses/agent-hub/context-window.test.js",
+  ".pi/harnesses/agent-hub/backend-policy.test.js",
   ".pi/agent-fleet/scripts/workflows/lib/writer-lease.test.ts",
   ".pi/agent-fleet/scripts/workflows/lib/writer-lease-race.test.ts",
 ];
@@ -170,17 +172,23 @@ const deadlineSensitiveFiles = new Set([
   // Spawns the real Pi CLI with the production Hub (custom-message prompt delivery).
   ".pi/harnesses/agent-hub/hub-system-prompt-pi.integration.test.ts",
 ]);
-const phases = [
-  {name:"bounded integrations",concurrency:1,files:fastTestFiles.filter(file=>deadlineSensitiveFiles.has(file))},
-  // AF_TEST_CONCURRENCY lowers (or raises) this phase only; CI leaves it unset.
-  {name:"parallel",concurrency:null,files:fastTestFiles.filter(file=>!deadlineSensitiveFiles.has(file))},
-];
+export function selectFastTestFiles({ full = false } = {}) {
+  const missing = missingNamedTests(fastTestFiles.map(file => resolve(root, file)));
+  if (missing.length) throw new Error(`Missing fast-lane tests: ${missing.join(", ")}`);
+  if (!full) return fastTestFiles;
+  const specialized = new Set(selectFullSpecializedTestFiles());
+  return fastTestFiles.filter(file => !specialized.has(file));
+}
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log(`Fast lane: ${fastTestFiles.length} focused test files; release CI uses this lane. npm run test:full remains available locally.`);
-  const parallel=configuredConcurrency();
+  const files = selectFastTestFiles({ full: process.argv.includes("--full") });
+  console.log(`Fast lane: ${files.length} focused test files.`);
+  const phases = [
+    { name: "bounded integrations", concurrency: 1, files: files.filter(file => deadlineSensitiveFiles.has(file)) },
+    { name: "parallel", concurrency: configuredConcurrency(), files: files.filter(file => !deadlineSensitiveFiles.has(file)) },
+  ];
   for(const phase of phases){
     if(!phase.files.length)continue;
-    const concurrency=phase.concurrency??parallel;
+    const concurrency = phase.concurrency;
     console.log(`Fast lane phase: ${phase.name} (${phase.files.length} files, concurrency ${concurrency})`);
     // Under CI, failed tests get one rerun; retried passes are reported as flaky.
     const result=runNodeTestWithRerun({args:[`--test-concurrency=${concurrency}`,"--test-timeout=30000",...phase.files],cwd:root,label:`Fast lane (${phase.name})`});

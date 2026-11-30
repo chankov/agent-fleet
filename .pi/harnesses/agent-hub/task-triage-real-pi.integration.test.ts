@@ -17,6 +17,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getTestPackage } from "../../../bin/test/helpers/test-package.js";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const hubDir = join(repoRoot, ".pi/harnesses/agent-hub");
@@ -358,9 +359,9 @@ const toolResult = (s: RpcSession, call: number) => s.contexts().flatMap(c => c.
 test("extracted tarball real Pi off to consented gates to disabled saved-session resume", { timeout: 240_000 }, async t => {
   const dir = setupWorkspace(t);
   rmSync(join(dir, ".ai/agent-fleet.json")); rmSync(join(dir, ".ai/system1.json"));
-  const packed = JSON.parse(execFileSync("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", dir], { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+  const { archive, metadata } = getTestPackage({ root: repoRoot, directory: dir });
   const extracted = join(dir, "package"); mkdirSync(extracted);
-  execFileSync("tar", ["-xzf", join(dir, packed[0].filename), "--strip-components=1", "-C", extracted]);
+  execFileSync("tar", ["-xzf", archive, "--strip-components=1", "-C", extracted]);
   const cli = join(extracted, "bin/cli.js");
   const setup = (...args: string[]) => {
     const result = spawnSync(process.execPath, [cli, "setup", "--workspace", dir, "--preset", "default", ...args, "--yes"], {
@@ -378,14 +379,27 @@ test("extracted tarball real Pi off to consented gates to disabled saved-session
   const off = await startSession(t, dir, { fake: "security", script: [{ text: "off" }], hubEntry: installedHub, offlineGuardPath: fixtureGuard });
   await off.request("Synthetic off baseline"); assert.equal(off.fakeCalls().length, 0); await off.close();
   setup("--features", "system1-task-triage", "--task-triage-consent", "--save-desired");
-  assert.equal(JSON.parse(readFileSync(join(dir, ".ai/agent-fleet.json"), "utf8")).features["system1-task-triage"], true);
+  const desired = JSON.parse(readFileSync(join(dir, ".ai/agent-fleet.json"), "utf8"));
+  assert.equal(desired.features["system1-task-triage"], true);
+  assert.equal(desired.features.system1, false, "only explicitly requested features are saved");
   const humanConfig = readFileSync(join(dir, ".ai/system1.json"), "utf8");
+  const config = JSON.parse(humanConfig);
+  assert.equal(config.mode, "auto");
+  assert.equal(config.consumers.taskTriage.remoteContextApproved, true);
+  assert.equal(JSON.parse(readFileSync(join(dir, ".ai/agent-fleet-state.json"), "utf8")).taskTriageSelected, true);
   const active = await startSession(t, dir, { fake: "security", script: [{ tool: "write", args: { path: "README.md", content: "synthetic" } },
     { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", reason: "synthetic installed classification" } }, { text: "done" }],
     hubEntry: installedHub, offlineGuardPath: fixtureGuard, persistSession: true });
-  await active.request("Synthetic installer trust-boundary change and verify acceptance criteria");
+  const first = await active.request("Synthetic installer trust-boundary change and verify acceptance criteria");
+  assert.equal(first.success, true, JSON.stringify({ response: first, states: active.triageStates(), events: active.events() }));
   assert.equal(active.loadedHubEntry, installedHub);
-  assert.equal(active.triageStates().find(s => s.phase === "assessment")?.calls, 1, "installed first task evaluates before its first model turn");
+  const states = active.triageStates();
+  assert.equal(states.find(s => s.phase === "service_init")?.consumerPresent, true);
+  const firstAssessment = states.find(s => s.phase === "assessment");
+  assert.equal(firstAssessment?.status, "applied");
+  assert.equal(firstAssessment?.calls, 1, "installed first task evaluates before its first model turn");
+  assert.equal(active.contexts()[0]?.promptSignals?.securityChange, true);
+  assert.equal(active.contexts()[0]?.promptSignals?.review, true);
   assert.equal(active.fakeCalls().length, 2, "explicit scope classification triggers one further scoped evaluation");
   assert.notEqual(active.fakeCalls()[0].stateFingerprint, active.fakeCalls()[1].stateFingerprint, "second call evaluates changed scope, not a duplicate hook");
   const state = (await active.rpc({ type: "get_state" })).data; assert.ok(state.sessionFile?.startsWith(dir));
@@ -409,7 +423,7 @@ test("extracted tarball real Pi off to consented gates to disabled saved-session
   const proof = resumed.events().filter(e => e.hook === "tool_result" && e.tool === "update_assertion").at(-1);
   assert.equal(proof?.details?.status, "refused", `disabled resumed consumer cannot bypass the retained review gate: ${JSON.stringify({ events: resumed.events(), calls: resumed.contexts().map(c => ({ tools: c.tools, step: c.step, results: c.results })) })}`);
   assert.equal(proof?.details?.reason, "process_obligations_open");
-  assert.equal(packed[0].files.some((f: any) => /task-triage.*(?:test|user-run)|bin\/test\//.test(f.path)), false);
+  assert.equal(metadata.files.some((f: any) => /task-triage.*(?:test|user-run)|bin\/test\//.test(f.path)), false);
 });
 
 for (const unavailable of ['root-off', 'migration-required', 'invalid-task-section'] as const) test(`real Pi ${unavailable} resume retains process obligations without inference`, { timeout: 90_000 }, async t => {
@@ -470,46 +484,6 @@ test("real Pi active assessment refresh preserves explicit compaction and drops 
     assert.equal(session.fakeCalls().length, mode === "off" ? 0 : 2);
     assert.equal(session.events().some(e => e.hook === "tool_result"), false, "inspection fixture performs no compaction/tool effects");
   }
-});
-
-test("real Pi first turn uses installed Hub after consented setup and applies active triage", { timeout: 180_000 }, async t => {
-  const dir = setupWorkspace(t);
-  rmSync(join(dir, ".ai/system1.json"));
-  rmSync(join(dir, ".ai/agent-fleet.json"));
-  const setup = spawnSync(process.execPath, [join(repoRoot, "bin/cli.js"), "setup", "--workspace", dir,
-    "--preset", "default", "--features", "system1-task-triage", "--task-triage-consent", "--yes"], {
-    encoding: "utf8", env: { ...process.env, PI_OFFLINE: "1", NODE_OPTIONS: `--import=${noNetworkPreload}`, TYPESAFE_API_KEY: "" },
-  });
-  assert.equal(setup.status, 0, setup.stderr);
-  assert.equal(JSON.parse(readFileSync(join(dir, ".ai/agent-fleet-state.json"), "utf8")).taskTriageSelected, true);
-  assert.equal(JSON.parse(readFileSync(join(dir, ".ai/system1.json"), "utf8")).consumers.taskTriage.remoteContextApproved, true);
-  assert.equal(JSON.parse(readFileSync(join(dir, ".ai/system1.json"), "utf8")).mode, "auto");
-  const desired = JSON.parse(readFileSync(join(dir, ".ai/agent-fleet.json"), "utf8"));
-  assert.equal(desired.features?.["system1-task-triage"], true);
-  assert.equal(desired.features?.system1, false, "desired file retains only directly requested features; effective selection includes dependencies");
-  const installedHub = join(dir, ".pi/harnesses/agent-hub/index.ts");
-  assert.ok(existsSync(installedHub));
-  // Setup does not execute npm without --allow-exec. Supply only local fixture
-  // dependencies to each installed runtime root; product consent stays intact.
-  for (const runtimeRoot of [".pi/harnesses", ".pi/agent-fleet/scripts", ".pi/extensions"]) {
-    const deps = join(dir, runtimeRoot, "node_modules");
-    if (!existsSync(deps)) symlinkSync(join(repoRoot, "node_modules"), deps, "dir");
-  }
-  const fixtureGuard = join(dir, "bin/test/helpers/system1-no-network.js");
-  mkdirSync(join(dir, "bin/test/helpers"), { recursive: true });
-  copyFileSync(noNetworkPreload, fixtureGuard);
-  const session = await startSession(t, dir, { fake: "security", script: [{ text: "done" }], hubEntry: installedHub, offlineGuardPath: fixtureGuard });
-  assert.equal(session.loadedHubEntry, installedHub, "spawn must select the installed copy, not the source checkout");
-  const first = await session.request("change the synthetic installer trust boundary");
-  assert.equal(first.success, true, JSON.stringify({ response: first, states: session.triageStates(), events: session.events() }));
-  assert.equal(session.triageStates().find(s => s.phase === "service_init")?.consumerPresent, true,
-    JSON.stringify({ states: session.triageStates(), events: session.events() }));
-  assert.equal(session.triageStates().find(s => s.phase === "assessment")?.status, "applied",
-    JSON.stringify({ states: session.triageStates(), fakeCalls: session.fakeCalls() }));
-  assert.equal(session.triageStates().find(s => s.phase === "assessment")?.calls, 1);
-  assert.equal(session.fakeCalls().length, 1);
-  assert.equal(session.contexts()[0]?.promptSignals?.securityChange, true);
-  assert.equal(session.contexts()[0]?.promptSignals?.review, true);
 });
 
 test("real Pi audit binds current assessment and reports observed calls/attempts without task payload", { timeout: 180_000 }, async t => {

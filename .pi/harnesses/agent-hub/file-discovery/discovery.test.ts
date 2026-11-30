@@ -31,7 +31,7 @@ test('paths, patterns and recursive directories use same real per-file pipeline;
 function environment(values:Record<string,string>){const before=Object.fromEntries(Object.keys(values).map(k=>[k,process.env[k]]));Object.assign(process.env,values);return ()=>{for(const [k,v]of Object.entries(before))if(v===undefined)delete process.env[k];else process.env[k]=v;};}
 function alive(pid:number){try{process.kill(pid,0);if(process.platform==='linux'&&readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].startsWith('Z'))return false;return true;}catch{return false;}}
 async function waitFor(check:()=>boolean){const until=Date.now()+TEST_DISCOVERY_MS;while(Date.now()<until){if(check())return;await new Promise(r=>setTimeout(r,20));}throw Error('wait_timeout');}
-test('N3 least-privilege worker/fd environment; deadline and caller abort kill actual pinned Pi native traversal including SIGTERM-resistant fd',async()=>{
+test('N3 least-privilege worker/fd environment; deadline and caller abort kill actual pinned Pi native traversal including SIGTERM-resistant fd',async t=>{
  const root=fixture();const agent=join(root,'agent');mkdirSync(join(agent,'bin'),{recursive:true});
  const pidFile=join(root,'pid');
  // Offline executable fixture, not a custom glob backend: the actual Pi default spawns it with real fd argv.
@@ -39,7 +39,21 @@ test('N3 least-privilege worker/fd environment; deadline and caller abort kill a
  writeFileSync(join(agent,'bin/fd'),`#!${process.execPath}\nconst fs=require('node:fs'),path=require('node:path');function publish(file,value){fs.writeFileSync(file+'.tmp',value);fs.renameSync(file+'.tmp',file);}process.on('SIGTERM',()=>{});publish(${JSON.stringify(pidFile)},JSON.stringify({pid:process.pid,args:process.argv.slice(2),env:process.env}));const root=process.argv.at(-1);let visited=0;function walk(p){for(const e of fs.readdirSync(p,{withFileTypes:true})){visited++;if(e.isDirectory())walk(path.join(p,e.name));}}function scan(){walk(root);publish(${JSON.stringify(pidFile+'.visited')},String(visited));setImmediate(scan);}scan();`,{mode:0o700});
  for(let i=0;i<100;i++){const dir=join(root,'docs/tree',String(i));mkdirSync(dir,{recursive:true});for(let j=0;j<30;j++)writeFileSync(join(dir,`${j}.txt`),'no matches');}
  const restore=environment({PI_CODING_AGENT_DIR:agent,TYPESAFE_API_KEY:'parent-system1-secret',OPENAI_API_KEY:'parent-provider-secret',D9_CAPABILITY:'parent-capability',NODE_OPTIONS:'--no-warnings'});try{
-  const start=Date.now();const timed=await discoverCandidates({...base(root),directories:['docs'],patterns:['*.never-match']});assert.equal(timed.reason,'deadline');assert.equal(timed.remaining,'unknown');assert.equal(timed.paths.length,0);assert.ok(Date.now()-start<TEST_DISCOVERY_MS+5000);
+  // Fire the collector's actual deadline callback once native traversal is observable.
+  // The other tests exercise the default elapsed deadline with a real clock.
+  const setTimer=globalThis.setTimeout;
+  let fireDeadline:(()=>void)|undefined;
+  const mock=t.mock.method(globalThis,'setTimeout',((callback:any,ms?:number,...args:any[])=>{
+   const timer=setTimer(callback,ms,...args);
+   if(ms===TEST_DISCOVERY_MS&&!fireDeadline)fireDeadline=()=>callback(...args);
+   return timer;
+  }) as typeof setTimeout);
+  const pendingDeadline=discoverCandidates({...base(root),directories:['docs'],patterns:['*.never-match']});
+  mock.mock.restore();
+  await waitFor(()=>existsSync(pidFile+'.visited'));
+  assert.ok(fireDeadline,'discovery schedules the overall deadline before startup');
+  fireDeadline();
+  const timed=await pendingDeadline;assert.equal(timed.reason,'deadline');assert.equal(timed.remaining,'unknown');assert.equal(timed.paths.length,0);
   const native=JSON.parse(readFileSync(pidFile,'utf8'));assert.deepEqual(Object.keys(native.env).sort(),['HOME','PATH','PI_CODING_AGENT_DIR','PI_OFFLINE'].sort());assert.equal(native.env.PI_OFFLINE,'1');assert.ok(native.args.includes('--glob'));assert.ok(native.args.includes('--max-results'));assert.ok(Number(readFileSync(pidFile+'.visited','utf8'))>3000);await waitFor(()=>!alive(native.pid));
   rmSync(pidFile);rmSync(pidFile+'.visited');const controller=new AbortController();const pending=discoverCandidates({...base(root),signal:controller.signal,directories:['docs'],patterns:['*.never-match']});
   try{await waitFor(()=>existsSync(pidFile+'.visited'));const pid=JSON.parse(readFileSync(pidFile,'utf8')).pid;assert.ok(Number(readFileSync(pidFile+'.visited','utf8'))>3000);controller.abort();const cancelled=await pending;assert.equal(cancelled.reason,'cancelled');assert.equal(cancelled.remaining,'unknown');await waitFor(()=>!alive(pid));}finally{controller.abort();await pending;}

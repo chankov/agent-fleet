@@ -1,7 +1,7 @@
 import { MonitorStore } from "../lib/hermes-monitor-store.ts";
 import { MonitorPublisher } from "./monitor-publisher.ts";
 
-const terminal = (state: any) => ["completed", "blocked", "failed", "cancelled", "orphaned", "done"].includes(state);
+export const isTerminalMonitorState = (state: any) => ["completed", "blocked", "failed", "cancelled", "orphaned", "done"].includes(state);
 
 /**
  * Translates Hub lifecycle mutations into durable monitor facts. Publication failures
@@ -144,7 +144,7 @@ export function createMonitorSessionBridge(deps: any = {}) {
 			const changed = currentOwner.ownerSessionId !== owner.ownerSessionId || currentOwner.ownerLeaseExpiresAt !== owner.ownerLeaseExpiresAt;
 			currentOwner = { ...owner };
 			if (changed && owner.ownerSessionId && owner.ownerLeaseExpiresAt) publishEvent("owner.lease_changed", undefined, { ownerLeaseExpiresAt: owner.ownerLeaseExpiresAt });
-			if (owner.updateActive) for (const task of records()) if (!terminal(task.state)) {
+			if (owner.updateActive) for (const task of records()) if (!isTerminalMonitorState(task.state)) {
 				if (!task.ownerSessionId || task.ownerSessionId === owner.ownerSessionId) store.patch(task.id, task.generation, {
 					ownerSessionId: owner.ownerSessionId,
 					ownerLeaseExpiresAt: owner.ownerLeaseExpiresAt,
@@ -166,7 +166,7 @@ export function createMonitorSessionBridge(deps: any = {}) {
 			const value = keys.get(`parent:${id}`);
 			if (!value) return undefined;
 			const task = store.get(value.id, value.generation);
-			if (!task || terminal(task.state)) return task;
+			if (!task || isTerminalMonitorState(task.state)) return task;
 			const done = transition(value.id, value.generation, state);
 			publishEvent("hub.turn_completed", done);
 			persist();
@@ -177,7 +177,7 @@ export function createMonitorSessionBridge(deps: any = {}) {
 			if (existing) {
 				const prior = keys.get(value.key);
 				const task = prior && store.get(prior.id, prior.generation);
-				if (!task || !terminal(task.state)) return existing;
+				if (!task || !isTerminalMonitorState(task.state)) return existing;
 				publishEvent("task.generation_superseded", task);
 				value = { ...value, generation: prior.generation + 1 };
 				ready.delete(value.key);
@@ -196,13 +196,13 @@ export function createMonitorSessionBridge(deps: any = {}) {
 		},
 		appendOutputFor(value: any, text: string) {
 			const task = store.get(value.id, value.generation);
-			if (!task || terminal(task.state)) return lateEvent(monitorKeyByTask.get(taskKey(value)) ?? value.monitorKey, { kind: "late_output", text }, value.generation);
+			if (!task || isTerminalMonitorState(task.state)) return lateEvent(monitorKeyByTask.get(taskKey(value)) ?? value.monitorKey, { kind: "late_output", text }, value.generation);
 			const result = output(task, text); persist(); return result;
 		},
 		finalizeChildFor(value: any, text: string, state: any) {
 			const id = taskKey(value); const prior = finalized.get(id); if (prior) return prior;
 			const task = store.get(value.id, value.generation); const key = monitorKeyByTask.get(id) ?? value.monitorKey;
-			if (!task || terminal(task.state)) return lateEvent(key, { kind: "late_final", text, state }, value.generation);
+			if (!task || isTerminalMonitorState(task.state)) return lateEvent(key, { kind: "late_final", text, state }, value.generation);
 			const result = Promise.resolve().then(() => { if (text) output(task, text); return transition(value.id, value.generation, state); }).then(done => { persist(); return done; });
 			finalized.set(id, result); return result;
 		},
@@ -210,15 +210,15 @@ export function createMonitorSessionBridge(deps: any = {}) {
 		cancelFor(value: any) { return this.cancelTask({ taskId: value.id, generation: value.generation }); },
 		registerOwnedProcess(key: string, process: unknown) { return after(key, (value: any) => { cancellable.add(key); return deps.registerOwnedProcess?.(key, process, value); }); },
 		registerWaitOnly(key: string, abort?: () => unknown) { return after(key, () => { cancellable.add(key); if (abort) waitAborts.set(key, abort); }); },
-		appendOutput(key: string, text: string) { return after(key, (value: any) => { const task = store.get(value.id, value.generation); return terminal(task?.state) ? lateEvent(key, { kind: "late_output", text }) : output(task, text); }); },
-		finishChild(key: string, state: any) { return after(key, (value: any) => { const task = store.get(value.id, value.generation); if (terminal(task?.state)) return task?.state === "cancelled" || task?.state === "orphaned" ? lateEvent(key, { kind: "late_finish", state }) : task; return transition(value.id, value.generation, state); }); },
-		finalizeChild(key: string, text: string, state: any) { const prior = finalized.get(key); if (prior) return prior; const result = after(key, (value: any) => { const task = store.get(value.id, value.generation); if (terminal(task?.state)) return task?.state === "cancelled" || task?.state === "orphaned" ? lateEvent(key, { kind: "late_final", text, state }) : task; if (text) output(task, text); return transition(value.id, value.generation, state); }); finalized.set(key, result); return result; },
+		appendOutput(key: string, text: string) { return after(key, (value: any) => { const task = store.get(value.id, value.generation); return isTerminalMonitorState(task?.state) ? lateEvent(key, { kind: "late_output", text }) : output(task, text); }); },
+		finishChild(key: string, state: any) { return after(key, (value: any) => { const task = store.get(value.id, value.generation); if (isTerminalMonitorState(task?.state)) return task?.state === "cancelled" || task?.state === "orphaned" ? lateEvent(key, { kind: "late_finish", state }) : task; return transition(value.id, value.generation, state); }); },
+		finalizeChild(key: string, text: string, state: any) { const prior = finalized.get(key); if (prior) return prior; const result = after(key, (value: any) => { const task = store.get(value.id, value.generation); if (isTerminalMonitorState(task?.state)) return task?.state === "cancelled" || task?.state === "orphaned" ? lateEvent(key, { kind: "late_final", text, state }) : task; if (text) output(task, text); return transition(value.id, value.generation, state); }); finalized.set(key, result); return result; },
 		recordComsFinal(key: string, text: string) { return this.appendOutput(key, text); },
-		markCancelling(key: string) { return after(key, (value: any) => terminal(store.get(value.id, value.generation)?.state) ? store.get(value.id, value.generation) : transition(value.id, value.generation, "cancelling")); },
+		markCancelling(key: string) { return after(key, (value: any) => isTerminalMonitorState(store.get(value.id, value.generation)?.state) ? store.get(value.id, value.generation) : transition(value.id, value.generation, "cancelling")); },
 		markCancelled(key: string) { return after(key, (value: any) => store.get(value.id, value.generation)?.state === "cancelled" ? store.get(value.id, value.generation) : transition(value.id, value.generation, "cancelled")); },
-		async cancelOwnedProcess(key: string) { return after(key, async (value: any) => { const task = store.get(value.id, value.generation); if (task?.state === "cancelled") return { cancelled: true, state: "cancelled" }; if (!terminal(task?.state)) transition(value.id, value.generation, "cancelling"); const result = await deps.cancelOwnedProcess?.({ taskId: value.id, generation: value.generation }); if (result?.cancelled && !terminal(store.get(value.id, value.generation)?.state)) transition(value.id, value.generation, "cancelled"); if (result?.cancelled) cancellable.delete(key); return result ?? { cancelled: false, reason: "unsupported" }; }); },
+		async cancelOwnedProcess(key: string) { return after(key, async (value: any) => { const task = store.get(value.id, value.generation); if (task?.state === "cancelled") return { cancelled: true, state: "cancelled" }; if (!isTerminalMonitorState(task?.state)) transition(value.id, value.generation, "cancelling"); const result = await deps.cancelOwnedProcess?.({ taskId: value.id, generation: value.generation }); if (result?.cancelled && !isTerminalMonitorState(store.get(value.id, value.generation)?.state)) transition(value.id, value.generation, "cancelled"); if (result?.cancelled) cancellable.delete(key); return result ?? { cancelled: false, reason: "unsupported" }; }); },
 		cancelAllWaitOnly() { return Promise.all([...waitAborts.keys()].map(key => this.cancelWaitOnly(key, { kind: "session_reset" }))); },
-		cancelWaitOnly(key: string, event: unknown) { return after(key, async (value: any) => { await waitAborts.get(key)?.(); const task = store.get(value.id, value.generation); if (!terminal(task?.state)) transition(value.id, value.generation, "cancelled"); cancellable.delete(key); waitAborts.delete(key); return lateEvent(key, event); }); },
+		cancelWaitOnly(key: string, event: unknown) { return after(key, async (value: any) => { await waitAborts.get(key)?.(); const task = store.get(value.id, value.generation); if (!isTerminalMonitorState(task?.state)) transition(value.id, value.generation, "cancelled"); cancellable.delete(key); waitAborts.delete(key); return lateEvent(key, event); }); },
 		cancelTask(request: any) { const entry = [...keys.entries()].find(([, value]) => value.id === request.taskId && value.generation === request.generation); if (!entry) return Promise.resolve({ cancelled: false, reason: "unsupported" }); const [key] = entry; return waitAborts.has(key) ? this.cancelWaitOnly(key, { kind: "operator_cancel" }).then(() => ({ cancelled: true, state: "cancelled" })) : this.cancelOwnedProcess(key); },
 		recordComsLateEvent(key: string, event: unknown) { return lateEvent(key, event); },
 		readOutput(request: any) { return store.readOutput(request.taskId, request.generation, request.afterSequence); },
@@ -228,7 +228,7 @@ export function createMonitorSessionBridge(deps: any = {}) {
 				// Grouped explicitly: a task-scoped probe skips other tasks, and a
 				// terminal task is never reconciled regardless of the filter.
 				const filteredOut = Boolean(e?.taskId) && taskKey(task) !== e.taskId;
-				if (filteredOut || terminal(task.state)) continue;
+				if (filteredOut || isTerminalMonitorState(task.state)) continue;
 
 				const old = task.ownerSessionId && task.ownerSessionId !== currentOwner.ownerSessionId;
 				const leaseExpiresAt = Date.parse(task.ownerLeaseExpiresAt ?? "");
@@ -257,9 +257,9 @@ export function createMonitorSessionBridge(deps: any = {}) {
 					transition(task.id, task.generation, recovering.get(taskKey(task)) ?? "running");
 				}
 			}
-			persist(); return this.snapshot();
+			return this.snapshot();
 		},
-		snapshot() { persist(); return { tasks: records().map((task: any) => { const key = monitorKeyByTask.get(taskKey(task)); return { id: task.id, generation: task.generation, kind: task.kind, parentId: task.parentId, parentGeneration: task.parentGeneration, specialist: task.specialist, state: task.state, workspaceId: task.workspaceId, hubPaneId: task.hubPaneId, hubInstanceId: task.hubInstanceId, ownerSessionId: task.ownerSessionId, ownerLeaseExpiresAt: task.ownerLeaseExpiresAt, outputSequence: task.outputSequence, firstSequence: task.firstSequence, truncated: task.truncated, canCancel: !!key && cancellable.has(key) && !terminal(task.state) }; }) }; },
+		snapshot() { persist(); return { tasks: records().map((task: any) => { const key = monitorKeyByTask.get(taskKey(task)); return { id: task.id, generation: task.generation, kind: task.kind, parentId: task.parentId, parentGeneration: task.parentGeneration, specialist: task.specialist, state: task.state, workspaceId: task.workspaceId, hubPaneId: task.hubPaneId, hubInstanceId: task.hubInstanceId, ownerSessionId: task.ownerSessionId, ownerLeaseExpiresAt: task.ownerLeaseExpiresAt, outputSequence: task.outputSequence, firstSequence: task.firstSequence, truncated: task.truncated, canCancel: !!key && cancellable.has(key) && !isTerminalMonitorState(task.state) }; }) }; },
 		reset() { keys.clear(); ready.clear(); late.clear(); finalized.clear(); cancellable.clear(); persist(); },
 		stop() { keys.clear(); ready.clear(); late.clear(); finalized.clear(); cancellable.clear(); monitorKeyByTask.clear(); lateByGeneration.clear(); },
 	};

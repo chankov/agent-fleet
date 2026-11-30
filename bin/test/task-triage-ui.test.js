@@ -170,17 +170,17 @@ def wait_for(text,start=0):
   drain(.1)
   if text.encode() in buf[start:]: return
  raise RuntimeError("not rendered: "+text)
-def keys(data,delay=.5):
- os.write(fd,data);drain(delay)
+def keys(data):
+ os.write(fd,data)
 try:
  deadline=time.time()+20
  while not (root/"ready.json").exists() and time.time()<deadline: drain(.2)
  if not (root/"ready.json").exists(): raise RuntimeError("fixture not ready")
  drain(1)
- keys(b"!printf bypass > arbitrary-shell.txt\\r",1)
+ keys(b"!printf bypass > arbitrary-shell.txt\\r")
  wait_for("Shell commands are disabled")
  if (root/"arbitrary-shell.txt").exists(): raise RuntimeError("shell escaped the fixture")
- keys(b"/triage-ui-fill action\\r",.8);keys(b"\\r",1)
+ keys(b"/triage-ui-fill action\\r");wait_for("Synthetic action input is in the editor");keys(b"\\r")
  for i,terms in enumerate([
   ["Operation: bash", "printf", "synthetic bash preview", '"timeout": 5'],
   ["Operation: write", "action-write.txt", "synthetic write line 1", "synthetic write line 2"],
@@ -192,7 +192,8 @@ try:
   # A resized prompt remains navigable. PgDn exposes all JSON lines before answering.
   if i==2:
    fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack("HHHH",24,48,0,0));os.kill(pid,signal.SIGWINCH);drain(.5)
-  for _ in range(8): keys(b"\\x1b[6~",.12)
+  for _ in range(8):
+   keys(b"\\x1b[6~");drain(.08)
   for term in terms: wait_for(term,start)
   wait_for("END ACTION INPUT JSON",start)
   wait_for("Working directory",start)
@@ -201,15 +202,15 @@ try:
   decision_end=len(buf)
   # Test automation is not a human UI sign-off. First 3 Yes, then distinct No.
   # Permission asks use Pi's local selector: numeric text is not a choice shortcut.
-  if i==3: keys(b"\\x1b[B",.2)
-  keys(b"\\r",1)
+  if i==3: keys(b"\\x1b[B");drain(.2)
+  keys(b"\\r")
  wait_for("Fixed action sequence finished",decision_end)
  if (root/"action-write.txt").read_text()!="synthetic write line 1\\nsynthetic write line 2\\n": raise RuntimeError("approved write missing")
  if (root/"action-edit.txt").read_text()!="alpha-after\\nbeta-after\\n": raise RuntimeError("approved edit missing")
  for name in ["action-denied.txt","action-sensitive.txt","action-large.txt"]:
   if (root/name).exists(): raise RuntimeError("refused file exists: "+name)
- keys(b"/triage-ui-action-status\\r",.8);wait_for("exact expected bytes")
- keys(b"/quit\\r",1)
+ keys(b"/triage-ui-action-status\\r");wait_for("exact expected bytes")
+ keys(b"/quit\\r")
  deadline=time.time()+5
  while time.time()<deadline:
   waited,code=os.waitpid(pid,os.WNOHANG)

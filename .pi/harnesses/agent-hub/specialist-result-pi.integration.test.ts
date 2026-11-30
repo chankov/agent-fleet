@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,15 +33,27 @@ export default function(pi:any){
  }});
 }
 `;
-test("real project Pi validates a failed submission then delivers a repaired result through native transport",async()=>{
+for (const linked of [false, true]) test(linked
+ ? "real Pi submits a linked checkout review to the Hub with the parent session evidence file"
+ : "real project Pi validates a failed submission then delivers a repaired result through native transport",async()=>{
  const dir=mkdtempSync(join(tmpdir(),"af-result-pi-"));
  try{
   mkdirSync(join(dir,"bin"));mkdirSync(join(dir,"agent"));
   symlinkSync(runtime.cli,join(dir,"bin/pi"));
-  writeFileSync(join(dir,"provider.ts"),probe);writeFileSync(join(dir,"proof.txt"),"Verified fixture");
+  const workspace=join(dir,"main"), checkout=join(dir,"review");
+  const cwd=linked?checkout:dir;
+  const evidencePath=linked?join(dir,"session","artifacts","evidence","reviewer-current.md"):"proof.txt";
+  if(linked){
+   mkdirSync(workspace);
+   const git=(...args:string[])=>execFileSync("git",["-C",workspace,...args],{stdio:"pipe"});
+   git("init");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-m","base");git("worktree","add","--detach",checkout);
+   mkdirSync(join(dir,"session","artifacts","evidence"),{recursive:true});
+  }
+  writeFileSync(join(dir,"provider.ts"),probe.replace('"proof.txt"',JSON.stringify(evidencePath)));
+  writeFileSync(linked?evidencePath:join(dir,"proof.txt"),"Verified fixture");
   writeFileSync(join(dir,"agent/settings.json"),JSON.stringify({compaction:{enabled:false}}));
   const results:any[]=[];
-  const result=await spawnPiAgent({model:"result-fixture/m",tools:"submit_result",thinking:"off",sessionFile:join(dir,"session.jsonl"),prompt:"Report fixture",cwd:dir,turnDeadlineMs:20000,
+  const result=await spawnPiAgent({model:"result-fixture/m",tools:"submit_result",thinking:"off",sessionFile:join(dir,"session.jsonl"),prompt:"Report fixture",cwd,assignedEvidenceFile:linked?evidencePath:undefined,turnDeadlineMs:20000,
    specialistResultTool:true,noSkills:true,noContextFiles:true,
    extensions:[join(root,".pi/harnesses/agent-hub/specialist-result.ts"),join(dir,"provider.ts")],
    env:{PATH:join(dir,"bin")+":"+process.env.PATH,HOME:dir,PI_CODING_AGENT_DIR:join(dir,"agent"),PI_OFFLINE:"1",NODE_OPTIONS:"--import="+join(root,"bin/test/helpers/system1-no-network.js")},
@@ -50,7 +63,8 @@ test("real project Pi validates a failed submission then delivers a repaired res
   assert.equal(results[0].error,true);
   assert.equal(results[1].error,false);
   assert.equal(result.specialistResult?.status,"completed",JSON.stringify(result));
-  assert.equal(result.specialistResult?.assertions_proven[0].evidence,"proof.txt");
+  assert.equal(result.specialistResult?.assertions_proven[0].evidence,evidencePath);
+  if(linked)assert.equal(execFileSync("git",["-C",checkout,"status","--porcelain"],{encoding:"utf8"}),"");
   assert.match(result.specialistResult!.evidence[0].sha256,/^[a-f0-9]{64}$/);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });

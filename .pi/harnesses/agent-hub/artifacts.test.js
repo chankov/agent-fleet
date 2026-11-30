@@ -188,3 +188,15 @@ test("handoff appendix is guarded by a matching handoff token", () => {
 	assert.match(artifactContext, /## Verification ledger \(verbatim, machine-appended\)/);
 	assert.match(artifactContext, /## Artifact index/);
 });
+
+test("a linked review after reload directs a stale brief to the current session", () => {
+ const {repoDir, sessionDir} = fixture();
+ const current = join(sessionDir, "sessions", "new");
+ const options = {repoDir: join(repoDir, "linked"), sessionDir: current, exists: existsSync};
+ const previous = join(sessionDir, "sessions", "old", "artifacts", "briefs", "step.md");
+ assert.throws(() => resolveArtifactPath(previous, options), /Create a brief from the current task/);
+ const fresh = join(current, "artifacts", "briefs", "step.md");
+ mkdirSync(join(current, "artifacts", "briefs"), {recursive: true});
+ writeFileSync(fresh, "Current task");
+ assert.equal(resolveArtifactPath("artifacts/briefs/step.md", options).path, fresh);
+});

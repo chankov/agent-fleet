@@ -49,7 +49,11 @@ export function projectWorktreeDocument(document,binding=sessionRootsFromEnv()) 
 }
 export function worktreeScopePreview(document,consumer,binding=sessionRootsFromEnv()) {
  if(!binding||binding.mode!=='targeted')return undefined;
- const roots=validateSessionRoots(binding);
+ return worktreeScopePreviewForValidatedRoots(document,consumer,validateSessionRoots(binding));
+}
+/** Caller must supply freshly validated roots without another await. */
+export function worktreeScopePreviewForValidatedRoots(document,consumer,roots) {
+ if(roots.mode!=='targeted')throw Error('target_required');
  if(!CONSUMERS.includes(consumer))throw Error('unknown_consumer');
  if(!['ready','off'].includes(normalizeSystem1Config(document).status))throw Error('invalid_configuration');
  const section=document?.consumers?.[consumer];
@@ -64,15 +68,23 @@ export function worktreeScopePreview(document,consumer,binding=sessionRootsFromE
   configurationHash:hash(document),scope:JSON.parse(JSON.stringify(section)),effectiveScope:effective.config??projected,policy:policyScope};
  return deepFreeze({...descriptor,digest:hash(descriptor)});
 }
-function recordPath(preview){return join(preview.workspaceRoot,'.pi/agent-sessions/worktree-consent',preview.targetId,`${preview.consumer}.json`);}
+function recordPath(binding,consumer){return join(binding.workspaceRoot,'.pi/agent-sessions/worktree-consent',binding.targetId,`${consumer}.json`);}
+// A missing record rules out optional export. Presence never establishes consent.
+export function worktreeScopeRecordPresent(binding,consumer) {
+ return binding.mode==='targeted' && CONSUMERS.includes(consumer) && existsSync(recordPath(binding,consumer));
+}
 export function worktreeScopeApproved(document,consumer,binding=sessionRootsFromEnv()) {
  if(!binding||binding.mode!=='targeted')return true;
  try{
-  const preview=worktreeScopePreview(document,consumer,binding),path=recordPath(preview),stat=lstatSync(path);
-  if(!stat.isFile()||(stat.mode&0o077)!==0||(process.getuid&&stat.uid!==process.getuid()))return false;
-  const record=JSON.parse(safeSourceRead(binding.workspaceRoot,path,65536).toString('utf8'));
-  return record.version===1&&record.approved===true&&record.digest===preview.digest&&record.consumer===consumer&&record.targetId===binding.targetId;
+  return worktreeScopePreviewApproved(worktreeScopePreview(document,consumer,binding));
  }catch{return false;}
+}
+/** Only a freshly computed preview can establish current consent. */
+export function worktreeScopePreviewApproved(preview) {
+ const path=recordPath(preview,preview.consumer),stat=lstatSync(path);
+ if(!stat.isFile()||(stat.mode&0o077)!==0||(process.getuid&&stat.uid!==process.getuid()))return false;
+ const record=JSON.parse(safeSourceRead(preview.workspaceRoot,path,65536).toString('utf8'));
+ return record.version===1&&record.approved===true&&record.digest===preview.digest&&record.consumer===preview.consumer&&record.targetId===preview.targetId;
 }
 function privateDirectory(root,parts){
  let path=root;
@@ -88,7 +100,7 @@ export async function approveWorktreeScope({consumer,readDocument,ask,binding=se
  let after;try{after=worktreeScopePreview(readDocument(),consumer,binding);}catch{return {status:'refused',reason:'scope_changed'};}
  if(after.digest!==before.digest)return {status:'refused',reason:'scope_changed'};
  const directory=privateDirectory(binding.workspaceRoot,['.pi','agent-sessions','worktree-consent',binding.targetId]);
- const path=recordPath(before),temporary=join(directory,`.${randomUUID()}.tmp`);let fd;
+ const path=recordPath(before,before.consumer),temporary=join(directory,`.${randomUUID()}.tmp`);let fd;
  try{
   fd=openSync(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
   writeFileSync(fd,JSON.stringify({version:1,approved:true,digest:before.digest,consumer,targetId:binding.targetId}));fsyncSync(fd);closeSync(fd);fd=undefined;

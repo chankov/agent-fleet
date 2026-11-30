@@ -1,9 +1,11 @@
-import { resultFromToolEvent } from "./specialist-result-receipt.ts";
+import { resultFromToolEvent, SPECIALIST_EVIDENCE_FILE_ENV } from "./specialist-result-receipt.ts";
 import type { SpecialistResult } from "./specialist-result.ts";
 import { createContextContinuityBroker } from './context-continuity-broker.ts';
 import { openContextOwner, revokeContextOwner } from './context-continuity-owners.ts';
 import { CONTEXT_CHANNEL_ENV, parseContextChannel } from './context-continuity-client.ts';
 import { fileURLToPath } from 'node:url';
+import { setImmediate as yieldToIO } from 'node:timers/promises';
+import { withHubSyncTiming } from './sync-timing.ts';
 let contextBroker: ReturnType<typeof createContextContinuityBroker> | undefined;
 import { runtimeTestObservationFromResult, type RuntimeTestRecord } from "./runtime-test-check.ts";
 import { createToolEventRecorder, type ToolExecutionEvent } from "./tool-protocol.ts";
@@ -11,7 +13,7 @@ import { readActiveProfile, assertProfileModel, profileFallback, withProfileWork
 import { DISCOVERY_CHILD_ENV_KEYS, openDiscoveryAttempt, type DiscoverySpawnRegistration } from './file-discovery/owners.ts';
 import { realpathSync } from 'node:fs';
 import { join,resolve } from 'node:path';
-import { sessionRootsFromEnv,sessionGitEnv,validateSessionRoots } from '../lib/workspace-context.ts';
+import { sessionRootsFromEnv,sessionGitEnv } from '../lib/workspace-context.ts';
 import { readDamagePolicy } from '../lib/damage-policy.ts';
 import { resourceClosureGaps } from '../lib/resource-closure.js';
 import { damageAssignmentEnv, type DamagePhysicalLease, type DamageSpawnRegistration } from './damage-guard-owners.ts';
@@ -66,6 +68,8 @@ export interface ToolWatchdogOptions {
 }
 
 export interface SpawnPiAgentOptions {
+ /** Exact document from the parent dispatch, outside a linked reviewer checkout. */
+ assignedEvidenceFile?: string;
  /** Trusted parent registration; a fresh lease is opened for EVERY physical launch. Never an env override. */
  discoveryRegistration?: DiscoverySpawnRegistration;
  /** Independent trusted D6 factory; never inherited or coupled to D9 readiness. */
@@ -170,7 +174,7 @@ export function assertSafeSandboxStdio(stdio: readonly unknown[]): void {
 }
 
 /** Credential names removed from the final native child environment. Parent env is never mutated. */
-export const NATIVE_CHILD_STRIPPED_ENV_KEYS = [SYSTEM1_API_KEY_ENV, ...DISCOVERY_CHILD_ENV_KEYS] as const;
+export const NATIVE_CHILD_STRIPPED_ENV_KEYS = [SYSTEM1_API_KEY_ENV, SPECIALIST_EVIDENCE_FILE_ENV, ...DISCOVERY_CHILD_ENV_KEYS] as const;
 
 /** The sandbox helper may echo env. Never publish that echo on the spawn result. */
 function isolationWithoutEnv<T extends { env?: Record<string, string> }>(isolation: T): Omit<T, "env"> {
@@ -281,7 +285,7 @@ async function spawnPiAgentUnchecked(
  };
  const damageTools = opts.tools.split(',').map(t=>t.trim()).filter((t,i,all)=>['bash','write','edit','read','filesystem'].includes(t) && opts.damageRegistration?.tools.includes(t) && all.indexOf(t)===i);
  const damageAssigned = damageTools.length > 0;
- const checkTarget=()=>{if(sessionRootsFromEnv()?.targetId!==roots?.targetId)throw Error('native_child_target_changed');if(roots)validateSessionRoots(roots);};
+ const checkTarget=()=>withHubSyncTiming('native.target', () => {if(sessionRootsFromEnv()?.targetId!==roots?.targetId)throw Error('native_child_target_changed');});
  const checkDamage = () => {
   checkTarget();
   if (!damageAssigned) return;
@@ -308,7 +312,11 @@ async function spawnPiAgentUnchecked(
   checkDamage();
   const cwd = realpathSync(opts.cwd ?? process.cwd());
   try { damageLease = await opts.damageRegistration!.open({tools:damageTools,cwd}); }
-  catch { throw Error('damage_physical_registration_unavailable'); }
+  catch (error) {
+   const safeCodes=['damage_owner_target_mismatch','damage_owner_authority_unavailable','damage_owner_scope_widening','damage_owner_admission_denied','damage_physical_scope_invalid','damage_broker_unavailable','damage_physical_stale'];
+   const reason=error instanceof Error && safeCodes.includes(error.message)?`: ${error.message}`:'';
+   throw Error(`damage_physical_registration_unavailable${reason}`);
+  }
   try {
    if (!damageLease || typeof damageLease.revoke !== 'function' || typeof damageLease.validate !== 'function' || !damageLease.identity?.signal || !damageLease.identity.attempt || !damageLease.identity.owner || damageLease.identity.cwd !== cwd || damageLease.identity.tools.length !== damageTools.length || damageTools.some(t=>!damageLease!.identity.tools.includes(t))) throw Error();
    damageEnv = damageAssignmentEnv(damageLease.assignment);
@@ -348,7 +356,7 @@ async function spawnPiAgentUnchecked(
   endAttempt();return {output:"",stderr:"",exitCode:null,modelUsed:opts.model,toolCallsStarted:0,termination:{reason:"cancelled",confirmed:false,escalated:false},lifecycle:{launched:false,closeSeen:false}};
  }
  checkDamage();
-	const childEnv = {...nativeChildEnv(process.env, opts.env), ...discoveryAttempt?.env,...damageEnv,...(contextAssignment?{[CONTEXT_CHANNEL_ENV]:contextAssignment}:{})};
+	const childEnv = {...nativeChildEnv(process.env, opts.env), ...(opts.assignedEvidenceFile ? {[SPECIALIST_EVIDENCE_FILE_ENV]:opts.assignedEvidenceFile} : {}), ...discoveryAttempt?.env,...damageEnv,...(contextAssignment?{[CONTEXT_CHANNEL_ENV]:contextAssignment}:{})};
 	const isolation = opts.writeIsolation ? confineNativeChild({ ...opts.writeIsolation, command: "pi", args, env: envRecord(childEnv) }) : undefined;
 	const publishedIsolation = isolation ? isolationWithoutEnv(isolation) : undefined;
 	if (isolation && !isolation.applied) {
@@ -515,7 +523,7 @@ async function spawnPiAgentUnchecked(
 			}).filter(Boolean).join("\n");
 		};
 		const handleEvent = (event: any) => {
-   try{checkTarget();}catch{terminate('cancelled');return;}
+
    // The last assistant message decides the run. Pi retries a transient provider error (overloaded, network
    // reset) and continues after a compaction abort inside the same process; a later clean final answer means
    // the earlier failed attempt was recovered, so it must not turn exit 0 into a failed dispatch.
@@ -602,25 +610,47 @@ async function spawnPiAgentUnchecked(
 
 		// An unparseable stdout line may have carried a tool event: the capture is no longer trustworthy (fail closed).
 		// Valid events are handled exactly as before; a handler exception still does not abort the stream.
-		const ingestLine = (line: string) => {
-			let event: unknown;
+		let targetLost = false;
+		const ingestLine = (line: string, firstInBatch: boolean) => {
+			if (targetLost) return;
+			let event: any;
 			try { event = JSON.parse(line); } catch { invalidateToolOrder(); return; }
+			// Only streamed display deltas may share the batch's validated binding.
+			if (firstInBatch || event?.type !== "message_update") {
+				try { checkTarget(); } catch { targetLost = true; terminate("cancelled"); return; }
+			}
 			try { handleEvent(event); } catch {}
 		};
-		proc.stdout!.setEncoding("utf-8");
-		proc.stdout!.on("data", (chunk: string) => {
-			buffer += chunk;
-			const lines = buffer.split("\n");
-			buffer = lines.pop() || "";
-			for (const line of lines) if (line.trim()) ingestLine(line);
-		});
+		// The approval broker shares this event loop. Token bursts must yield to its
+		// socket, even when an entire response arrives in one stdout chunk.
+		const stdout = proc.stdout!;
+		stdout.setEncoding("utf-8");
+		const drainStdout = async () => {
+			let sliceEnd = 0;
+			for await (const chunk of stdout) {
+				buffer += chunk;
+				const lines = buffer.split("\n");
+				buffer = lines.pop() || "";
+				let checkBatch = true;
+				for (const line of lines) {
+					if (!line.trim()) continue;
+					const nextSlice = performance.now() >= sliceEnd;
+					if (nextSlice) await yieldToIO();
+					if (settled) return;
+					ingestLine(line, checkBatch || nextSlice);
+					checkBatch = false;
+					if (nextSlice) sliceEnd = performance.now() + 12;
+				}
+			}
+			if (!settled && buffer.trim()) ingestLine(buffer, true);
+		};
+		const drained = drainStdout().catch(() => { invalidateToolOrder(); });
 		proc.stderr!.setEncoding("utf-8");
 		proc.stderr!.on("data", (chunk: string) => stderrChunks.push(chunk));
   proc.once('exit', () => { discoveryAttempt?.signal.removeEventListener('abort', onAbort); damageLease?.identity.signal.removeEventListener('abort', onAbort); revokeDamage(); discoveryAttempt?.revoke(); });
 		proc.on("close", (code) => {
 			closeSeen = true;
-			if (buffer.trim()) ingestLine(buffer);
-			settle(code);
+			void drained.then(() => settle(code));
 		});
 		proc.on("error", (err) => settle(1, err.message));
   try { cbs.onProcess?.(proc); cbs.onControl?.({ terminate: (reason = 'drift_stop') => { if (!settled) terminate(reason); } }); } catch { terminate('cancelled'); }

@@ -16,12 +16,13 @@ test("operator repair is scoped to the selected release and repeatable", { skip:
 	const current = join(standalone, "current");
 	mkdirSync(release, { recursive: true, mode: 0o700 });
 	symlinkSync(join("releases", name), current);
-	// A 64-hex socket name leaves no room for a long TMPDIR under the 108-byte
-	// sun_path limit, so mirror production's short /tmp/codex-daemon-<uid> root.
-	const socketRoot = mkdtempSync("/tmp/cxr-");
+	// Linux sun_path allows 107 pathname bytes plus the terminating NUL.
+	const socketName = "a".repeat(64);
+	const prefix = join(tmpdir(), "cxr-");
+	const socketRoot = mkdtempSync(Buffer.byteLength(join(prefix + "XXXXXX", socketName)) <= 107 ? prefix : "/tmp/cxr-");
 	t.after(() => rmSync(socketRoot, { recursive: true, force: true }));
 	chmodSync(socketRoot, 0o700);
-	const socket = join(socketRoot, "a".repeat(64));
+	const socket = join(socketRoot, socketName);
 	const server = createServer();
 	await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
 	t.after(() => server.close());

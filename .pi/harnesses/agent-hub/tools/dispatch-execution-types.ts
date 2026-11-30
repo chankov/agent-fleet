@@ -85,6 +85,8 @@ export interface DispatchExecutorDeps {
 	isAskSystem1Active?(): boolean;
 	displayName(name: string): string;
 	getToolCatalogVersion?(): string;
+	fleetInstructionActive?(): boolean;
+	damageGuardNativeRegistrationReady?(): boolean;
 	resolvedAgentModel?(def: AgentState["def"], ctx: ExtensionContext, practices?: readonly string[]): string | undefined;
 	diagnoseChangedTypeScript?: typeof diagnoseChangedTypeScript;
 }

@@ -1,3 +1,4 @@
+import { withHubSyncTiming } from '../sync-timing.ts';
 import { CustomEditor } from "@mariozechner/pi-coding-agent";
 import { isKeyRelease, Key, matchesKey, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
 import { fleetStripTransition, initialFleetStripState, reconcileStripState, type FleetStripIntent, type FleetStripState } from "../../lib/fleet-strip-controller.ts";
@@ -67,11 +68,13 @@ export function createGridUI(deps: GridUIContext) {
 	}
 	function refresh(request = true) {
 		if (disposed) return;
-		install();
-		const now = clock(), rows = snapshot(now), next = displayKey(rows, now), changed = next !== lastDisplayKey;
-		lastDisplayKey = next;
-		if (request && changed) tui?.requestRender?.();
-		arm();
+		withHubSyncTiming('ui.refresh', () => {
+			install();
+			const now = clock(), rows = snapshot(now), next = displayKey(rows, now), changed = next !== lastDisplayKey;
+			lastDisplayKey = next;
+			if (request && changed) tui?.requestRender?.();
+			arm();
+		});
 	}
 	function input(data: string, meta: { paste: boolean; keyRelease: boolean }): boolean {
 		// The production registrar owns Alt+I. Passing it to the host callback avoids
@@ -116,13 +119,15 @@ export function createGridUI(deps: GridUIContext) {
 			tui = widgetTui;
 			refresh(false);
 			return { invalidate() { lastDisplayKey = ""; refresh(); }, render(width: number): string[] {
-				const body = bodyRows(), window = visibleWindow(lastRows, state.index, state.offset, body), gate = editorGate();
-				const selected = lastRows.find(row => row.key === state.confirmation?.key && row.runToken === state.confirmation?.runToken);
-				const action = state.confirmation?.action;
-				const confirmation = state.confirmation && state.confirmation.until > snapshotNow
-					? selected?.backend === "coms" && action === "kill" ? "press x again to abort request (peer pane keeps running)" : `press ${action === "kill" ? "x" : "r"} again to ${action}`
-					: undefined;
-				return renderFleetStrip({ active: state.active && gate.open, interactiveAvailable: gate.compatible && suspended === 0, selectedKey: state.selectedKey, summary: summariseWidget(lastRows), proactive: lastProactive, window, maxRows: maxRows(), confirmation: gate.open ? confirmation : undefined }, width, theme, { visibleWidth, truncateToWidth });
+				return withHubSyncTiming('ui.render', () => {
+					const body = bodyRows(), window = visibleWindow(lastRows, state.index, state.offset, body), gate = editorGate();
+					const selected = lastRows.find(row => row.key === state.confirmation?.key && row.runToken === state.confirmation?.runToken);
+					const action = state.confirmation?.action;
+					const confirmation = state.confirmation && state.confirmation.until > snapshotNow
+						? selected?.backend === "coms" && action === "kill" ? "press x again to abort request (peer pane keeps running)" : `press ${action === "kill" ? "x" : "r"} again to ${action}`
+						: undefined;
+					return renderFleetStrip({ active: state.active && gate.open, interactiveAvailable: gate.compatible && suspended === 0, selectedKey: state.selectedKey, summary: summariseWidget(lastRows), proactive: lastProactive, window, maxRows: maxRows(), confirmation: gate.open ? confirmation : undefined }, width, theme, { visibleWidth, truncateToWidth });
+				});
 			} };
 		}, { placement: "belowEditor" });
 	}

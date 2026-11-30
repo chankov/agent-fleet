@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import test from "node:test";
-import { OPERATOR_REVIEW_TEMP, confineNativeChild, linuxUserNamespaceSandboxAvailable, policyFor } from "./write-isolation.ts";
+import { OPERATOR_REVIEW_BUILD_TEMP, OPERATOR_REVIEW_TEMP, confineNativeChild, linuxUserNamespaceSandboxAvailable, policyFor } from "./write-isolation.ts";
 import { assertSafeSandboxStdio, killPiTree, nativeChildEnv, spawnPiAgent } from "./spawn.ts";
 import { piStateGrants } from "./dispatch-native-prepare.ts";
 
@@ -269,13 +269,16 @@ test("the outer Linux sandbox provides private shared memory without a host bind
 		test "$(stat -c %a /dev/shm)" = 700
 		test "$(stat -c %a "$TMPDIR")" = 700
 		touch "$TMPDIR/private"
+		touch "$BUILD_TEMP/package-build"
+		# Fleet discovery creates a real socket at <temp>/ad-XXXXXX/sockets/<64 hex bytes>.
+		node -e 'const fs=require("node:fs"),net=require("node:net");const p=fs.mkdtempSync(process.env.BUILD_TEMP+"/ad-")+"/sockets";fs.mkdirSync(p);const s=net.createServer();s.listen(p+"/"+"a".repeat(64),()=>s.close());'
 		if touch /.agent-fleet-unexpected-write 2>/dev/null; then exit 43; fi
 		if touch /dev/.agent-fleet-unexpected-write 2>/dev/null; then exit 44; fi
 		touch "$AF_SHM_MARKER"
 		mkdir "$CARGO_TARGET_DIR"
 		touch "$CARGO_TARGET_DIR/built"
 		if (printf sandbox > blocked.txt) 2>/dev/null; then exit 42; fi`,
-		{ allowlist: [], privateSharedMemory: true, env: { AF_SHM_MARKER: marker, CARGO_TARGET_DIR: target, TMPDIR: OPERATOR_REVIEW_TEMP } });
+		{ allowlist: [], privateSharedMemory: true, env: { AF_SHM_MARKER: marker, CARGO_TARGET_DIR: target, TMPDIR: OPERATOR_REVIEW_TEMP, BUILD_TEMP: OPERATOR_REVIEW_BUILD_TEMP } });
 	const args = launch.args!;
 	assert.equal(launch.writableDirectories?.includes("/dev/shm"), false, "no writable host bind");
 	assert.ok(args.slice(0, args.indexOf("--")).some((arg, index) => arg === "--tmpfs" && args[index + 1] === "/dev/shm"), "the outer launcher mounts tmpfs");
@@ -283,6 +286,7 @@ test("the outer Linux sandbox provides private shared memory without a host bind
 	assert.equal(result.status, 0, result.stderr);
 	assert.equal(existsSync(marker), false, "sandbox writes never reached host shared memory");
 	assert.equal(existsSync(join(target, "built")), true);
+	assert.equal(existsSync(join(root, "temp", "package-build")), true);
 	assert.equal(readFileSync(join(root, "blocked.txt"), "utf8"), "user-before");
 });
 
@@ -361,4 +365,38 @@ test("T6c a broken backend fails closed and never retries the command unsandboxe
 	const result = runLaunch(launch);
 	assert.notEqual(result.status, 0);
 	assert.equal(readFileSync(join(root, "blocked.txt"), "utf8"), "user-before");
+});
+
+test("reviewer project settings locks and new evidence entries leave the host checkout unchanged", {skip: !hasLinuxSandbox}, () => {
+ const root = realpathSync(tempDir("fleet-review-settings-"));
+ const project = join(root, "checkout"), projectPi = join(project, ".pi");
+ mkdirSync(projectPi, {recursive:true}); mkdirSync(join(root, "scratch"));
+ writeFileSync(join(projectPi, "settings.json"), "{}");
+ symlinkSync("settings.json", join(projectPi, "settings-alias"));
+ const launch = confineNativeChild({
+  enabled:true, cwd:project, tempPaths:[join(root, "scratch")], lockDirectories:[projectPi], privateProjectLocks:true,
+  command:"/bin/sh", args:["-ec", 'test "$(cat .pi/settings-alias)" = "{}"; mkdir .pi/settings.json.lock; rmdir .pi/settings.json.lock; touch .pi/review-evidence.md'],
+ });
+ assert.equal(launch.applied, true, launch.reason);
+ const result = runLaunch(launch);
+ assert.equal(result.status, 0, result.stderr);
+ assert.equal(existsSync(join(projectPi, "review-evidence.md")), false);
+});
+
+test("Git discovers the reviewed checkout from below its private .pi mount", {skip: !hasLinuxSandbox}, () => {
+	const project = realpathSync(tempDir("fleet-review-git-"));
+	const projectPi = join(project, ".pi");
+	mkdirSync(join(projectPi, "harnesses"), { recursive: true });
+	mkdirSync(join(project, "scratch"));
+	const init = spawnSync("git", ["init", "--quiet", project], { encoding: "utf8" });
+	assert.equal(init.status, 0, init.stderr);
+	const launch = confineNativeChild({
+		enabled: true, cwd: project, tempPaths: [join(project, "scratch")],
+		lockDirectories: [projectPi], privateProjectLocks: true,
+		command: "git", args: ["-C", ".pi/harnesses", "rev-parse", "--show-toplevel"],
+	});
+	assert.equal(launch.applied, true, launch.reason);
+	const result = runLaunch(launch);
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim(), project);
 });

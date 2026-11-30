@@ -17,7 +17,7 @@ function supportedAction(kind:'command'|'edit',row:Record<string,unknown>):boole
  if(row.edits!==undefined)return keys(['path','edits'])&&Array.isArray(row.edits)&&row.edits.length>0&&row.edits.length<=32&&row.edits.every(pair);
  return keys(['path','oldText','newText'])&&pair({oldText:row.oldText,newText:row.newText});
 }
-function proposedPathCheck(root:string,full:string):string{
+export function proposedPathCheck(root:string,full:string):string{
  const realRoot=realpathSync(root);let cursor=full;
  while(cursor!==realRoot){
   try{if(lstatSync(cursor).isSymbolicLink())throw Error('source_denied');if(realpathSync(cursor)!==cursor)throw Error('source_denied');}

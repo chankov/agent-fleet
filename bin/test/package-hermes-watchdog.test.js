@@ -3,19 +3,15 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getTestPackage } from "./helpers/test-package.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-// `npm pack --json` lists every shipped file — over 8,000 of them, since each
-// release adds a `.versions/<x.y.z>/` snapshot. The listing passed Node's 1 MiB
-// spawn default at 2.0.8, so give it room that a few hundred releases cannot use up.
-const PACK_MAX_BUFFER = 64 * 1024 * 1024;
-const packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json"], { cwd: root, encoding: "utf8", maxBuffer: PACK_MAX_BUFFER }));
-const paths = packed[0].files.map(({ path }) => path);
+const { metadata } = getTestPackage({ root, dryRun: true });
+const paths = metadata.files.map(({ path }) => path);
 const packedSet = new Set(paths);
 
 /** Paths a consumer sees, excluding the historical `.versions/` snapshots. */
@@ -74,19 +70,6 @@ test("the lifecycle CLI, its guided commands, and the runbook ship together", ()
   }
 });
 
-test("no Python test module, bytecode, or cache directory is published", () => {
-  const forbidden = current.filter(path =>
-    path.startsWith(".pi/agent-fleet/hermes/watchdog-tests/")
-    || /(^|\/)test_[^/]*\.py$/.test(path)
-    || /\.test\.py$/.test(path)
-    || path.endsWith(".pyc")
-    || path.includes("__pycache__")
-    || path.includes(".pytest_cache"),
-  );
-
-  assert.deepEqual(forbidden, []);
-});
-
 test("the package.json allowlist excludes both Python test naming conventions", () => {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 
@@ -97,19 +80,17 @@ test("the package.json allowlist excludes both Python test naming conventions", 
   assert.ok(pkg.files.includes("!.pi/agent-fleet/hermes/**/*.pyc"));
 });
 
-test("scenario and capability-runner fixtures stay out of the tarball", () => {
+test("the tarball excludes test fixtures, caches, and local runtime artifacts", () => {
   const forbidden = current.filter(path =>
-    path.startsWith(".pi/agent-fleet/scripts/hermes-monitor-scenario")
+    path.startsWith(".pi/agent-fleet/hermes/watchdog-tests/")
+    || path.startsWith(".pi/agent-fleet/scripts/hermes-monitor-scenario")
     || path.startsWith(".pi/agent-fleet/scripts/hermes-monitor-capability-runner")
-    || /\.test\.(ts|js|mjs)$/.test(path),
-  );
-
-  assert.deepEqual(forbidden, []);
-});
-
-test("no local runtime, session, evidence, or journal artifact is published", () => {
-  const forbidden = current.filter(path =>
-    path.startsWith(".pi/agent-sessions/")
+    || /(^|\/)test_[^/]*\.py$/.test(path)
+    || /\.test\.(py|ts|js|mjs)$/.test(path)
+    || path.endsWith(".pyc")
+    || path.includes("__pycache__")
+    || path.includes(".pytest_cache")
+    || path.startsWith(".pi/agent-sessions/")
     || path.startsWith("artifacts/")
     || path.startsWith("plans/")
     || /(^|\/)(audit\.ndjson|events\.jsonl|watch\.lock)$/.test(path)

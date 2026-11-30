@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import YAML from "yaml";
-import { fastTestFiles } from "./run-fast.js";
+import { fastTestFiles, selectFastTestFiles } from "./run-fast.js";
+import { selectFullSpecializedTestFiles, selectPhaseTestFiles } from "./helpers/test-phases.js";
 import { selectFullTestFiles } from "./run-full.js";
+import { fullTestCommands } from "./run-full-phases.js";
 
 const workflow = YAML.parse(readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8"));
 const packageJson = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
@@ -53,25 +55,37 @@ test("only a pending changeset cuts a release: CI versions on main with [skip ci
 test("npm test defaults to a fast local lane while the full suite remains available", () => {
   assert.equal(packageJson.scripts.test, "npm run test:fast");
   assert.equal(packageJson.scripts["test:fast"], "node bin/test/run-fast.js");
-  const fullScript = packageJson.scripts["test:full"];
-  assert.match(fullScript, /npm run typecheck:workflows/);
-  assert.match(fullScript, /npm run test:file-discovery\b.*dispatch-triage\.test\.ts/);
-  assert.match(fullScript, /node --test .*bin\/test\/setup-tty\.test\.js/);
-  assert.match(fullScript, /node bin\/test\/run-full\.js/);
-  assert.match(fullScript, /npm run test:watchdog-py/);
+  assert.equal(packageJson.scripts["test:full"], "node bin/test/run-full-isolated.js");
+  assert.equal(packageJson.scripts["test:full:phases"], "node bin/test/run-full-phases.js");
+  assert.deepEqual(fullTestCommands.fast, ["npm", "run", "test:fast", "--", "--full"]);
+  assert.deepEqual(fullTestCommands.watchdog, ["npm", "run", "test:watchdog-py"]);
+  assert.deepEqual(fullTestCommands.package, ["node", "bin/test/prepare-test-package.js"]);
+  assert.ok(fullTestCommands.typechecks.some(command => command.includes("typecheck:workflows")));
+  assert.ok(fullTestCommands.source.some(command => command.join(" ") === "npm run test:file-discovery -- --full"));
+  assert.ok(selectPhaseTestFiles("file-discovery", { full: true })
+    .includes(".pi/harnesses/agent-hub/dispatch-triage.test.ts"));
+  assert.ok(fullTestCommands.installed.some(command => command.includes("bin/test/run-full.js")));
   const fastRunner = readFileSync(new URL("./run-fast.js", import.meta.url), "utf8");
   assert.ok(fastRunner.includes('"bin/test/features.test.js"'));
   assert.ok(fastRunner.includes('".pi/harnesses/agent-hub/proactive-config.test.ts"'));
   assert.doesNotMatch(fastRunner, /proactive-installed|package-hermes-watchdog/);
 });
 
-test("the full lane runs each default-environment test file in one phase", () => {
+test("the full lane assigns every fast or specialised test file to one phase", () => {
+  const standaloneFast = selectFastTestFiles();
+  const fullFast = selectFastTestFiles({ full: true });
+  const specialised = selectFullSpecializedTestFiles();
   const remaining = selectFullTestFiles();
-  const covered = new Set([...fastTestFiles, "bin/test/setup-tty.test.js"]);
-  assert.deepEqual(remaining.filter(file => covered.has(file)), []);
-  assert.equal(new Set(remaining).size, remaining.length);
+  const files = [...fullFast, ...specialised, ...remaining];
+  const covered = new Set(files);
+  assert.equal(covered.size, files.length, "test files must not run twice");
+  for (const file of standaloneFast) assert.ok(covered.has(file), file);
+  for (const file of ["context-window.test.js", "backend-policy.test.js"]) {
+    assert.ok(fastTestFiles.includes(`.pi/harnesses/agent-hub/${file}`), file);
+  }
   assert.ok(remaining.includes("bin/test/package-surfaces.test.js"));
-  assert.ok(remaining.includes(".pi/harnesses/lib/system1/config-file-discovery.test.js"));
-  assert.match(packageJson.scripts["test:full"], /npm run test:damage-relay\b/);
-  assert.match(packageJson.scripts["test:damage-relay"], /--import .*system1-no-network\.js/);
+  assert.ok(remaining.includes("bin/test/setup-tty.test.js"));
+  assert.ok(specialised.includes(".pi/harnesses/lib/system1/config-file-discovery.test.js"));
+  assert.ok(fullTestCommands.source.some(command => command.includes("test:damage-relay")));
+  assert.match(packageJson.scripts["test:damage-relay"], /run-node-phase\.js --phase=damage-relay/);
 });

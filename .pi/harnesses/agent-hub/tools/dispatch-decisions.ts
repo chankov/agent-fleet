@@ -1,3 +1,4 @@
+import {worktreeParentRefusal} from "../worktree-review.ts";
 import { randomUUID } from "node:crypto";
 import { buildRuntimeResult, type AcceptanceRequirement } from "../acceptance.ts";
 import { canonicalExecutor } from "../no-progress.ts";
@@ -28,6 +29,8 @@ interface OperatorStateVerification {
 	status: "unproven" | "accepted";
 	origin: OperatorStateCandidate["origin"];
 	historicalAttribution: OperatorStateCandidate["historicalAttribution"];
+	worktree?: string;
+	commitRange?: OperatorStateCandidate["commitRange"];
 	scope: string[];
 	revision: string;
 	reason?: string;
@@ -75,7 +78,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
  // Who ran this assignment (plan task 5): a native instance bound to its workspace,
  // or the coms peer address and registry session; an unknown coms identity fails closed.
  const executor = backendUsed === "coms" ? comsAuthor(comsRouteIdentity(state)) : nativeAuthor(canonicalExecutor(cwd, p.agent));
- let operatorStateVerification: OperatorStateVerification | undefined = p.operatorCandidate ? {status:'unproven',origin:p.operatorCandidate.origin,historicalAttribution:'not_claimed',scope:p.operatorCandidate.paths,revision:afterRevision} : undefined;
+ let operatorStateVerification: OperatorStateVerification | undefined = p.operatorCandidate ? {status:'unproven',origin:p.operatorCandidate.origin,historicalAttribution:'not_claimed',scope:p.operatorCandidate.paths,revision:afterRevision,...(p.operatorCandidate.worktree?{worktree:p.operatorCandidate.worktree.checkout,commitRange:p.operatorCandidate.commitRange}:{})} : undefined;
 	if (s.getProcessState) {
 		let processState = s.getProcessState();
 		// Keep earlier task changes in the final review scope, including observed edits from runs that failed verification.
@@ -119,8 +122,10 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
             : scopedRegressionCoverage(runtimeResult.verification);
         const canClose = (scope: string[]) => reviewMayClose({revision:afterRevision, scope, output:result.output,
             evidenceRef:runPath ?? undefined, declared:!!parsedReturn, wide, coverage});
+        const parentRefusal = p.operatorCandidate?.worktree ? worktreeParentRefusal(p.operatorCandidate.worktree) : null;
         const candidateQualifiers: Array<[string, boolean]> = p.operatorCandidate ? [
             ...reviewQualifiers,
+            [parentRefusal ?? "parent_revision", parentRefusal === null],
             ["not_review_stage", stage==='review'],
             ["not_same_task", sameTaskNow()],
             ["not_delivered", disposition.delivered&&result.exitCode===0],
@@ -136,7 +141,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
         if(candidateReady&&p.operatorCandidate){
           try {
             const evidenceRef=persistOperatorStateProof({writer:d.artifacts.writeRunArtifact,sessionDir:p.sessionDir,runCount:state?.runCount??0,dispatchId:result.dispatchId||randomUUID(),record:{schema:'agent-fleet.operator-state-verification/v1',...p.operatorCandidate,taskId:p.taskId,checks:runtimeResult.verification.checks,manualAssertions:'not_automatically_proven'}});
-            processState=recordChangeAuthors(noteProcessStage(processState,'acceptance',{evidenceRef,revision:afterRevision,revisionScopes:p.revisionScopes,changedFiles:p.operatorCandidate.paths,workOrigin:'operator-current-state'}),p.operatorCandidate.paths,OPERATOR_AUTHOR);
+            processState=recordChangeAuthors(noteProcessStage(processState,'acceptance',{worktree:p.operatorCandidate.worktree,evidenceRef,revision:afterRevision,revisionScopes:p.revisionScopes,changedFiles:p.operatorCandidate.paths,workOrigin:'operator-current-state'}),p.operatorCandidate.paths,OPERATOR_AUTHOR);
             operatorStateVerification={...operatorStateVerification!,status:'accepted',evidenceRef};
           } catch { operatorStateVerification={...operatorStateVerification!,reason:'evidence_readback_failed',failedQualifiers:['evidence_readback_failed'],nextStep:operatorStateNextStep('evidence_readback_failed')}; }
         }
@@ -190,7 +195,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
 			&& !(parsedReturn?.requires_user_decision ?? []).some((entry: unknown) => String(entry).trim().toLowerCase() !== "none")
 			&& d.extractNeedsResearch(result.output).length === 0 && d.extractAskUserQuestions(result.output).length === 0);
 		if (stage && planProduced && (stage !== "review" || reviewEvidence?.status === "final") && disposition.delivered && result.exitCode === 0 && sameTask && runPath) {
-			processState = noteProcessStage(processState, stage, { evidenceRef: stage === "review" ? reviewEvidence!.evidenceRef : runPath, revision: afterRevision, revisionScopes: p.revisionScopes });
+			processState = noteProcessStage(processState, stage, { worktree:p.operatorCandidate?.worktree, evidenceRef: stage === "review" ? reviewEvidence!.evidenceRef : runPath, revision: afterRevision, revisionScopes: p.revisionScopes });
             if(stage === "review" && !tracking.writable) processState=retainReview(processState,candidateReviewInput,runPath,cwd,executor);
 		}
         // An ineligible (self-authored) review is not review history either.

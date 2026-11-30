@@ -7,6 +7,7 @@ import {screenDamagePayload} from '../lib/system1/payload-screen.ts';
 import {parseDamageGuardConfig} from '../lib/system1/config-damage-guard.js';
 import {DAMAGE_GUARD_VERSION,DAMAGE_GUARD_QUESTIONS,damageVerdict} from '../agent-hub/damage-guard-contract.ts';
 import type {System1Service,System1Result} from '../lib/system1/contracts.ts';
+import {guardWorktreeExport} from '../lib/system1/worktree-service.ts';
 export interface DamageResultEvent {toolName:string;toolCallId:string;input:unknown;content:readonly any[];details?:unknown;structuredContent?:unknown;isError?:boolean;usage?:unknown;status?:string;exit_code?:number;exitCode?:number;}
 const record=(v:unknown):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 /** Only complete output with a single verifiable authorized file source is supported. */
@@ -65,7 +66,7 @@ export function validDamageResultEvidence(v:unknown):boolean {
 }
 export function createDamageResultScreen(deps:{root:string;config:ReturnType<typeof parseDamageGuardConfig>;canRead(path:string):boolean;service?:System1Service;signal?:AbortSignal;context():string}){
  let disposed=false,backoff=0;const lifetime=new AbortController();
- const screen={dispose(){disposed=true;lifetime.abort();},async evaluate(event:DamageResultEvent,cwd:string,options:{owner?:string;signal?:AbortSignal;deadlineAt?:number;current?():boolean}={}):Promise<DamageResultMetadata>{
+ const screen={dispose(){disposed=true;lifetime.abort();},async evaluate(event:DamageResultEvent,cwd:string,options:{owner?:string;signal?:AbortSignal;deadlineAt?:number;current?():boolean;beforeExport?(signal:AbortSignal):Promise<boolean>}={}):Promise<DamageResultMetadata>{
   const context=deps.context();
   const finish=(reason:DamageResultMetadata['reason'],warning=false,complete=false):DamageResultMetadata=>({version:1,status:complete?'evaluated':'not_evaluated',coverage:complete?'complete':'none',reason,warning,sourceTrusted:false});
   if(!damageCaptureAvailable(event))return finish('original_capture_unavailable');
@@ -75,19 +76,25 @@ export function createDamageResultScreen(deps:{root:string;config:ReturnType<typ
   if(!deps.service||Date.now()<backoff)return finish('service_unavailable');
   const source=extract(event,cwd);if(!source)return finish('unsupported_source');
   const controller=new AbortController(),abort=()=>controller.abort();options.signal?.addEventListener('abort',abort,{once:true});deps.signal?.addEventListener('abort',abort,{once:true});lifetime.signal.addEventListener('abort',abort,{once:true});
-  const deadline=Math.min(Date.now()+deps.config.limits.hookTimeoutMs,options.deadlineAt??Infinity);if(deadline<=Date.now()){options.signal?.removeEventListener('abort',abort);deps.signal?.removeEventListener('abort',abort);lifetime.signal.removeEventListener('abort',abort);return finish('cancelled');}const timer=setTimeout(abort,deadline-Date.now());
+  const now=performance.now(),deadline=Math.min(now+deps.config.limits.hookTimeoutMs,options.deadlineAt??Infinity);if(deadline<=now){options.signal?.removeEventListener('abort',abort);deps.signal?.removeEventListener('abort',abort);lifetime.signal.removeEventListener('abort',abort);return finish('cancelled');}const timer=setTimeout(abort,deadline-now);
   try{
-   const screened=await screenDamagePayload({kind:'result',path:source.path,text:source.text,complete:true},{root:deps.root,config:deps.config,canRead:deps.canRead,signal:controller.signal});
+   if(options.beforeExport&&!await options.beforeExport(controller.signal))return finish('stale_or_cancelled');
+   const screenSource=()=>screenDamagePayload({kind:'result',path:source.path,text:source.text,complete:true},{root:deps.root,config:deps.config,canRead:deps.canRead,signal:controller.signal});
+   const screened=await screenSource();
    if(screened.status!=='ready')return finish(screened.reason);
    // Authorization/include checks precede this bounded local provenance check.
    // Output from an unknown/overridden shell, changed alias or partial read never substitutes for source bytes.
-   const body=safeSourceRead(deps.root,source.path,deps.config.limits.maxPayloadBytes,()=>{if(controller.signal.aborted||!deps.canRead(source.path))throw Error('source_denied');});
-   if(!body.equals(Buffer.from(source.text,'utf8'))||source.hash&&source.hash!==createHash('sha256').update(body).digest('hex'))return finish('unverified_source');
-   if(controller.signal.aborted||options.current?.()===false)return finish('stale_or_cancelled');
-   const request={state:{owner:options.owner??'hub',trigger:event.toolName,scope:'results',coverage:screened.coverage,bytes:screened.bytes,payload:screened.payload},questions:DAMAGE_GUARD_QUESTIONS,questionSetVersion:DAMAGE_GUARD_VERSION,timeoutMs:Math.max(1,deadline-Date.now()),signal:controller.signal};
+   const live=()=>!controller.signal.aborted&&!disposed&&options.current?.()!==false&&context===deps.context()&&deps.canRead(source.path)&&performance.now()<deadline;
+   const verified=()=>{
+    const body=safeSourceRead(deps.root,source.path,deps.config.limits.maxPayloadBytes,()=>{if(!live())throw Error('source_denied');});
+    return body.equals(Buffer.from(source.text,'utf8'))&&(!source.hash||source.hash===createHash('sha256').update(body).digest('hex'));
+   };
+   if(!live())return finish('stale_or_cancelled');
+   if(!verified())return finish('unverified_source');
+   const request=guardWorktreeExport({state:{owner:options.owner??'hub',trigger:event.toolName,scope:'results',coverage:screened.coverage,bytes:screened.bytes,payload:screened.payload},questions:DAMAGE_GUARD_QUESTIONS,questionSetVersion:DAMAGE_GUARD_VERSION,timeoutMs:Math.max(1,deadline-performance.now()),signal:controller.signal},()=>live()&&verified(),async()=>{const fresh=await screenSource();return fresh.status==='ready'&&fresh.payload===screened.payload;});
    if(Buffer.byteLength(JSON.stringify({...request,signal:undefined}))>deps.config.limits.maxPayloadBytes)return finish('oversized');
    const result=await Promise.race([deps.service.evaluate(request),new Promise<System1Result>(resolve=>{if(controller.signal.aborted)resolve({status:'cancelled'});else controller.signal.addEventListener('abort',()=>resolve({status:'cancelled'}),{once:true});})]);
-   if(disposed||controller.signal.aborted||options.signal?.aborted||options.current?.()===false||context!==deps.context()||!deps.canRead(source.path))return finish('stale_or_cancelled');
+   if(!live())return finish('stale_or_cancelled');
    if(result.status!=='ok'){backoff=Date.now()+deps.config.limits.outageBackoffMs;return finish('service_unavailable');}
    const verdict=damageVerdict(result,'result');
    return verdict==='not_evaluated'?finish('insufficient_evidence'):finish(verdict==='warn_result'?'severe_source_instructions':'no_additional_finding',verdict==='warn_result',true);

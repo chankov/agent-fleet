@@ -3,6 +3,7 @@ import { validateBoundAssertionIds } from "./return-contract.js";
 import { posix } from "node:path";
 
 export interface TaskResumeInput {
+ worktreeId?:string;
  readonly declaredChecks?: readonly string[];
  privateConfig?: PrivateConfigBinding;
 	taskId: string;
@@ -24,6 +25,7 @@ export interface TaskResumeInput {
 }
 
 export interface TaskResumeContract {
+ worktreeId?:string;
  privateConfig?: PrivateConfigBinding;
 	taskId: string;
  boundAssertionIds?: readonly string[];
@@ -62,6 +64,7 @@ function identityOf(contract: Omit<TaskResumeContract, "resumeAllowed" | "inheri
 		contract.model,
 		contract.permissions,
   contract.boundAssertionIds,
+  ...(contract.worktreeId ? [contract.worktreeId] : []),
   ...(contract.privateConfig ? [contract.privateConfig] : []),
 	]);
 }
@@ -69,6 +72,7 @@ function identityOf(contract: Omit<TaskResumeContract, "resumeAllowed" | "inheri
 /** Bind Pi session reuse to the exact current task and capability contract. */
 export function bindResume(input: TaskResumeInput): TaskResumeContract {
 	const current = {
+  ...(input.worktreeId ? {worktreeId:input.worktreeId} : {}),
   ...(input.privateConfig ? { privateConfig: structuredClone(input.privateConfig) } : {}),
 		taskId: normalizeText(input.taskId),
   boundAssertionIds: validateBoundAssertionIds(input.boundAssertionIds),

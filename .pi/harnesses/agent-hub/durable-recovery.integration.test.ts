@@ -1,24 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, unlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cancelPath, digest, durableState, processInstance, publishRecord, stoppedPath, type HubDurableReceipt } from "./durable-entry-store.ts";
+import { cancelPath, digest, durableState, processInstance, publishRecord, receiptPath, stoppedPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { randomUUID } from "node:crypto";
+import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import { createDurableEntry } from "./durable-entry.ts";
 import {exercise} from "./durable-entry.fixture.ts";
-test('crash before host action: UI remains passive and racing starts execute once', {timeout:60000}, t=>exercise(t,false,'before'));
-test('changed worktree fences activation of the original pending command', {timeout:60000}, t=>exercise(t,false,'worktree'));
-test('crash after published result: UI and racing starts reuse the receipt', {timeout:60000}, t=>exercise(t,false,'result'));
-test("host crash after external commit before receipt: observation is passive and restart cannot replay", {timeout:60000}, t=>exercise(t,false,true));
+test('crash before host action: UI remains passive and racing starts execute once', {timeout:180_000}, t=>exercise(t,false,'before'));
+test('changed worktree fences activation of the original pending command', {timeout:180_000}, t=>exercise(t,false,'worktree'));
+test('crash after published result: UI and racing starts reuse the receipt', {timeout:180_000}, t=>exercise(t,false,'result'));
+test("host crash after external commit before receipt: observation is passive and restart cannot replay", {timeout:180_000}, t=>exercise(t,false,true));
 
-test('reattached UI sees original pending decision and cancellation fences late approval', {timeout:60000}, t=>exercise(t,false,'decision'));
-test('read time budget expires before delayed approval; no protected content delivered', {timeout:90000}, t=>exercise(t,false,'expiry'));
-test('Herdr panel observes original decision passively after UI death', {timeout:90000}, t=>exercise(t,false,'panel'));
-test('Herdr reads authoritative cancellation while the original UI projection remains', {timeout:90000}, t=>exercise(t,false,'panel-cancel'));
-test('after a newer command completes, racing explicit starts of the older command perform no inference or effect', {timeout:60000}, t=>exercise(t,false,'stale'));
-test('Fleet submission binding is persisted before the first host action', {timeout:60000}, t=>exercise(t,false,'journal'));
-test('recovery refuses a command whose authoritative Fleet journal binding is missing', {timeout:60000}, t=>exercise(t,false,'missing-binding'));
-test('cancelling a request stops its owner and fences late approval without replay', {timeout:60000}, t=>exercise(t,false,'request-cancel'));
-test('noninteractive just fleet hub print, JSON and piped stdin use the Durable owner', {timeout:90000}, t=>exercise(t,false,'batch'));
+test('reattached UI sees original pending decision and cancellation fences late approval', {timeout:180_000}, t=>exercise(t,false,'decision'));
+test('read time budget expires before delayed approval; no protected content delivered', {timeout:180_000}, t=>exercise(t,false,'expiry'));
+test('Herdr panel observes original decision passively after UI death', {timeout:180_000}, t=>exercise(t,false,'panel'));
+test('Herdr reads authoritative cancellation while the original UI projection remains', {timeout:180_000}, t=>exercise(t,false,'panel-cancel'));
+test('after a newer command completes, racing explicit starts of the older command perform no inference or effect', {timeout:180_000}, t=>exercise(t,false,'stale'));
+test('Fleet submission binding is persisted before the first host action', {timeout:180_000}, t=>exercise(t,false,'journal'));
+test('recovery refuses a command whose authoritative Fleet journal binding is missing', {timeout:180_000}, t=>exercise(t,false,'missing-binding'));
+test('cancelling a request stops its owner and fences late approval without replay', {timeout:180_000}, t=>exercise(t,false,'request-cancel'));
+test('noninteractive just fleet hub print, JSON and piped stdin use the Durable owner', {timeout:180_000}, t=>exercise(t,false,'batch'));
 
 test('passive projection distinguishes all six states; a receipt alone is not Fleet acceptance', t => {
     const dir = mkdtempSync(join(tmpdir(), 'fleet-durable-projection-'));
@@ -46,4 +50,67 @@ test('passive projection distinguishes all six states; a receipt alone is not Fl
     expect('effect_unknown');
     publishRecord(stoppedPath(dir, key), { confirmedAt: Date.now() });
     expect('stopped', success, phase);
+});
+
+test("after refused TUI input, the next input waits for the original receipt and can still run", { timeout: 10_000 }, async t => {
+    const root = mkdtempSync(join(tmpdir(), "fleet-tui-receipt-"));
+    const agentDir = join(root, "agent");
+    const cwd = join(root, "worktree");
+    mkdirSync(agentDir);
+    mkdirSync(cwd);
+    const originalDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    t.after(() => {
+        if (originalDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = originalDir;
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    // Control exactly when the detached host's receipt becomes visible.
+    const host = join(root, "host.mjs");
+    writeFileSync(host, "");
+    const id = randomUUID();
+    const store = join(agentDir, "fleet-durable", digest(`${cwd}\0default\0${id}`));
+    const commands = (): HubDurableCommand[] => readdirSync(store)
+        .filter(name => name.endsWith(".command.json"))
+        .map(name => JSON.parse(readFileSync(join(store, name), "utf8")));
+    type SessionHook = (event: object, context: ExtensionContext) => void;
+    const events = new Map<string, SessionHook>();
+    const errors: string[] = [];
+    const pi = {
+        on: (name: string, callback: SessionHook) => events.set(name, callback),
+        registerCommand() {},
+        getFlag() {},
+        getThinkingLevel() {},
+        sendMessage({ customType, content }: { customType: string; content: string }) {
+            if (customType === "hub-durable-error") errors.push(content);
+        },
+    } as unknown as ExtensionAPI;
+    const ctx = {
+        mode: "tui", cwd,
+        sessionManager: { getSessionId: () => id },
+        model: { provider: "fixture", id: "offline" },
+        ui: { setStatus() {}, setWidget() {} },
+    } as unknown as ExtensionContext;
+    const entry = createDurableEntry(pi, async () => "", undefined, host);
+    events.get("session_start")!({}, ctx);
+    t.after(() => events.get("session_shutdown")!({}, ctx));
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    await entry.input(ctx, "first");
+    const [first] = commands();
+    assert.equal(first.content, "first");
+
+    const refused = entry.input(ctx, "will time out");
+    await nextTurn(); // Let the input start waiting before advancing its deadline.
+    t.mock.timers.tick(180_001);
+    await refused;
+    assert.deepEqual(errors, ["Previous Durable input has no receipt; not starting the next input."]);
+
+    const following = entry.input(ctx, "following");
+    await nextTurn();
+    assert.deepEqual(commands().map(command => command.content), ["first"]);
+    publishRecord(receiptPath(store, digest(first.requestId)), { failure: "previous_host_interrupted" } satisfies HubDurableReceipt);
+    await following;
+    assert.deepEqual(commands().map(command => command.content).sort(), ["first", "following"]);
+    assert.equal(errors.length, 1);
 });

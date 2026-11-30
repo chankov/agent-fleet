@@ -4,7 +4,7 @@ import {mkdirSync, writeFileSync, readFileSync, rmSync, renameSync} from 'node:f
 import {resolveSessionRoots,sessionGitEnv} from '../workspace-context.ts';
 import {loadSystem1Snapshot,readSystem1Document} from './config-loader.js';
 import {approveWorktreeScope,worktreeScopePreview,worktreeScopeApproved,projectWorktreeDocument} from './worktree-scopes.ts';
-import {worktreeConsumerService} from './worktree-service.ts';
+import {guardWorktreeExport,worktreeConsumerService} from './worktree-service.ts';
 test('exact per-consumer target consent precedes any provider export and never edits configuration',async()=>{
  const root=mkdtempSync(join(tmpdir(),'fleet-scopes-')),af=join(root,'af'),repo=join(root,'repo'),target=join(root,'repo.worktree'),docs=join(root,'docs'),old=process.env.AF_SESSION_ROOTS;
  const git=(...args:string[])=>execFileSync('git',['-C',repo,...args],{env:sessionGitEnv(),stdio:'pipe'});
@@ -36,6 +36,31 @@ test('exact per-consumer target consent precedes any provider export and never e
   assert.equal((await approveWorktreeScope({consumer:'agenticAsk',readDocument,ask:async got=>{asked++;assert.equal(got.digest,preview.digest);return true;}})).status,'approved');assert.equal(asked,1);
   assert.equal(loadSystem1Snapshot(target).consumers.agenticAsk.status,'ready');
   assert.equal((await service.evaluate(request)).status,'cancelled');assert.equal(calls,1);
+  let canExport=true,checks=0;
+  const noExport=service.evaluate(guardWorktreeExport({...request},()=>{checks++;return canExport;}));
+  canExport=false;
+  assert.equal((await noExport).status,'cancelled');assert.equal(checks,1);assert.equal(calls,1);
+  const targetGit=(...args:string[])=>execFileSync('git',['-C',target,...args],{env:sessionGitEnv(),stdio:'pipe'}).toString();
+  targetGit('add','--','sentinel');
+  const tracked=()=>targetGit('ls-files','--','sentinel').trim()==='sentinel';
+  assert.equal(tracked(),true);
+  const removedFromIndex=service.evaluate(guardWorktreeExport({...request},()=>true,async()=>tracked()));
+  targetGit('rm','--cached','--','sentinel');
+  assert.equal((await removedFromIndex).status,'cancelled');assert.equal(calls,1);
+  const roots=resolveSessionRoots(af,{worktree:target});
+  const explicitService=worktreeConsumerService(fake,document,'agenticAsk',roots)!;
+  const gitFile=join(target,'.git');
+  let rechecked=false;
+  try {
+   const staleDuringSourceCheck=guardWorktreeExport({...request},()=>true,async()=>{
+    rechecked=true;
+    renameSync(gitFile,gitFile+'.saved');
+    return true;
+   });
+   assert.equal((await explicitService.evaluate(staleDuringSourceCheck)).status,'unavailable');
+   assert.equal(rechecked,true);assert.equal(calls,1);
+  }finally{if(rechecked)renameSync(gitFile+'.saved',gitFile);}
+  assert.equal(readFileSync(join(target,'sentinel'),'utf8'),'TARGET');
   assert.equal(readFileSync(configPath,'utf8'),configBytes);
   const first=process.env.AF_SESSION_ROOTS;process.env.AF_SESSION_ROOTS=JSON.stringify(resolveSessionRoots(af,{worktree:repo}));assert.equal(worktreeScopeApproved(document,'agenticAsk'),false);assert.equal((await service.evaluate(request)).status,'unavailable');assert.equal(calls,1);process.env.AF_SESSION_ROOTS=first;
   let release!:()=>void,began!:()=>void;const started=new Promise<void>(resolve=>{began=resolve;});const late=worktreeConsumerService({evaluate:()=>new Promise(resolve=>{release=()=>resolve({status:'cancelled'});began();})},document,'agenticAsk')!.evaluate(request);

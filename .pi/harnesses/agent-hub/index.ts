@@ -3,7 +3,7 @@ import {createCodexBootstrapControls} from './codex-bootstrap.ts';
 import {homedir} from 'node:os';
 import { privateDeclarationHash, type PrivateProofUse } from './private-config-review.ts';
 import { registerDiscoveryHub, configureDiscoveryHub, resetDiscoveryHub, discoveryHubEnabled, discoveryManagedReadbackAllowed, prepareDiscoveryNative } from './file-discovery/hub.ts';
-import { registerDamageGuardHub, configureDamageGuardHub, resetDamageGuardHub, acceptDamageGuardInput, prepareDamageGuardNative } from './damage-guard-hub.ts';
+import { registerDamageGuardHub, configureDamageGuardHub, resetDamageGuardHub, acceptDamageGuardInput, prepareDamageGuardNative, damageGuardNativeRegistrationReady } from './damage-guard-hub.ts';
 import { bindSemanticScope } from '../lib/semantic-approval.ts';
 import { registerAgenticHub, configureAgenticHub, agenticHubEnabled, agenticHubRuntime, resetAgenticHub } from './agentic-hub.ts';
 import {worktreeConsumerService} from '../lib/system1/worktree-service.ts';
@@ -70,7 +70,7 @@ import { applyModelOverride, clampDelegateDepth, fallbackModelFor, isReadOnlyToo
 import { DEFAULT_TASK_TIER, addTaskClockWait, applyTierChange, basePersonaName, blockingFindingCap, checkTierPersonaGate, createTaskClock, isReviewPersona, openTaskClock, reviewBudgetClause } from "./run-budget.js";
 import { countReviewFindings, findingBudgetNotice } from "./review-findings.js";
 import { checkDocsLane, docsLaneNotice } from "./docs-lane.js";
-import { confirmsExternalBlockerInChat } from "./external-blocker.js";
+import { confirmsExternalBlockerInChat, externalBlockerQuestionError } from "./external-blocker.js";
 import { DEFAULT_RUN_HISTORY_KEEP, normalizeRunHistoryKeep } from "./run-namespace.js";
 import { refreshTaskBrief } from "./task-brief.ts";
 import { validateAssertionBatch } from "./assertion-ledger.js";
@@ -101,6 +101,7 @@ import { registerConfig } from "./commands/config.ts";
 import { showSessionAudit } from "./session-audit.ts";
 import { createExecutionTrace, createNativeExecutionTrace, registerExecutionTrace, EXECUTION_TRACE_ENTRY } from "./execution-trace.ts";
 import { beginRuntimeTrace } from "../lib/execution-trace.ts";
+import { reportHubSyncTiming, startHubSyncTiming, stopHubSyncTiming, withHubSyncTiming } from "./sync-timing.ts";
 import { buildWatchdogReport, buildProactiveReport, commandProactiveLabels, readProactiveReport, formatWatchdogStatus, readWatchdogEvents } from "./system1-report.ts";
 import { createProcessState, normalizeProcessState, processAllowsPersona, processOpenObligations, evaluateProcessObligations, latestProcessState, processAuditRecord, processTaskIdentityConflicts, processPreEffectGate, missingProcessRoleRecoveryHints, activeAdditionRecoveryHints, taskTransitionRecoveryHint, taskTransitionPromptNotice, latestDeclaredBudgetTier, transitionToolDecision, latestPendingTaskTransition, nestedRepositoriesInUse, TASK_TRANSITION_ENTRY_TYPE, type ProcessObligationState, type ProcessVerdict } from "./process-obligations.ts";
 import { registerHubReport } from "./commands/hub-report.ts";
@@ -587,7 +588,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	const noProgress = createNoProgressGuard((type, data) => pi.appendEntry(type, data), processRecoveryAttempts());
 	const executionTrace = createExecutionTrace({
 		identity: () => ({ taskId: noProgress.taskId(), inputRevision: hubTaskText ?? "" }),
-		persist: row => pi.appendEntry(EXECUTION_TRACE_ENTRY, row),
+		persist: row => withHubSyncTiming('trace.persist', () => pi.appendEntry(EXECUTION_TRACE_ENTRY, row)),
 	});
 	registerExecutionTrace(pi, executionTrace);
 	const taskTriageMetadata = () => {
@@ -950,7 +951,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
   prepareDamageGuard:input=>prepareDamageGuardNative(pi,input),
   prepareDiscovery:input=>prepareDiscoveryNative(pi,input),
   launchIdentity:()=>noProgress.taskToken(),
-  nativeAdmission:persona=>!processBlock()&&!provisionalCapabilityRefusal('fleet')&&!processPreEffectGate(processState,'child',persona),
+  nativeAdmission:persona=>withHubSyncTiming('native.policy', () => !processBlock()&&!provisionalCapabilityRefusal('fleet')&&!processPreEffectGate(processState,'child',persona)),
 		isolationRequested: name => isolatedWriterAgents.has(String(name).trim().toLowerCase()),
 		getAgentState: key => agentStates.get(key),
 		getProcessState: () => processState,
@@ -1203,6 +1204,8 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			extractNeedsResearch, extractAskUserQuestions, contextPressure: percent => percent >= CONTEXT_WARN_THRESHOLD, displayName, isAskSystem1Active: () => agenticHubEnabled(pi),
 			resolvedAgentModel: (def, ctx, practices) => resolvedModel(def as AgentDef, practices) ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
 			getToolCatalogVersion: () => toolCatalogRuntime.catalogForMessage().catalogVersion,
+			fleetInstructionActive: () => !!coms.activeInstructionId(),
+			damageGuardNativeRegistrationReady: () => !processBlock() && damageGuardNativeRegistrationReady(pi),
 		},
 		actions: {
 			budget: budgetCtx, artifacts: assertionsArtifactsCtx, hubState: hubStateCtx,
@@ -1361,6 +1364,10 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		cancelWait: (state, kind) => cancelLocalWaitOnly({ abort: state.comsAbort, monitorBridge, monitorKey: monitorKeyForAgent(state.def.name, state.dispatchId ?? state.runCount), event: { kind } }),
 		cancelOwned: state => { fenceOperatorCancel(state); cancelLocalOwnedProcess({ process: state.proc, monitorBridge, monitorKey: monitorKeyForAgent(state.def.name, state.dispatchId ?? state.runCount), treeKill: killPiTree }); },
 		restartSpecialist: async (state: AgentState, ctx) => {
+   if(state.resumeContract?.worktreeId){
+    ctx.ui.notify("Restart this worktree review through dispatch_agent with the original checkout and commit range.", "warning");
+    return;
+   }
 			const key = state.def.name.toLowerCase();
 			const restartingOwnChild = !!state.proc && state.status === "running";
 			if (state.lastBackend === "coms" && (state.comsAbort || [...activeWriters.values()].some(writer => writer.agent.toLowerCase() === key))) {
@@ -1740,6 +1747,16 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	registerConfig(pi, commandCtx);
 	registerWatchdog(pi, commandCtx);
 	registerHubReport(pi, commandCtx);
+	pi.registerCommand('af-hub-timing', {
+		description: 'Local Hub sync timings (start, report, stop); no input or output payloads',
+		handler: async (args, ctx) => {
+			const action = args.trim();
+			if (action === 'start') startHubSyncTiming();
+			else if (action === 'stop') stopHubSyncTiming();
+			else if (action && action !== 'report') { ctx.ui.notify('Usage: /af-hub-timing [start|report|stop]', 'warning'); return; }
+			ctx.ui.notify(reportHubSyncTiming(), 'info');
+		},
+	});
 	registerZoom(pi, commandCtx);
 	registerAgentModel(pi, commandCtx);
 	registerAgentModelThinking(pi, commandCtx);
@@ -1919,6 +1936,10 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			if (decision.terminate) ctx?.abort?.();
 			finishPolicy({ status: "blocked" });
 			return { block: true, terminate: decision.terminate, reason: decision.reason };
+		}
+		if (toolName === "ask_user") {
+			const reason = externalBlockerQuestionError(event.input, externalBlockerMarker);
+			if (reason) { finishPolicy({ status: "blocked" }); return { block: true, reason }; }
 		}
 		if (!["bash", "edit", "write"].includes(toolName)) return;
 		if (!gate) return;
@@ -2358,7 +2379,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
             const ledgerNotice = restoreAssertionLedgerForSession(_ctx, { recovery: recoveryRestored, identity: !identityConflict });
             persistAssertions(); updateAssertionStatus();
             if (ledgerNotice) { try { _ctx.ui?.notify?.(ledgerNotice, 'warning'); } catch { /* get_assertions repeats it */ } }
-              await configureDamageGuardHub(pi, { snapshot: system1Snapshot, service: watchdogSystem1?.sharedService, ctx: _ctx, taskId: () => noProgress.taskId(), childAuthority: { taskToken: () => noProgress.taskToken(), admit: () => !processBlock() } });
+              await configureDamageGuardHub(pi, { fleetInstruction: () => coms.activeInstructionId(), snapshot: system1Snapshot, service: watchdogSystem1?.sharedService, ctx: _ctx, taskId: () => noProgress.taskId(), childAuthority: { taskToken: () => noProgress.taskToken(), admit: () => !processBlock() } });
             if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
              try { fs.appendFileSync(process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD, JSON.stringify({ pid: process.pid, phase: "restore", processPersistenceBlocked, savedTaskIdCount: savedTaskIds.size, taskIdMatchesAddition: savedTaskIds.size === 1 && savedTaskIds.has(noProgress.taskId()), consumerPresent: !!taskTriage, calls: taskTriage?.calls ?? null, consumerStatus: taskTriage?.status.status ?? null }) + "\n"); } catch { /* diagnostic only */ }
             }

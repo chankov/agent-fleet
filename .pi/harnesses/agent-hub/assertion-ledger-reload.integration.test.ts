@@ -66,7 +66,7 @@ function harness(t: any) {
 	writeFileSync(join(dir, "probe.ts"), probe);
 	const processes: Array<() => Promise<void>> = [];
 	t.after(async () => { try { for (const close of processes.reverse()) await close(); } finally { rmSync(dir, { recursive: true, force: true }); } });
-	const start = (sessionFile?: string) => {
+	const start = async (sessionFile?: string) => {
 		const env = { PATH: process.env.PATH!, HOME: join(dir, "home"), PI_CODING_AGENT_DIR: join(dir, "agent"), PI_OFFLINE: "1", TMPDIR: dir, NODE_OPTIONS: `--import=${guard}` };
 		const child = spawn(join(root, "node_modules/.bin/pi"), ["--mode", "rpc", "--no-extensions", "--session-dir", join(dir, "sessions"),
 			...(sessionFile ? ["--session", sessionFile] : []),
@@ -90,11 +90,11 @@ function harness(t: any) {
 			resolve({ code, signal });
 		}));
 		let seq = 0;
-		const rpc = async (command: Record<string, unknown>, awaitTurn = false) => {
+		const rpc = async (command: Record<string, unknown>, awaitTurn = false, timeoutMs = 30_000) => {
 			const before = settled, id = `ledger-${++seq}`;
 			const response = await new Promise<any>((resolve, reject) => {
 				if (ended) return reject(new Error(`Pi exited: ${stderr}`));
-				const timeout = setTimeout(() => { pending.delete(id); reject(new Error(`RPC ${command.type} timed out: ${stderr}`)); }, 30_000);
+				const timeout = setTimeout(() => { pending.delete(id); reject(new Error(`RPC ${command.type} timed out: ${stderr}`)); }, timeoutMs);
 				pending.set(id, value => { clearTimeout(timeout); resolve(value); });
 				child.stdin!.write(JSON.stringify({ ...command, id }) + "\n");
 			});
@@ -113,6 +113,8 @@ function harness(t: any) {
 			assert.deepEqual(exit, { code: 0, signal: null }, `Pi exits cleanly: ${stderr}`);
 		};
 		processes.push(close);
+		// A cold Pi loads the real Hub extension before it can answer any RPC.
+		await rpc({ type: "get_state" }, false, 120_000);
 		const entries = async () => (await rpc({ type: "get_entries" })).entries as any[];
 		const inspect = async () => {
 			await rpc({ type: "prompt", message: "INSPECT the acceptance assertions" }, true);
@@ -134,7 +136,7 @@ function assertSeven(text: string, label: string) {
 
 test("real Pi keeps the same task's seven assertions across live compaction and a resumed extension instance", { timeout: 180_000 }, async t => {
 	const { start } = harness(t);
-	const first = start();
+	const first = await start();
 	await first.rpc({ type: "prompt", message: "DECLARE the acceptance assertions" }, true);
 	let entries = await first.entries();
 	assert.equal(ledgerRows(entries).length, 1, "set_assertions appends one authoritative snapshot");
@@ -149,7 +151,7 @@ test("real Pi keeps the same task's seven assertions across live compaction and 
 	await first.close();
 	assert.ok(existsSync(sessionFile));
 
-	const second = start(sessionFile);
+	const second = await start(sessionFile);
 	entries = await second.entries();
 	const before = ledgerRows(entries).length;
 	const resumed = await second.inspect();
@@ -162,7 +164,7 @@ test("real Pi keeps the same task's seven assertions across live compaction and 
 
 test("real Pi migrates a pre-snapshot session's typed set_assertions once, as open declarations", { timeout: 180_000 }, async t => {
 	const { start } = harness(t);
-	const first = start();
+	const first = await start();
 	await first.rpc({ type: "prompt", message: "DECLARE the acceptance assertions" }, true);
 	const sessionFile = (await first.rpc({ type: "get_state" })).sessionFile;
 	await first.close();
@@ -174,7 +176,7 @@ test("real Pi migrates a pre-snapshot session's typed set_assertions once, as op
 	}).join("\n") + "\n";
 	writeFileSync(sessionFile, legacy);
 
-	const second = start(sessionFile);
+	const second = await start(sessionFile);
 	const migrated = await second.inspect();
 	assertSeven(migrated.text, "migrated legacy session");
 	const entries = await second.entries();
