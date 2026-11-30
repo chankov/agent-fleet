@@ -1,5 +1,6 @@
 ---
-"@chankov/agent-fleet": major
+"@chankov/agent-fleet": minor
+# release: keep-bump
 ---
 
 Goal-led autonomy: the human's confirmed goal decides the task, and the task tier is gone. This entry is the migration summary; the other changesets of this release describe each part.

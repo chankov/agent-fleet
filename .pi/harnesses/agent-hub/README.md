@@ -667,7 +667,7 @@ Every borrowed idea from another harness passes one test before it lands: *does 
   `/af-agents-kill` on the parent SIGTERMs its whole process group, so the delegation tree dies with
   it. `context: fork` is accepted but treated as a summary brief in v1. Per project,
   `subagents.<role>.<sub-role>:` and `delegate-depth.<role>:` keys under `## agent-hub` in
-  `.ai/agent-fleet-overrides.md` replace individual sub-roles / the depth budget. An overridden
+  `.ai/agent-fleet-overrides.md` replace individual sub-roles / the depth limit. An overridden
   role retains its frontmatter model as a one-shot fallback under the same pre-work-only safety
   rule; delegate cards and results show the model that ultimately ran. Two roles ship with
   declared sub-roles on cheap `gpt-6-luna` helpers, with the parent reserved for synthesis and
@@ -1199,7 +1199,7 @@ input + cacheRead + cacheWrite, the same measure the recycler uses. System 1
 usage is reported separately; unavailable metadata remains unknown.
 
 Paths that don't exist produce a session-start warning, never an error. The full key list for
-`## agent-hub` (models, practice models, sub-roles, depth budgets, research retention, watchdog,
+`## agent-hub` (models, practice models, sub-roles, depth limits, research retention, watchdog,
 Poll panel, mode/budget keys) is documented in `docs/agent-fleet-setup.md`.
 
 ## The coms layer

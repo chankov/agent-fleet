@@ -73,7 +73,7 @@ export async function runRecoverCommand(args: string, ctx: ExtensionContext, dep
  if (!authorized) { ctx.ui.notify("Human approval denied, stale, concurrent, or duplicate; no permission granted.", "error"); return; }
  const next = renderNextInvocation(deps.noProgress, op.operationId, attempt.attemptId);
  const invocationDetail = describeInvocationAvailability(deps.noProgress, op.operationId, attempt.attemptId);
- ctx.ui.notify(request.action === "abandon" ? "Operation abandoned; parent obligations remain open." : `One-use permission recorded; no work was started. ${next ? `Next explicit original-contract invocation: ${next}` : `Original validated invocation unavailable (${invocationDetail}); re-establish the contract before dispatching.`} Existing budgets and safety gates apply. ${renderRecoverCommands(deps.noProgress, op.operationId, attempt.attemptId) ?? ''}`, "info");
+ ctx.ui.notify(request.action === "abandon" ? "Operation abandoned; parent obligations remain open." : `One-use permission recorded; no work was started. ${next ? `Next explicit original-contract invocation: ${next}` : `Original validated invocation unavailable (${invocationDetail}); re-establish the contract before dispatching.`} Existing limits and safety gates apply. ${renderRecoverCommands(deps.noProgress, op.operationId, attempt.attemptId) ?? ''}`, "info");
 }
 
 export function registerRecover(pi: ExtensionAPI, commandCtx: CommandContext) {

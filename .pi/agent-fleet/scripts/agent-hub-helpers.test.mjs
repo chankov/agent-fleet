@@ -85,7 +85,7 @@ test('model overrides preserve the original model across repeated project and se
   assert.equal(fallbackModelFor(persona, persona.model), undefined);
 });
 
-test('delegate budgets clamp depth and refuse exhausted depth or spawn budgets', () => {
+test('delegate limits clamp depth and refuse a reached depth or spawn limit', () => {
   const budgets = normalizeDelegateRuntimeBudgets({
     depth: 99,
     callBudget: 99,
@@ -99,15 +99,15 @@ test('delegate budgets clamp depth and refuse exhausted depth or spawn budgets',
   });
   assert.match(
     delegateBudgetRefusal({ ...budgets, depth: 0, callCount: 0 }),
-    /depth budget is 0/,
+    /depth limit is 0/,
   );
   assert.match(
     delegateBudgetRefusal({ ...budgets, remainingSpawns: 0, callCount: 0 }),
-    /tree-wide spawn budget exhausted/,
+    /tree-wide spawn limit reached/,
   );
   assert.match(
     delegateBudgetRefusal({ ...budgets, callCount: DELEGATE_TREE_SPAWN_BUDGET }),
-    /process call budget exhausted/,
+    /process call limit reached/,
   );
   assert.equal(delegateBudgetRefusal({ ...budgets, callCount: 0 }), null);
 });

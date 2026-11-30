@@ -108,15 +108,15 @@ export function normalizeDelegateRuntimeBudgets(
 
 export function delegateBudgetRefusal(state: DelegateBudgetState & { callCount: number }): string | null {
 	if (state.depth <= 0) {
-		return "Delegation refused: your depth budget is 0 — you are already at the bottom of the " +
+		return "Delegation refused: your depth limit is 0 — you are already at the bottom of the " +
 			"delegation tree. Do this task yourself with your own tools.";
 	}
 	if (state.remainingSpawns <= 0) {
-		return `Delegation refused: tree-wide spawn budget exhausted (${DELEGATE_TREE_SPAWN_BUDGET} ` +
+		return `Delegation refused: tree-wide spawn limit reached (${DELEGATE_TREE_SPAWN_BUDGET} ` +
 			"delegate children per dispatch). Finish with the results you already have.";
 	}
 	if (state.callCount >= state.callBudget) {
-		return `Delegation refused: process call budget exhausted (${state.callBudget} delegate calls). ` +
+		return `Delegation refused: process call limit reached (${state.callBudget} delegate calls). ` +
 			"Finish with the results you already have.";
 	}
 	return null;

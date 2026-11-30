@@ -96,7 +96,7 @@ export function observeUnknownToolCalls(input: {
 			exhausted: refusal.exhausted, catalogVersion: input.catalog.catalogVersion, effectiveTools: [...input.catalog.tools],
 			substitute, permissionExpansion: false, automaticRetry: false,
 			message: refusal.exhausted
-				? `Unknown tool ${tool} refusal budget is exhausted for this task. Do not retry it; choose the listed active substitute only if it fits.`
+				? `Unknown tool ${tool} refusal limit is reached for this task. Do not retry it; choose the listed active substitute only if it fits.`
 				: `Unknown tool ${tool} was refused (${refusal.count}/${refusal.limit}). Use only the listed active substitute if it fits.`,
 		});
 	}

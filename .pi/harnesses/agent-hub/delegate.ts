@@ -99,7 +99,7 @@ file, but your parent receives only a compact digest. End your final message wit
 a \`DIGEST:\` section of no more than 30 lines, self-contained, with path:line
 citations where relevant. Put the most important findings and next actions there.${canDelegate ? `
 You may delegate narrow sub-tasks further via your own delegate tool, within
-its declared roles and remaining tree budget.` : `
+its declared roles and remaining spawn limit.` : `
 You CANNOT delegate further — your remaining depth is 0, so this child has no
 delegate tooling. Do the work yourself with the tools you have.`}`;
 }
@@ -225,7 +225,7 @@ export default function (pi: ExtensionAPI) {
 				callCount,
 			});
 			if (budgetRefusal) {
-				return { content: [{ type: "text" as const, text: budgetRefusal }], details: { status: "refused", reason: "budget" } };
+				return { content: [{ type: "text" as const, text: budgetRefusal }], details: { status: "refused", reason: "limit" } };
 			}
 			const roleKey = roleNames.find(r => r.toLowerCase() === role.toLowerCase());
 			if (!roleKey) {

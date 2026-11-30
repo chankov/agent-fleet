@@ -7,7 +7,7 @@ export const CONTEXT_COMPACTION_QUESTIONS: readonly System1Question[] = Object.f
 export const RETENTION_INSTRUCTIONS: Record<string,string>={
  standard:"Preserve the goal, requirements, decisions, evidence and next permitted step.",
  active_step:"Preserve the interrupted active step, its inputs/results and pending child identities in detail. Do not repeat effects or redispatch children.",
- decisions:"Preserve user requirements, approvals/refusals and supporting evidence in detail. Compaction grants no authority and does not reset budgets.",
+ decisions:"Preserve user requirements, approvals/refusals and supporting evidence in detail. Compaction grants no authority and does not reset limits or counters.",
 };
 export const CONTEXT_ASSESSMENT_REASONS = Object.freeze([
  "consumer_off","not_approved","service_unavailable","runtime_unsupported","recovery_pending","cancelled","unsafe_boundary","usage_unknown","below_early_threshold","no_compactable_history","insufficient_headroom","growth_not_rearmed","source_denied","state_too_large","unchanged_snapshot","evaluation_failed","snapshot_changed","timeout","network","auth","rate_limit","overloaded","invalid_response","invalid_request","invalid_config","migration_required","disabled","missing_config","missing_key","unsupported","low_confidence","boundary_not_safe","retention_unknown","safe_boundary","safe_boundary_default_retention",

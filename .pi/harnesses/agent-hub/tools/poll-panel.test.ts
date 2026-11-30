@@ -331,7 +331,7 @@ async function refusedEverywhere(cwd: string, expected: RegExp) {
 		assert.match(message, expected);
 		assert.equal(stub.runs.length, 0, `${entry}: zero voice or synthesis starts`);
 		assert.equal(stub.visibilityCalls(), 0, `${entry}: refused before preflight`);
-		assert.equal(hub.charged(), 0, `${entry}: no budget charged`);
+		assert.equal(hub.charged(), 0, `${entry}: nothing was counted`);
 	}
 }
 

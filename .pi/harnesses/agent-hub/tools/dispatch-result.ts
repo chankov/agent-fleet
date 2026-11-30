@@ -75,7 +75,7 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 	if (system1Notice) notices.push(system1Notice);
 	notices.push("Orchestration handoff is in details.orchestration. Start from its manifest; reread a file only when it is missing, stale, or conflicting. Wide review requires full regression evidence. Model routing was not changed.");
 	if (researchRounds.length) notices.push(`ℹ ${p.agent} auto-paused for research ${researchRounds.length} round(s); ${answered} question(s) answered by read-only helpers. Findings were saved under ${safePathWithin(s.getSessionDir(), "findings")} and read by the agent directly — they are NOT inlined here.`);
-	if (unresolved.length && researchRounds.length >= MAX_AUTO_RESEARCH_ROUNDS) notices.push(`⚠ ${p.agent} still requests research (${unresolved.length} question(s)) but the auto-research budget is exhausted. Run spawn_research yourself and re-dispatch with the findings, or simplify the task.`);
+	if (unresolved.length && researchRounds.length >= MAX_AUTO_RESEARCH_ROUNDS) notices.push(`⚠ ${p.agent} still requests research (${unresolved.length} question(s)) but the auto-research limit is reached. Run spawn_research yourself and re-dispatch with the findings, or simplify the task.`);
 	if (returnPath) notices.push(`Full specialist output: ${returnPath}`);
 	if (reviewEvidence?.status === "preliminary") {
 		if (otherWriters.length) notices.push(`Area review: ${otherWriters.map(writer => writer.agent).join(", ")} was still writing. Run a final review of the whole change after writes finish.`);

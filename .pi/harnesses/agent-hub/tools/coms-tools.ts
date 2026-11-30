@@ -52,7 +52,7 @@ export function registerComsTools(pi: ExtensionAPI, toolCtx: ToolContext): void 
 			handoff_token: Type.Optional(Type.String({ description: "Only a token explicitly supplied by /af-handoff authorizes its machine-appended ledger/artifact appendix." })),
 			conversation_id: Type.Optional(Type.String()),
 			response_schema: Type.Optional(Type.Any({ description: "Optional JSON Schema describing the expected response shape." })),
-			reply_timeout_ms: Type.Optional(Type.Number({ description: "Receiver-side reply deadline in ms; pass the same budget used for coms_await. Clamped by the receiver." })),
+			reply_timeout_ms: Type.Optional(Type.Number({ description: "Receiver-side reply deadline in ms; pass the same wait used for coms_await. Clamped by the receiver." })),
 		}),
 		execute(toolCallId, params, signal, onUpdate, ctx) {
 			return toolCtx.executeComsSend(toolCallId, params as ComsSendParams, signal, onUpdate, ctx);

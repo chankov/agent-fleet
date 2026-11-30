@@ -1309,7 +1309,7 @@ export default function (pi: ExtensionAPI) {
 			return { model, profile: readActiveProfile()?.name ?? null, tools: persona.tools.split(",").map(value => value.trim()).filter(Boolean), fallback: persona.fallbackModel ?? null, allowlisted: true };
 		},
 		reserveBudget: async (_params, _ctx, signal) => {
-			if (signal?.aborted) return { charged: false, operation: "research", owner: "hub", refusal: "Flow cancelled before budget charge." };
+			if (signal?.aborted) return { charged: false, operation: "research", owner: "hub", refusal: "Flow cancelled before it was counted." };
 			turnResearchCount++; taskResearchCount++; turnReport.research++; sessionTotals.research++;
 			return { charged: true, operation: "research", owner: "hub" };
 		},
@@ -2190,7 +2190,7 @@ export default function (pi: ExtensionAPI) {
 		const names = new Set(Array.from(agentStates.values(), s => s.def.name.toLowerCase()));
 		const missingRoles = missingProcessRoleRecoveryHints(processState, names, currentProcessRevision);
 		const additions = activeAdditionRecoveryHints(processState, noProgress.taskId(), taskTriage?.current?.revision);
-		return { systemPrompt: `${built.systemPrompt}\n\nTask-triage (experimental, uncertain): ${JSON.stringify(taskTriage?.status ?? { status: "skipped", detail: "consumer_off" })}. This does not change budget or authorize effects.${processPersistenceBlocked || treeRestoreFailure || goalSwitchFailure ? ` BLOCKED: ${processBlock()!.message}` : pendingTaskTransition ? ` ${taskTransitionPromptNotice}` : ""}${missingRoles ? ` ${missingRoles} Never substitute an unrelated role.` : ""}${additions ? ` ${additions}` : ""}` };
+		return { systemPrompt: `${built.systemPrompt}\n\nTask-triage (experimental, uncertain): ${JSON.stringify(taskTriage?.status ?? { status: "skipped", detail: "consumer_off" })}. This does not change limits or authorize effects.${processPersistenceBlocked || treeRestoreFailure || goalSwitchFailure ? ` BLOCKED: ${processBlock()!.message}` : pendingTaskTransition ? ` ${taskTransitionPromptNotice}` : ""}${missingRoles ? ` ${missingRoles} Never substitute an unrelated role.` : ""}${additions ? ` ${additions}` : ""}` };
 	}
 
 	const turnHandlers = createTurnLifecycleHandlers({

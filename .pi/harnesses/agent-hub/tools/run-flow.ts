@@ -83,10 +83,10 @@ export function registerRunFlow(pi: ExtensionAPI, deps: RunFlowDeps): void {
    try{const roots=sessionRootsFromEnv(),cwd=realpathSync(ctx.cwd||process.cwd());if(roots?.mode==='targeted'&&cwd!==roots.executionRoot)return Promise.resolve(failure('target-refused','flow_source_target_mismatch',false,false));const target=nestedTarget(roots,cwd,params.repo,deps.nestedRepositories);if('refusal' in target)return Promise.resolve(failure('target-refused',target.refusal,false,false));selected=target.binding;scope=selected?.targetId??roots?.targetId??cwd;}catch{return Promise.resolve(failure('target-refused','flow_source_target_unavailable',false,false));}
 			const existing = runs.get(params.invocation_id);
 			if (existing) {
-				if (existing.request !== params.request || existing.scope!==scope) return Promise.resolve({ content: [{ type: "text", text: "Stale duplicate refused: invocation_id is already bound to different scout inputs; no budget charged." }], details: { status: "stale-duplicate", budgetCharged: false, executionStarted: false } });
+				if (existing.request !== params.request || existing.scope!==scope) return Promise.resolve({ content: [{ type: "text", text: "Stale duplicate refused: invocation_id is already bound to different scout inputs; nothing was counted." }], details: { status: "stale-duplicate", budgetCharged: false, executionStarted: false } });
 				return existing.promise;
 			}
-			if (activeId) return Promise.resolve({ content: [{ type: "text", text: `Flow busy: ${activeId} is active; no budget charged.` }], details: { status: "busy", activeInvocationId: activeId, budgetCharged: false, executionStarted: false } });
+			if (activeId) return Promise.resolve({ content: [{ type: "text", text: `Flow busy: ${activeId} is active; nothing was counted.` }], details: { status: "busy", activeInvocationId: activeId, budgetCharged: false, executionStarted: false } });
 			const controller = new AbortController();
 			const forwardAbort = () => controller.abort(signal?.reason ?? "caller cancelled");
 			if (signal?.aborted) forwardAbort(); else signal?.addEventListener("abort", forwardAbort, { once: true });
@@ -123,7 +123,7 @@ export function registerRunFlow(pi: ExtensionAPI, deps: RunFlowDeps): void {
      let budget: HubFlowBudgetReservation;
 					try { budget = await deps.reserveBudget(params, ctx, controller.signal); }
 					catch (error) { return failure("budget-failed", error, false, false); }
-					if (!budget.charged) return { content: [{ type: "text", text: budget.refusal ?? "Hub budget refused flow." }], details: { status: "budget-refused", budgetCharged: false, budgetOwner: "hub", executionStarted: false, parentAcceptance: { accepted: false, status: "not_accepted", assertionsProven: [] } } };
+					if (!budget.charged) return { content: [{ type: "text", text: budget.refusal ?? "The Hub did not count the flow; it did not run." }], details: { status: "budget-refused", budgetCharged: false, budgetOwner: "hub", executionStarted: false, parentAcceptance: { accepted: false, status: "not_accepted", assertionsProven: [] } } };
 					budgetCharged = true;
 					executionStarted = true;
 					onUpdate?.({ content: [{ type: "text", text: "Running isolated read-only scout flow..." }], details: { status: "running", runId } });

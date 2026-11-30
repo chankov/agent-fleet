@@ -65,7 +65,7 @@ function bindHandles<T extends Record<string, any>>(payload: T, rootId: string |
  return bound as T;
 }
 function tooLargeRefusal(path: string, bytes: number) {
- return { refused: true, reason: "too_large", path, bytes, limitBytes: CONTENT_REPLY_BYTES, content: null, instruction: "Do not pull this into the dispatcher context. The aggregate read budget for this turn is exhausted or this page is too large. Request a smaller bounded excerpt, continue next turn, or use a research helper when useful. Do not retry an unchanged request." };
+ return { refused: true, reason: "too_large", path, bytes, limitBytes: CONTENT_REPLY_BYTES, content: null, instruction: "Do not pull this into the dispatcher context. The aggregate read limit for this turn is reached or this page is too large. Request a smaller bounded excerpt, continue next turn, or use a research helper when useful. Do not retry an unchanged request." };
 }
 function admit(ports: FilesystemToolPorts, readOnly: boolean, path: string, payload: any) {
  if (!readOnly || !ports.noteSelfReadBytes) return payload;
