@@ -53,6 +53,12 @@ export interface ContextPressureLifecycle {
 	sessionCompact(restored?: boolean): void;
 	input(event: any, ctx: ExtensionContext): { action: "handled" | "continue"; replayedUserInput?: boolean };
 	replayDeferred(): void;
+	/** True while the run that is settling was aborted by this lifecycle for compaction, not by a human. */
+	ownInterrupt(): boolean;
+	/** A continuation or replayed input this lifecycle queued has not started a run yet. */
+	recoveryTurnPending(): boolean;
+	/** Every run emits agent_start: a queued recovery turn has started. */
+	agentStart(): void;
 }
 
 const INSTRUCTIONS = "Preserve the current goal, completed and open assertions, decisions, modified/read files, pending child or peer operations, blockers, and the concrete next step.";
@@ -67,7 +73,7 @@ const incomingText = (event: unknown): string => {
 
 export function createContextPressureLifecycle(ports: ContextPressurePorts): ContextPressureLifecycle {
 	const state = () => ports.getState();
- let interrupted=false, restored=false, ceilingNoticed=false;
+ let interrupted=false, restored=false, ceilingNoticed=false, recoveryTurn=false;
  const monitor=createCompactionMonitor(event=>{state().pressure.monitor=monitor.snapshot();try{ports.appendEntry("agent-hub-compaction-monitor",event);}catch{}});
 
  const semantic=new ContextCompactionRuntime();let semanticPending:Promise<void>|null=null, turn=0, taskText="",cancelled=false;
@@ -80,7 +86,7 @@ export function createContextPressureLifecycle(ports: ContextPressurePorts): Con
   compact: instructions => new Promise<void>((resolve,reject) => { const ctx=ports.getCurrentContext(); if(!ctx) {reject(new Error("missing context"));return;} monitor.record("started",ctx.getContextUsage()); ctx.compact({customInstructions:instructions,onComplete:()=>resolve(),onError:reject}); }),
   restore: async () => restored,
   replayUser: () => { if(!state().deferredInputs.length)return false; replayDeferred(); return true; },
-  continueTask: capsule => { monitor.record("continuation_requested",ports.getCurrentContext()?.getContextUsage()); interrupted=false; ports.continuity!.pi.sendMessage({customType:"agent-hub-context-continuation",content:`Continue the same authorized task. ${coordinator?.phase==="skipped" ? "Explicit compaction was skipped: no compactable history; no compact or restoration occurred." : "Context compaction and runtime restoration completed."} Do not restart or redispatch pending operations. Next step: ${capsule.nextStep}`,display:false},{triggerTurn:true}); },
+  continueTask: capsule => { monitor.record("continuation_requested",ports.getCurrentContext()?.getContextUsage()); interrupted=false; recoveryTurn=true; ports.continuity!.pi.sendMessage({customType:"agent-hub-context-continuation",content:`Continue the same authorized task. ${coordinator?.phase==="skipped" ? "Explicit compaction was skipped: no compactable history; no compact or restoration occurred." : "Context compaction and runtime restoration completed."} Do not restart or redispatch pending operations. Next step: ${capsule.nextStep}`,display:false},{triggerTurn:true}); },
  }) : null;
  if(ports.continuity) ports.continuity.pi.on("agent_settled",event=>{ if(event.aborted && !interrupted){cancelled=true;semantic.fence();coordinator?.fence();} });
 	const status = (ctx: ExtensionContext) => {
@@ -121,7 +127,7 @@ export function createContextPressureLifecycle(ports: ContextPressurePorts): Con
 	};
 	const replayDeferred = () => {
 		if (state().automaticPending || state().automaticRunning || state().deferredInputs.length === 0) return;
-		const queued = state().deferredInputs.splice(0); state().deferredReplayAllowance += queued.length;
+		const queued = state().deferredInputs.splice(0); state().deferredReplayAllowance += queued.length; recoveryTurn = true;
 		state().deferredReplayTexts.push(...queued.map(input => input.text));
 		queued.forEach((input, index) => ports.sendUserMessage(input.images?.length ? [{ type: "text", text: input.text }, ...input.images] : input.text, { deliverAs: index === 0 ? input.streamingBehavior : "followUp" }));
 	};
@@ -166,7 +172,8 @@ export function createContextPressureLifecycle(ports: ContextPressurePorts): Con
 		} });
 	};
 	return {
-		reset(ctx) { monitor.reset(); ceilingNoticed=false; coordinator?.fence(); semantic.fence();semanticPending=null;turn=0;taskText="";explicitRequested=false;explicitInstructions="";nextStep="Resume the interrupted authorized step; retain all existing gates and budgets.";cancelled=false;interrupted=false; restored=false; const fresh = createContextPressureRootState(); fresh.pressure.monitor=monitor.snapshot(); ports.setPressure(fresh.pressure); Object.assign(state(), fresh); status(ctx); }, status, observe, runCompaction, replayDeferred,
+		ownInterrupt: () => interrupted, recoveryTurnPending: () => recoveryTurn, agentStart() { recoveryTurn = false; },
+		reset(ctx) { monitor.reset(); ceilingNoticed=false; coordinator?.fence(); semantic.fence();semanticPending=null;turn=0;taskText="";explicitRequested=false;explicitInstructions="";nextStep="Resume the interrupted authorized step; retain all existing gates and budgets.";cancelled=false;interrupted=false;recoveryTurn=false; restored=false; const fresh = createContextPressureRootState(); fresh.pressure.monitor=monitor.snapshot(); ports.setPressure(fresh.pressure); Object.assign(state(), fresh); status(ctx); }, status, observe, runCompaction, replayDeferred,
 		messageEnd(event, ctx) { if (event.message.role !== "toolResult") return; const projected = estimatePromptTokens(JSON.stringify(event.message.content ?? [])); if (observe(ctx, "message_end", projected) === "compact-now") { interrupted=true; ctx.abort(); } },
 		async turnEnd(ctx) {
    const usage=ctx.getContextUsage();

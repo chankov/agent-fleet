@@ -375,3 +375,17 @@ test("goal audit ends a live goal when a newer confirmed goal replaces it", asyn
  const ended = [first, { ...first, status: "achieved" as const }, second].map(data => ({ type: "custom", customType: "agent-hub-goal", data }));
  assert.deepEqual(buildSessionAudit({ entries: ended, sessionDir }).events.filter(event => event.kind === "goal").map(event => event.status), ["goal_activated", "goal_achieved", "goal_activated"], "an ended goal is not replaced again");
 });
+
+test("goal audit keeps every pause of one goal with its own reason", async t => {
+	const { createGoalRecord, pausedGoal } = await import("./goal.ts");
+	const sessionDir = fixture(t);
+	const rows = [{ id: "AF-1", tag: "test", text: "x", source: "s", status: "open" as const }];
+	const active = createGoalRecord({ goalId: "goal-a", taskId: "task-1", condition: "A", source: { kind: "prompt", label: "human prompt" }, assertions: rows, now: 1 });
+	const journal = [active, pausedGoal(active, "interrupted", "Esc", 2), { ...active, updatedAt: 3 }, pausedGoal(active, "no_recorded_progress", "no progress", 4), { ...active, updatedAt: 5 }];
+	const entries = journal.map(data => ({ type: "custom", customType: "agent-hub-goal", data }));
+	const goals = buildSessionAudit({ entries, sessionDir }).events.filter(event => event.kind === "goal");
+	assert.deepEqual(goals.map(event => [event.status, event.goal?.pauseReason ?? null, event.repeatCount]), [
+		["goal_activated", null, 1], ["goal_paused", "interrupted", 1], ["goal_resumed", null, 1], ["goal_paused", "no_recorded_progress", 1], ["goal_resumed", null, 1]]);
+	const replayed = buildSessionAudit({ entries: [...entries, entries[1]], sessionDir }).events.filter(event => event.kind === "goal");
+	assert.equal(replayed.length, 5, "a replayed copy of one journal entry is not a new transition");
+});

@@ -232,6 +232,8 @@ export function createGoalController(ports: GoalControllerPorts) {
 	async function propose(input: { condition: string; source: GoalSource }, ctx: ExtensionContext, signal?: AbortSignal): Promise<GoalProposal> {
 		const condition = input.condition.trim();
 		if (!condition) return { status: "refused", reason: "empty_condition", message: "No goal was proposed: the condition is empty. State the human's completion condition in their words." };
+		// The human confirms the text that is stored, so a longer one is refused, not cut.
+		if (condition.length > GOAL_CONDITION_MAX_CHARS) return { status: "refused", reason: "condition_too_long", message: `No goal was proposed: the condition has ${condition.length} characters and a goal keeps at most ${GOAL_CONDITION_MAX_CHARS}. State the completion condition more briefly and propose again.` };
 		const hold = ports.blocked();
 		if (hold) return { status: "refused", reason: hold.reason, message: `No goal was proposed: ${hold.message}` };
 		if (pending) return { status: "refused", reason: "confirmation_pending", message: "A goal confirmation is already waiting for the human. Do not ask again; wait for the answer." };
@@ -243,7 +245,7 @@ export function createGoalController(ports: GoalControllerPorts) {
 		const taskId = ports.taskId(), digest = checklistDigest(assertions), requestId = ports.newId();
 		// The record must be storable before the human is asked, or their Yes is wasted.
 		if (!parseGoalRecord(createGoalRecord({ goalId: requestId, taskId, condition, source: input.source, assertions, now: ports.now() })))
-			return { status: "refused", reason: "invalid_checklist", message: `No goal was proposed: the checklist cannot be stored as a goal (assertion ids must be unique and at most 256 characters; the condition at most ${GOAL_CONDITION_MAX_CHARS} characters). Fix the ledger with set_assertions, then propose again.` };
+			return { status: "refused", reason: "invalid_checklist", message: `No goal was proposed: the checklist cannot be stored as a goal (assertion ids must be unique and at most 256 characters). Fix the ledger with set_assertions, then propose again.` };
 		const replaces = isLiveGoal(ports.store.current()) ? ports.store.current() : null;
 		const question = goalQuestion({ condition, source: input.source, assertions, replaces, requestId, language: ports.language() });
 		const controller = new AbortController(), abort = () => controller.abort();
@@ -277,8 +279,13 @@ export interface GoalLoopPorts {
 	evaluate(): GoalLoopState;
 	/** A hold that must be lifted elsewhere first, or null. */
 	block(): { reason: string; detail: string } | null;
-	/** Context compaction is pending or running; Pi refuses a prompt sent then. */
+	/**
+	 * Context compaction is pending or running, or its recovery turn is queued: Pi
+	 * refuses a prompt sent during compaction, and a recovery turn already continues.
+	 */
 	compacting?(ctx: ExtensionContext): boolean;
+	/** Defer a re-check until the current event is done; setTimeout by default. */
+	schedule?(fn: () => void, ms: number): unknown;
 	/** Start the follow-up turn: a user-role message, so the operator prompt applies (goal-pi.integration.test.ts). */
 	send(message: string, ctx: ExtensionContext): void;
 	notify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error"): void;
@@ -294,6 +301,10 @@ export interface GoalLoopPorts {
  */
 export function createGoalLoop(ports: GoalLoopPorts) {
 	let outstanding = false, goalTurn = false;
+	// settling: inside the Hub's agent_settled, whose goal step evaluates anyway.
+	// ownAbort: the settling run was aborted by the Hub itself, for compaction.
+	let settling = false, ownAbort = false, recheckQueued = false;
+	const schedule = ports.schedule ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
 	function apply(decision: GoalSettleDecision, ctx: ExtensionContext): void {
 		if (decision.kind === "commit") {
 			const saved = ports.store.commit(decision.goal, { adoptOnFailure: true });
@@ -323,18 +334,29 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 		if (!isLiveGoal(goal)) return;
 		const state = ports.evaluate();
 		apply(decideGoalSettle({ goal, taskId: ports.taskId(), assertions: ports.assertions(), evaluation: state.evaluation, verdict: state.verdict,
-			fingerprint: state.fingerprint, aborted, goalTurn: wasGoalTurn, outstanding, compacting: ports.compacting?.(ctx) === true,
+			fingerprint: state.fingerprint, aborted: aborted && !ownAbort, goalTurn: wasGoalTurn, outstanding, compacting: ports.compacting?.(ctx) === true,
 			revisionObservable: state.revisionObservable, block: ports.block(), now: ports.now() }), ctx);
 	}
+	const kick = (ctx: ExtensionContext): void => { if (ctx.isIdle()) settle(ctx, false); };
 	return {
 		settle,
 		/** A goal that became active while the Hub is idle is evaluated now. */
-		kick(ctx: ExtensionContext): void { if (ctx.isIdle()) settle(ctx, false); },
+		kick,
+		/** The Hub's agent_settled starts; `ownInterrupt` is the Hub's own compaction abort. */
+		beginSettle(ownInterrupt: boolean): void { settling = true; ownAbort = ownInterrupt; },
+		endSettle(): void { settling = false; ownAbort = false; },
 		/**
-		 * A compaction finished. Pi refuses a prompt submitted during compaction before
-		 * any input handler runs, so a continuation sent then never reaches onInput.
+		 * A compaction finished or failed. Pi refuses a prompt submitted during compaction
+		 * before any input handler runs, so a continuation sent then never reaches onInput.
+		 * A compaction outside agent_settled has no settle after it, so the goal is
+		 * evaluated once the event is done, unless Pi retries the prompt itself.
 		 */
-		compacted(): void { outstanding = false; },
+		compacted(ctx?: ExtensionContext, willRetry = false): void {
+			outstanding = false;
+			if (!ctx || willRetry || settling || recheckQueued) return;
+			recheckQueued = true;
+			schedule(() => { recheckQueued = false; if (!settling) kick(ctx); }, 0);
+		},
 		/**
 		 * Called from the Hub input handler with the action it chose. Returns the action
 		 * to use: a continuation whose goal is no longer active is dropped here.

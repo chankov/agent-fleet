@@ -294,7 +294,7 @@ test("/af-goal --ledger after a checklist change asks again and activates the ne
 // ── The loop (PLAN-af-goal task 9) ───────────────────────────────────────────
 
 import { createGoalLoop } from "./goal-runtime.ts";
-import { evaluateGoal, goalFingerprint, GOAL_CONTINUATION_MARKER } from "./goal.ts";
+import { evaluateGoal, goalFingerprint, GOAL_CONDITION_MAX_CHARS, GOAL_CONTINUATION_MARKER } from "./goal.ts";
 import { createTurnLifecycleHandlers, registerTurnSettlement } from "./lifecycle/turn-handlers.ts";
 
 function loopHarness(over: { failAppend?: boolean; sendThrows?: boolean; progress?: () => string; idle?: boolean } = {}) {
@@ -479,7 +479,7 @@ test("the Hub recognises the watchdog's own message type and reads the source fr
 	assert.equal(type, "hermes-watchdog-invoke");
 	assert.match(index, new RegExp(`message\\?\\.role === "custom" && message\\.customType === "${type}"\\) goalWatchdogTurn = true;`));
 	assert.match(index, /goalProposalSource\(\{ watchdogTurn: goalWatchdogTurn, inbound: coms\.servingInbound \}\)/);
-	assert.match(index, /endGoalTurn: \(\) => \{ goalWatchdogTurn = false; \}/, "reset in settlement's finally, whatever failed");
+	assert.match(index, /endGoalTurn: \(\) => \{ goalWatchdogTurn = false; goalLoop\.endSettle\(\); \}/, "reset in settlement's finally, whatever failed");
 });
 
 // ── Review fixes ─────────────────────────────────────────────────────────────
@@ -539,10 +539,10 @@ test("settlement always clears what started the run, even when a step throws", a
 	const handlers = createTurnLifecycleHandlers({
 		finishMonitorTurn: () => order.push("monitor"), settlePeerTurn: async () => { order.push("peer"); },
 		settlePressure: async () => { order.push("pressure"); throw new Error("pressure failed"); },
-		dispatchQueuedPeerTurn: () => order.push("queued"), settleGoal: () => { order.push("goal"); }, endGoalTurn: () => order.push("end"),
+		dispatchQueuedPeerTurn: () => order.push("queued"), settleGoal: () => { order.push("goal"); }, beginGoalTurn: () => order.push("begin"), endGoalTurn: () => order.push("end"),
 	} as never);
 	await assert.rejects(() => handlers.agentSettled({} as never, false), /pressure failed/);
-	assert.deepEqual(order, ["monitor", "peer", "pressure", "queued", "end"], "no goal step after a failure, but the turn origin is cleared");
+	assert.deepEqual(order, ["monitor", "begin", "peer", "pressure", "queued", "end"], "no goal step after a failure, but the turn origin is cleared");
 });
 
 test("session start does not refresh capabilities before the session's own restore", () => {
@@ -553,5 +553,99 @@ test("session start does not refresh capabilities before the session's own resto
 	assert.ok(restore > 0 && ready > restore, "ready only after the capability restore and apply");
 	assert.match(source, /resetBudgets: \(\) => \{ hubCapture\.reset\(\); goalSessionReady = false; goalStore\.reset\(\);/);
 	assert.match(source, /if \(pressureRootState\.automaticPending \|\| pressureRootState\.automaticRunning\) return "Context compaction is running, so the request was not sent\./);
-	assert.match(source, /pi\.on\("session_compact", async \(_event, ctx\) => \{\n\t\t\/\/ [^\n]+\n\t\tgoalLoop\.compacted\(\);/);
+});
+
+import { createContextPressureLifecycle, createContextPressureRootState } from "./lifecycle/context-pressure.ts";
+
+function compactionLoop(over: { compacting?: () => boolean; idle?: () => boolean } = {}) {
+	const { s } = store();
+	const sent: string[] = [], scheduled: Array<() => void> = [];
+	const verdictOpen = { accepted: false, currentStage: "review" as const, admissibleNextAction: "x", obligations: { risk: { status: "satisfied" as const }, acceptance: { status: "satisfied" as const }, review: { status: "open" as const }, plan: { status: "satisfied" as const } } };
+	const loop = createGoalLoop({ store: s, taskId: () => TASK, assertions: () => ledger, block: () => null, compacting: () => over.compacting?.() ?? false,
+		evaluate: () => { const evaluation = evaluateGoal({ assertions: ledger, verdict: verdictOpen, taskId: TASK, revision: "r" }); return { evaluation, verdict: verdictOpen, fingerprint: "f".repeat(64), revisionObservable: true }; },
+		send: message => { sent.push(message); }, notify() {}, now: () => 1, schedule: fn => { scheduled.push(fn); } });
+	s.commit(goal());
+	return { loop, s, sent, scheduled, ctx: { isIdle: () => over.idle?.() ?? true } as never };
+}
+const settleOnce = (h: ReturnType<typeof compactionLoop>, own: boolean, aborted: boolean) => { h.loop.beginSettle(own); try { h.loop.settle(h.ctx, aborted); } finally { h.loop.endSettle(); } };
+
+test("the Hub's own compaction abort does not pause the goal; a human abort does", () => {
+	let compacting = true;
+	const own = compactionLoop({ compacting: () => compacting });
+	settleOnce(own, true, true);
+	assert.deepEqual([own.s.current()?.status, own.sent.length], ["active", 0], "it waits for the compaction");
+	compacting = false;
+	settleOnce(own, false, false);
+	assert.equal(own.sent.length, 1, "and continues after it");
+	const human = compactionLoop();
+	settleOnce(human, false, true);
+	assert.equal(human.s.current()?.pause?.reason, "interrupted");
+	own.loop.settle(own.ctx, true);
+	assert.equal(own.s.current()?.pause?.reason, "interrupted", "endSettle forgets the Hub's abort: a later one is a human's");
+});
+
+test("a compaction outside a settle evaluates the goal once it is done; inside a settle or with a Pi retry it does not", () => {
+	const h = compactionLoop();
+	h.loop.compacted(h.ctx);
+	h.loop.compacted(h.ctx);
+	assert.equal(h.scheduled.length, 1, "one re-check");
+	h.scheduled.shift()!();
+	assert.equal(h.sent.length, 1, "the idle goal continues");
+	const inside = compactionLoop();
+	inside.loop.beginSettle(false);
+	inside.loop.compacted(inside.ctx);
+	assert.equal(inside.scheduled.length, 0, "the settle's own goal step evaluates it");
+	inside.loop.endSettle();
+	inside.loop.compacted(inside.ctx, true);
+	assert.equal(inside.scheduled.length, 0, "Pi retries the prompt itself");
+	inside.loop.compacted(inside.ctx);
+	inside.loop.beginSettle(false);
+	inside.scheduled.shift()!();
+	assert.equal(inside.sent.length, 0, "a settle that began meanwhile evaluates it instead");
+	inside.loop.endSettle();
+	const busy = compactionLoop({ idle: () => false });
+	busy.loop.compacted(busy.ctx);
+	busy.scheduled.shift()!();
+	assert.equal(busy.sent.length, 0, "a run in progress settles the goal itself");
+	assert.equal(busy.loop.outstanding(), false);
+});
+
+test("a condition longer than a goal keeps is refused before the human is asked", async () => {
+	const h = harness();
+	const long = await h.controller.propose({ condition: "c".repeat(GOAL_CONDITION_MAX_CHARS + 1), source: { kind: "prompt", label: "" } }, ctx);
+	assert.deepEqual([long.status, (long as any).reason, h.asked.length], ["refused", "condition_too_long", 0]);
+	const exact = await h.controller.propose({ condition: "c".repeat(GOAL_CONDITION_MAX_CHARS), source: { kind: "prompt", label: "" } }, ctx);
+	assert.equal(exact.status, "activated");
+	assert.equal((exact as any).goal.condition.length, GOAL_CONDITION_MAX_CHARS, "what was shown is what is stored");
+});
+
+test("context pressure reports its own abort and the recovery turn it queued until a run starts", () => {
+	const root = createContextPressureRootState();
+	const sent: unknown[] = [];
+	let aborted = 0;
+	const ctx: any = { hasUI: false, ui: { notify() {}, setStatus() {} }, model: { contextWindow: 100 }, getContextUsage: () => ({ tokens: 99, contextWindow: 100, percent: 99 }),
+		sessionManager: { getSessionId: () => "s", getEntries: () => [] }, abort: () => { aborted++; }, isIdle: () => true };
+	const lifecycle = createContextPressureLifecycle({ getState: () => root, setPressure: value => { root.pressure = value; }, getCurrentContext: () => ctx, appendEntry() {},
+		sendUserMessage: content => sent.push(content), resolveCapabilities() {}, applyWorkMode() {}, modelWorkBlocked: () => false });
+	assert.deepEqual([lifecycle.ownInterrupt(), lifecycle.recoveryTurnPending()], [false, false]);
+	lifecycle.messageEnd({ message: { role: "toolResult", content: "x" } }, ctx);
+	assert.deepEqual([aborted, lifecycle.ownInterrupt()], [1, true], "the compact-now abort is the Hub's own");
+	root.automaticPending = false;
+	root.deferredInputs.push({ text: "later" } as never);
+	lifecycle.replayDeferred();
+	assert.deepEqual([sent, lifecycle.recoveryTurnPending()], [["later"], true]);
+	lifecycle.agentStart();
+	assert.equal(lifecycle.recoveryTurnPending(), false);
+});
+
+test("the Hub wires the goal around compaction and shows only a goal it achieved", () => {
+	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+	assert.match(source, /compacting: ctx => pressureRootState\.automaticPending \|\| pressureRootState\.automaticRunning \|\| pressureLifecycle\.recoveryTurnPending\(\) \|\| !ctx\.isIdle\(\),/);
+	assert.match(source, /beginGoalTurn: \(\) => goalLoop\.beginSettle\(pressureLifecycle\.ownInterrupt\(\)\),/);
+	assert.match(source, /endGoalTurn: \(\) => \{ goalWatchdogTurn = false; goalLoop\.endSettle\(\); \},/);
+	assert.match(source, /beforeAgentPresence: \(\) => \{ pressureLifecycle\.agentStart\(\); turnHandlers\.beforeAgentPresence\(\); \},/);
+	assert.match(source, /pi\.on\("session_compact", async \(event, ctx\) => \{\n(?:\t\t\/\/ [^\n]+\n)+\t\tgoalLoop\.compacted\(ctx, event\.willRetry === true\);/);
+	assert.match(source, /pi\.on\("session_compact_failed", async \(event, ctx\) => \{ goalLoop\.compacted\(ctx, event\.willRetry === true\); \}\);/);
+	assert.match(source, /if \(pressureRootState\.pressure\.phase === "failed"\) return \{ reason: "compaction_failed",/);
+	assert.match(source, /if \(goal\?\.status === "achieved" && lastAdoptedGoal\?\.goalId === goal\.goalId && lastAdoptedGoal\.status !== "achieved"\) achievedGoalShown = goal\.goalId;/);
 });

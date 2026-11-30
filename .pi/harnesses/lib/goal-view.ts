@@ -51,7 +51,7 @@ function headerFields(view: GoalViewModel): string[] {
 	if (view.status === "achieved") return ["achieved"];
 	if (view.status === "paused") {
 		const reason = view.pauseReason ?? "";
-		const waiting = reason === "needs_human" ? view.rows.filter(row => row.status === "needs_human").map(row => row.key) : [];
+		const waiting = reason === "needs_human" ? view.rows.filter(row => row.status === "needs_human").map(row => safeTerminalText(row.key)) : [];
 		const pause = `paused: ${GOAL_PAUSE_WORDS[reason] ?? (safeTerminalText(reason) || "paused")}${waiting.length ? ` (${waiting.join(", ")})` : ""}`;
 		return [pause, RESUME_HINT[reason] ?? "/af-goal resume"];
 	}

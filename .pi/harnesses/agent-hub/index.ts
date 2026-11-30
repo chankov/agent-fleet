@@ -204,7 +204,7 @@ import { ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot, bootstrapLegacyAsserti
 import { createGoalController, createGoalLoop, createGoalStore, goalAfterLedgerChange, goalAfterTaskChange, goalProposalSource, isLiveGoal, operatorPause, type GoalLoopState } from "./goal-runtime.ts";
 import { registerGoalTools } from "./tools/goal.ts";
 import { goalRequestText, registerGoalCommand } from "./commands/goal.ts";
-import { evaluateGoal, goalFingerprint, type GoalEvaluation } from "./goal.ts";
+import { evaluateGoal, goalFingerprint, type GoalEvaluation, type GoalRecord } from "./goal.ts";
 import { goalHeaderBadge, goalOpenSummary, type GoalViewModel } from "../lib/goal-view.ts";
 import { createModelPolicy } from "./policy/models.ts";
 import { createRosterPolicy } from "./policy/roster.ts";
@@ -625,9 +625,14 @@ export default function (pi: ExtensionAPI) {
 	// Mutable ownership remains here; the extracted runtime receives explicit ports.
 	let assertions: Assertion[] = [];
 	// The human-confirmed Hub goal over this ledger (docs/prds/PRD-af-goal.md); journaled like the ledger.
-	const goalStore = createGoalStore({ append: (type, data) => pi.appendEntry(type, data), now: () => Date.now(), onChange: goal => { if (goal?.status === "achieved") achievedGoalShown = goal.goalId; refreshGoalView(); } });
+	const goalStore = createGoalStore({ append: (type, data) => pi.appendEntry(type, data), now: () => Date.now(), onChange: goal => {
+		// Only the step that achieves it shows it; a restored achieved goal stays off screen.
+		if (goal?.status === "achieved" && lastAdoptedGoal?.goalId === goal.goalId && lastAdoptedGoal.status !== "achieved") achievedGoalShown = goal.goalId;
+		lastAdoptedGoal = goal; refreshGoalView();
+	} });
 	// An achieved goal stays on screen until the human next types something.
 	let achievedGoalShown: string | null = null;
+	let lastAdoptedGoal: GoalRecord | null = null;
 	// Whether pause_goal is listed: only while a goal is held for the task.
 	let goalToolsHeld = false;
 	// False until session start has restored the session's own capability state. Before
@@ -1380,12 +1385,14 @@ export default function (pi: ExtensionAPI) {
 		if (pendingTaskTransition) return { reason: "task_transition_pending", detail: "A task transition is pending: the operator must bind it with set_task_tier first. Then /af-goal resume." };
 		if (externalBlockers.length && !externalBlockerAcknowledged) return { reason: "external_blocker", detail: `A specialist reported ${externalBlockers.length} external blocker${externalBlockers.length === 1 ? "" : "s"} that need your confirmation; then /af-goal resume.` };
 		if (noProgress.hasRecoverableOperations()) return { reason: "recovery_pending", detail: "An interrupted operation awaits a recovery decision; inspect it with /af-recover, then /af-goal resume." };
+		if (pressureRootState.pressure.phase === "failed") return { reason: "compaction_failed", detail: "Context compaction failed; run /compact or switch to a larger-context model, then /af-goal resume." };
 		return null;
 	}
 	const goalLoop = createGoalLoop({
 		store: goalStore, taskId: () => noProgress.taskId(), assertions: () => assertions, evaluate: goalState, block: goalBlock,
-		// Pi refuses a prompt while compaction runs, before any input handler sees it.
-		compacting: ctx => pressureRootState.automaticPending || pressureRootState.automaticRunning || !ctx.isIdle(),
+		// Pi refuses a prompt while compaction runs, before any input handler sees it; a
+		// queued recovery turn (continuation or replayed input) already carries the task on.
+		compacting: ctx => pressureRootState.automaticPending || pressureRootState.automaticRunning || pressureLifecycle.recoveryTurnPending() || !ctx.isIdle(),
 		send: message => pi.sendUserMessage(message),
 		notify: (ctx, message, level) => { try { ctx.ui.notify(message, level); } catch { /* print mode */ } },
 		humanInput: () => { if (achievedGoalShown) { achievedGoalShown = null; refreshGoalView(); } },
@@ -1976,7 +1983,7 @@ export default function (pi: ExtensionAPI) {
 
 	// Root owns subscription order; lifecycle modules own handler bodies.
 	registerTurnPresence(pi, {
-		beforeAgentPresence: () => turnHandlers.beforeAgentPresence(),
+		beforeAgentPresence: () => { pressureLifecycle.agentStart(); turnHandlers.beforeAgentPresence(); },
 	});
 
 	// /af-handoff <peer> — hand the session off to a coms peer. Per decision G1 we do NOT
@@ -2144,8 +2151,10 @@ export default function (pi: ExtensionAPI) {
 		settlePeerTurn: ctx => coms.settleTurn(ctx, { dispatchQueued: false }),
 		settlePressure: ctx => pressureLifecycle.agentSettled(ctx),
 		dispatchQueuedPeerTurn: () => coms.dispatchQueued(),
+		// The Hub's own abort for compaction is not an interruption of the goal.
+		beginGoalTurn: () => goalLoop.beginSettle(pressureLifecycle.ownInterrupt()),
 		settleGoal: (ctx, aborted) => goalLoop.settle(ctx, aborted),
-		endGoalTurn: () => { goalWatchdogTurn = false; },
+		endGoalTurn: () => { goalWatchdogTurn = false; goalLoop.endSettle(); },
 	});
 	pi.on("before_agent_start", async () => {
 		if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
@@ -2233,9 +2242,10 @@ export default function (pi: ExtensionAPI) {
 		if (text) { proactiveHubDeliveries++; return { messages: [...projection.messages, { role: "custom" as const, customType: "agent-fleet.proactive-advisory", content: text, display: false, timestamp: Date.now() }] }; }
         if(projection.projected)return {messages:projection.messages};
 	});
-	pi.on("session_compact", async (_event, ctx) => {
-		// A goal continuation submitted during the compaction was refused before input.
-		goalLoop.compacted();
+	pi.on("session_compact", async (event, ctx) => {
+		// A goal continuation submitted during the compaction was refused before input;
+		// outside agent_settled nothing else evaluates the goal afterwards.
+		goalLoop.compacted(ctx, event.willRetry === true);
         noProgress.compact(ctx.sessionManager.getEntries());
 		if (!processPersistenceBlocked) persistProcessVerdict(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() }));
 		const result = toolCatalogRuntime.compact({
@@ -2248,6 +2258,7 @@ export default function (pi: ExtensionAPI) {
 		});
 		if (result) latestToolCatalogDelta = result.delta;
 	});
+	pi.on("session_compact_failed", async (event, ctx) => { goalLoop.compacted(ctx, event.willRetry === true); });
 	pi.on("input", async (event, ctx) => {
 		if (externalBlockerMarker && !isAskUserAvailable() && confirmsExternalBlockerInChat(event, externalBlockerMarker)) acknowledgeExternalBlocker();
 		const outcome = pressureLifecycle.input(event, ctx);

@@ -93,3 +93,10 @@ test("the Fleet badge is one short field", async () => {
 	assert.equal(goalHeaderBadge({ status: "paused", done: 3, total: 5 }), "◎ goal 3/5 paused");
 	assert.equal(goalHeaderBadge({ status: "achieved", done: 5, total: 5 }), "◉ goal 5/5 achieved");
 });
+
+test("a paused header writes only sanitized assertion ids", () => {
+	const paused = view({ status: "paused", pauseReason: "needs_human", rows: [row("AF-\u001b[31m4\u0007", "needs_human", "check it")], done: 0, total: 1 });
+	const header = goalHeader(paused, 120, metrics);
+	assert.doesNotMatch(header, /[\u0000-\u001f\u007f]/, "no control bytes reach the widget");
+	assert.match(header, /needs you/);
+});

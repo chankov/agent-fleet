@@ -120,7 +120,8 @@ const checklistEntry = (a: Assertion) => [a.id, a.tag.trim().toLowerCase(), a.te
 
 /** Identity of what the human confirmed: order and statuses do not matter. */
 export function checklistDigest(assertions: readonly Assertion[]): string {
-	return sha256([...assertions].map(checklistEntry).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+	// Code-unit order: the digest is journaled and compared after a resume, so it must not depend on the locale.
+	return sha256([...assertions].map(checklistEntry).sort((a, b) => { const x = String(a[0]), y = String(b[0]); return x < y ? -1 : x > y ? 1 : 0; }));
 }
 
 /**

@@ -67,8 +67,9 @@ export default function (pi: any) {
 }
 `;
 
-function prepare(scene = "plain") {
+function prepare(t, scene = "plain") {
 	const workspace = mkdtempSync(join(tmpdir(), "goal-ui-"));
+	t.after(() => rmSync(workspace, { recursive: true, force: true }));
 	for (const dir of [".ai", "home", "agent"]) mkdirSync(join(workspace, dir), { mode: 0o700 });
 	writeFileSync(join(workspace, ".ai/agent-fleet-overrides.md"), "## agent-hub\nwatchdog-system1: off\n", { mode: 0o600 });
 	writeFileSync(join(workspace, "package.json"), '{"type":"module"}');
@@ -93,8 +94,7 @@ function prepare(scene = "plain") {
 }
 
 test("real Pi TTY shows the confirmed goal, continues on its own, pauses without progress and clears", { timeout: 120000 }, t => {
-	const prepared = prepare();
-	t.after(() => rmSync(prepared.workspace, { recursive: true, force: true }));
+	const prepared = prepare(t);
 	const script = `
 import os, pty, select, time, pathlib, fcntl, termios, struct, signal, re
 ready=pathlib.Path(${JSON.stringify(join(prepared.workspace, "ready.json"))})
@@ -169,8 +169,7 @@ finally:
 });
 
 test("real Pi TTY: Esc during a Hub-started turn pauses the goal; /af-goal resume continues it", { timeout: 120000 }, t => {
-	const prepared = prepare("esc");
-	t.after(() => rmSync(prepared.workspace, { recursive: true, force: true }));
+	const prepared = prepare(t, "esc");
 	const script = `
 import os, pty, select, time, pathlib, fcntl, termios, struct, signal, re, json
 ready=pathlib.Path(${JSON.stringify(join(prepared.workspace, "ready.json"))})

@@ -50,7 +50,8 @@ export interface SessionAuditEvent {
 	explanation?: string;
 	watchdog?: { evaluation: string; llm: string; llmStatus: string; providerStatus: string; reason: string; source: string; applied: string; outcome: string };
 	/** A Hub goal transition; the condition text is not part of the audit. */
-	goal?: { goalId: string; source: GoalRecord["source"]["kind"]; pauseReason?: string; continuations: number };
+	/** updatedAt tells two transitions of one goal apart, so dedup keeps each pause. */
+	goal?: { goalId: string; source: GoalRecord["source"]["kind"]; pauseReason?: string; continuations: number; updatedAt: number };
 }
 
 export interface SessionAuditSummary {
@@ -261,13 +262,13 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
 				const ended: GoalRecord = { ...prior, status: "superseded", updatedAt: goal.updatedAt };
 				goals.set(id, ended);
 				add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(prior.taskId), requestId: runtimeId(prior.goalId),
-					status: "goal_replaced", evidence: "available", goal: { goalId: prior.goalId, source: prior.source.kind, continuations: prior.continuations }, explanation: GOAL_EXPLANATION.goal_replaced });
+					status: "goal_replaced", evidence: "available", goal: { goalId: prior.goalId, source: prior.source.kind, continuations: prior.continuations, updatedAt: goal.updatedAt }, explanation: GOAL_EXPLANATION.goal_replaced });
 			}
 			const transition = goalTransition(goals.get(goal.goalId), goal);
 			goals.set(goal.goalId, goal);
 			if (transition) add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(goal.taskId), requestId: runtimeId(goal.goalId),
 				status: transition, evidence: "available",
-				goal: { goalId: goal.goalId, source: goal.source.kind, ...(goal.pause ? { pauseReason: goal.pause.reason } : {}), continuations: goal.continuations },
+				goal: { goalId: goal.goalId, source: goal.source.kind, ...(goal.pause ? { pauseReason: goal.pause.reason } : {}), continuations: goal.continuations, updatedAt: goal.updatedAt },
 				explanation: goal.pause ? redactSecrets(goal.pause.detail).slice(0, 200) : GOAL_EXPLANATION[transition] ?? transition });
 			continue;
 		}
@@ -338,7 +339,7 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
 	if (taskTriage.metrics.observability.degraded) unavailable.add("task_triage_trace_integrity");
 	const deduped = new Map<string, SessionAuditEvent>();
 	for (const event of rawEvents) {
-		const key = JSON.stringify([event.kind, event.rootSessionId, event.childDispatchId, event.childSessionId, event.snapshotId, event.category ?? null, event.status, event.taskId ?? null, event.requestId ?? null, event.operation ?? null, event.risk ?? null, event.scope ?? null, event.budgetTier ?? null, event.obligations ?? null, event.processAdditions ?? null, event.appliedRuleIds ?? null, event.currentStage ?? null, event.admissibleNextAction ?? null, event.auditScope ?? null, event.watchdog ?? null, event.operationId ?? null, event.attemptId ?? null, event.technicalBlock ?? null, event.openRequirements ?? null]);
+		const key = JSON.stringify([event.kind, event.rootSessionId, event.childDispatchId, event.childSessionId, event.snapshotId, event.category ?? null, event.status, event.taskId ?? null, event.requestId ?? null, event.operation ?? null, event.risk ?? null, event.scope ?? null, event.budgetTier ?? null, event.obligations ?? null, event.processAdditions ?? null, event.appliedRuleIds ?? null, event.currentStage ?? null, event.admissibleNextAction ?? null, event.auditScope ?? null, event.watchdog ?? null, event.operationId ?? null, event.attemptId ?? null, event.technicalBlock ?? null, event.openRequirements ?? null, event.goal ?? null]);
 		const prior = deduped.get(key);
 		if (prior) prior.repeatCount++;
 		else deduped.set(key, { ...event, repeatCount: 1 });

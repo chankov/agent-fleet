@@ -23,6 +23,8 @@ export interface TurnLifecyclePorts {
 	settlePeerTurn(ctx: ExtensionContext): Promise<void>;
 	settlePressure(ctx: ExtensionContext): Promise<void>;
 	dispatchQueuedPeerTurn(): void;
+	/** Settlement starts: the goal waits for its own step at the end. */
+	beginGoalTurn?(): void;
 	/** Last settlement step: the Hub goal may start one follow-up turn. */
 	settleGoal?(ctx: ExtensionContext, aborted: boolean): void | Promise<void>;
 	/** The run is over, whatever failed: forget what started it. */
@@ -75,6 +77,7 @@ export function createTurnLifecycleHandlers(ports: TurnLifecyclePorts): TurnLife
 		},
 		async agentSettled(ctx, aborted = false) {
 			ports.finishMonitorTurn();
+			ports.beginGoalTurn?.();
 			try {
 				await ports.settlePeerTurn(ctx);
 				try {

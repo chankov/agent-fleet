@@ -226,3 +226,14 @@ test("pause details are bounded to the record schema", () => {
 	assert.ok(long.pause!.detail.endsWith("…"));
 	assert.equal(pausedGoal(liveGoal(), "human", "short", 1).pause!.detail, "short");
 });
+
+test("the checklist digest does not depend on the locale's collation", () => {
+	const rows = [assertion({ id: "a-2" }), assertion({ id: "B-1" }), assertion({ id: "Z-9" })];
+	const digest = checklistDigest(rows);
+	const original = String.prototype.localeCompare;
+	// A collation that reverses every comparison, as another locale or ICU build might.
+	String.prototype.localeCompare = function (this: string, other: string) { return original.call(other, this); } as typeof original;
+	try { assert.equal(checklistDigest(rows), digest); }
+	finally { String.prototype.localeCompare = original; }
+	assert.equal(checklistDigest([...rows].reverse()), digest, "row order still does not matter");
+});
