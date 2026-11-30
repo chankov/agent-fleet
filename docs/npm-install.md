@@ -157,7 +157,7 @@ uses the saved selection. The next normal Hub session uses an
 active, uncalibrated consumer—not a shadow-only calibration placeholder.
 
 Task triage can add review, plan/review or one-use exact-action confirmation,
-but never increases the tier, model, budgets or permissions. Limits are 40 KiB
+but never changes the model or increases permissions. Limits are 40 KiB
 aggregate task text, 64 KiB state, 100 logical evaluations per saved session and
 2,000 ms per evaluation. Direct bash/edit/write confirmation shows complete
 tool inputs as JSON and cwd, with an **8 KiB (8192 bytes)** detail cap. Unsafe,

@@ -40,7 +40,7 @@ by this consumer; sensitive/oversized input is refused, not silently truncated.
 Independent predicates add review for requested security changes (p ≥0.80),
 review for broad changes (p ≥0.85), and exact-action one-use confirmation for
 requested potentially irreversible execution (p ≥0.80). They do not change the
-tier/model/roster, increase spend or authorize effects. Review is before task
+model/roster, increase spend or authorize effects. Review is before task
 acceptance, not a blanket authoring ban. Low probability is never safety clearance.
 Baseline and source additions persist through failures, disable and resume.
 
@@ -120,7 +120,7 @@ Bounded private snapshots support local validated evidence readback, while
 operator history, `/af-hub-report` and `/af-audit` expose metadata-only
 projections. Feedback never creates a new Pi turn. Native delivery without a
 receipt remains unknown; rare async-close errors remain a nonblocking risk.
-The tested native integration uses repo-local Pi 0.84.2; Node 18 covers only
+The native integration is tested on repo-local Pi 1.7.0 (the runtime accepts 1.1.0 or later); Node 18 covers only
 extracted-package CLI/doctor compatibility, not the TypeScript observer.
 
 See [config, limits, exact explicit human-label schema, offline installed
@@ -274,7 +274,7 @@ with `parallel: true`:
   busy runs as its own instance, `editor--p2` (up to `--p16`), with a separate session and executor.
   A pure inspection by a busy `reviewer` gets its instance (`reviewer--p2`) without the flag; a coms
   route is never cloned. The instance keeps the base role's prompt, tools, current model and
-  thinking, its review meaning and its tier gates. The result names the instance that ran.
+  thinking, its review meaning and its practice gates. The result names the instance that ran.
 - `after: ["editor", "editor--p2"]` queues a dependent assignment until the named instances settle:
   it shows "queued after …" with nothing started or charged, is refused when a dependency failed or
   has no settled result in this task, and honors cancellation. Research handles are not instances.
@@ -959,7 +959,7 @@ operator cannot activate, resume, clear or complete a goal. See
 ### Usage accounting without continuation quotas
 
 Dispatch, research and review-round counts and active time remain visible for each
-turn/task. No tier imposes a continuation quota, and authorized work does not ask
+turn/task. Nothing imposes a continuation quota, and authorized work does not ask
 periodically whether to continue. Legacy `max-dispatches-per-turn`,
 `max-research-per-turn` and `turn-wall-time-s` keys are ignored with warnings.
 Auto-research is still counted. Cancellation remains. Specialists, research helpers and delegates
@@ -1747,7 +1747,7 @@ agent-fleet.runtime-result/v1 reports orthogonal execution, changes, verificatio
 acceptance and compatibility dimensions. Acceptance requires completed execution,
 current task, certain changed state, and all requirements/checks passing with current
 revision and retained runtime evidence. Missing/failed/stale/unsupported checks,
-unchanged/missing deliverables and uncertain attribution never accept, at any tier.
+unchanged/missing deliverables and uncertain attribution never accept, whatever the risk or scope.
 needs_verification means unaccepted, not nearly done.
 
 **Semantic limitation (operator accepted):** specialist-authored tests may pass the
@@ -1791,7 +1791,7 @@ D7 `consumers.contextCompaction` adds optional automatic early-boundary advice. 
 
 ## Automatic System 1 file discovery
 
-D9 `consumers.fileDiscovery` is separately consented and off by default. At all tiers it ranks eligible parent inventory/find/ls/grep before delivery, plus initial/current native research/worker and registered nested delegate discoveries. Every display-permitted candidate remains (low/unscored included); large lists use bounded pages and normal read budgets, never top-K. Scope is a hint, not permission; mandatory policy, original failures and launch/acceptance gates survive. Fleet `1` opt-in diagnostics show only hashed identity, trigger/counts/coverage/elapsed and actual-or-unknown usage, not queries/bodies/paths/tokens. Start a new session after config changes. See [D9 scope, full-list/status/privacy limits and source/local-tarball activation instructions](../../../docs/system1-file-discovery.md); published latest is not assumed to contain this checkout's D9.
+D9 `consumers.fileDiscovery` is separately consented and off by default. Whatever the risk or scope, it ranks eligible parent inventory/find/ls/grep before delivery, plus initial/current native research/worker and registered nested delegate discoveries. Every display-permitted candidate remains (low/unscored included); large lists use bounded pages and normal read budgets, never top-K. Scope is a hint, not permission; mandatory policy, original failures and launch/acceptance gates survive. Fleet `1` opt-in diagnostics show only hashed identity, trigger/counts/coverage/elapsed and actual-or-unknown usage, not queries/bodies/paths/tokens. Start a new session after config changes. See [D9 scope, full-list/status/privacy limits and source/local-tarball activation instructions](../../../docs/system1-file-discovery.md); published latest is not assumed to contain this checkout's D9.
 
 ## Agentic System 1 advisory tool
 
@@ -1865,7 +1865,7 @@ managed artifacts (up to 100 text files / 512 KiB total); journal state stores o
 references and hashes. Native and coms dispatches share this parent-side context.
 
 System 1 advice is optional for a concrete unresolved question. Direct reasoning,
-search and bounded excerpts are permitted at every tier. Choose configured helpers
+search and bounded excerpts are permitted whatever the risk or scope. Choose configured helpers
 using measured task accuracy, latency and tool reliability; unknown suitability
 stays unknown. The harness does not invent benchmarks or switch configured models
 automatically. Source/export permissions remain authoritative.

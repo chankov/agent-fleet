@@ -75,7 +75,7 @@ If the `request_compaction` tool is not registered (e.g. running outside pi, or 
 
 Waive the per-slice review gate only when the operator explicitly asks to execute this implementation plan at once, without per-slice approval.
 
-A small plan or a separate worktree is a reason the operator might ask. It is not a trigger. Silence, task tier, and an agent-written note are not a trigger. Do not infer that grilling was already sufficient.
+A small plan or a separate worktree is a reason the operator might ask. It is not a trigger. Silence, the declared risk or scope, and an agent-written note are not a trigger. Do not infer that grilling was already sufficient.
 
 **Counts as explicit**
 
@@ -323,7 +323,7 @@ should you discover the stack yourself (see the `test-driven-development` skill'
 - Skipping the test/verify step to move faster
 - Build or tests broken between increments
 - Starting the next slice without explicit user approval, unless whole-plan execution was explicitly requested
-- Inferring whole-plan execution from plan size, task tier, or a worktree
+- Inferring whole-plan execution from plan size, the declared scope, or a worktree
 - Writing `Execution: whole-plan` into the plan to waive the review gate
 - Continuing past an unresolved plan or PRD problem without `ask_user`
 - Treating whole-plan execution as permission to skip grilling or `ask_user`

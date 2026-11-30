@@ -9,12 +9,12 @@ Provider/consumer settings are human-owned. Existing v1 settings require explici
 migration before optional operator-led triage can run.
 
 `dispatch_triage` is an optional **Hub operator tool**, not a human slash command
-and not an automatic before-dispatch hook. It never starts an agent, changes tier,
-permissions, budgets, or satisfies acceptance. `dispatch_agent` retains all gates.
+and not an automatic before-dispatch hook. It never starts an agent, changes
+permissions, or satisfies acceptance. `dispatch_agent` retains all gates.
 
 The tool accepts `task`, `scope`, `language`, and `domain`. It derives candidates
 from the current roster of roles and their instances, excluding the research role,
-busy instances, and roles blocked by current process, tier, review, documentation-lane and budget checks.
+busy instances, and roles blocked by current process, heavy-practice, review and documentation-lane checks.
 These are advisory snapshots, not reservations. Dispatch always checks again.
 Use minimal non-secret context, never credentials, transcripts or file contents.
 Credential-like text is refused before inference; absolute paths are replaced with

@@ -10,5 +10,3 @@ Four Hub rules no longer depend on the task tier (trivial, small, feature, proje
 - The ledger and evidence tools are active for a high risk or a wide scope (and, as before, while a goal is held or prepared, or on an explicit verification request); before, tier feature or project activated them.
 
 A confirmed new goal's task now also opens with the ledger tools when it replaces a goal that was held.
-
-Only the child deadline and the review finding cap still read the tier; they are replaced later.

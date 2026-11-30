@@ -404,7 +404,7 @@ resource controls. `session-recycle-runs` can lower its default of 5;
 
 Writable specialist operations (`write`, `edit`, or `bash`) receive the same T2 minimal
 acceptance contract for every task. The trigger is the actual operation/tool contract and
-current assertion ledger, not user-language matching or the model's tier label. Read-only
+current assertion ledger, not user-language matching or a label the model chose. Read-only
 operations remain lightweight. Language heuristics only expose the fuller verification pack;
 they are supplementary and do not decide whether changed work needs evidence. Pending
 capability leases survive a new-task transition, while stale task packs and assertion state
@@ -436,11 +436,12 @@ review attempts. See the [runner configuration](../.pi/harnesses/agent-hub/READM
 Coms peers cannot produce trusted checks, and `manual`/`runtime-ui` requirements currently have
 no trusted producer; all three paths fail closed as missing or unsupported.
 
-The observer and trusted event-correlation path have an observed compatibility dependency on
-`@earendil-works/pi-coding-agent@0.84.2`: they rely on its `createBashToolDefinition`, `tool_result`
-hook, `args.path`, and JSON-event passthrough contracts. This records the currently verified API
-surface rather than changing or independently pinning the package version; Pi upgrades must
-re-verify these integration points.
+The observer and trusted event-correlation path rely on `@earendil-works/pi-coding-agent`'s
+`createBashToolDefinition`, `tool_result` hook, `args.path`, and JSON-event passthrough contracts.
+The repository's tests run them on Pi 1.7.0, and the version-sensitive probes also run on the
+runtime minimum, Pi 1.1.0 (`npm run test:pi-probes`, `npm run test:pi-probes:min`). This records the
+verified API surface rather than pinning the package version; Pi upgrades must re-verify these
+integration points.
 
 Native runs also retain a bounded record of actual tool starts/ends by tool-call identity. T3
 uses those code-owned events only to correlate a terminal, unfenced pseudo-write claim with the
@@ -512,7 +513,7 @@ Recovery remains the single T1 contract: no automatic retry, queue, model fallba
 numeric allowance. Busy work is refused before execution accounting or history mutation and is
 not recorded as no-progress failure. Runtime-owned preflight refusals (`not_started`,
 `started:false`, `effects:none`) never launched a process and never become indeterminate
-attempts: correcting the input/prerequisite (tier, scope, artifacts, catalog, process) and
+attempts: correcting the input/prerequisite (scope, artifacts, catalog, process) and
 re-invoking explicitly proceeds without slash reset, grant, or reconcile, with 0 physical
 launches and 0 indeterminate attempts. Refusals use separate accounting and never consume
 turn/task launch counters; the anti-loop boundary stays in the guard (unchanged fingerprint
@@ -792,8 +793,8 @@ local link-form and new-file-placement checks; model findings remain
 suspicions, not validated bugs. Rules are **bound per session**: editing a rule
 in a running session does not reload it; restart to adopt edits. Research
 helpers, nested delegates, coms peers and Hermes are not instrumented by this
-consumer. Native observer hooks/integration were checked with repo-local Pi
-0.84.2; Node 18 compatibility concerns the extracted installer CLI/doctor,
+consumer. Native observer hooks/integration are tested with repo-local Pi 1.7.0
+(runtime minimum 1.1.0); Node 18 compatibility concerns the extracted installer CLI/doctor,
 not running the TypeScript observer under Node 18.
 
 Limits and exclusions, exact config, local report/labels usage, and consent
@@ -881,7 +882,7 @@ allowance. Physical attempts and unknown usage remain distinct from logical call
 
 Independent intent-aware predicates at inclusive thresholds add review
 (`security_change` ≥0.80), review (`wide_change` ≥0.85), or exact-action human
-confirmation (`irreversible_execution` ≥0.80). They do not set risk/tier, select
+confirmation (`irreversible_execution` ≥0.80). They do not set risk, select
 a model/role, increase spend or weaken baseline protections. Low probabilities
 are not clearance; missing/invalid/provider-failed results add nothing while
 existing obligations persist. This is active experimental policy, not calibrated
@@ -1099,8 +1100,8 @@ packages/hermes-bridge/       # future Hermes integration package
   ASK_USER cycle to re-derive.
 - **Pre-flight validation is free.** Anything the hub can reject before spawning
   — an unresolvable artifact path, a retired persona name or unknown practice, a
-  heavy practice at a low tier, a reviewer on a docs-only scope — is refused without spending a
-  budget slot. Artifact paths also resolve across artifact kinds when the name is
+  heavy practice below a wide scope or a high risk, a reviewer on a docs-only scope — is refused
+  before any process starts. Artifact paths also resolve across artifact kinds when the name is
   unique, since the hub writes every auto-return under `returns/` while
   dispatchers reasonably guess `reviews/`.
 - **Evidence is archived, never overwritten.** Session start moves the previous

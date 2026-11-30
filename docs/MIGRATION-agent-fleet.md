@@ -10,6 +10,7 @@ This guide covers the major releases. Each change breaks something different:
 | 4 | Pi Fleet startup unified behind one guarded Agent Hub runtime | Scripts and habits built on `just fleet hub` / `just fleet team` | [Fleet runtime](#4-one-unified-just-fleet-runtime) |
 | 5 | The orchestrator work mode removed; one operator | Scripts using `--work-mode`, habits built on `/af-work-mode` or Alt+M | [One operator](#5-one-operator-the-orchestrator-work-mode-is-removed) |
 | 6 | Three runtime roles with practices replace the 14 personas; native teams and peer groups removed (2.3.0) | Dispatches, overrides and profiles that name a persona; `teams.yaml`, `peers.yaml`, `just fleet team …`, `/af-agents-*` | [Roles](#6-three-runtime-roles-replace-the-personas) |
+| 7 | No task tier; a confirmed goal starts a task; the watchdog's silence rule replaces the turn deadline; reviews close on a findings list | `agent-turn-timeout-s` in overrides, habits built on `set_task_tier` and tiers, reviewer prompts that return only a verdict | [Goal-led tasks](#7-goal-led-tasks-no-tier) |
 
 If you read only one thing: **update with `just fleet setup --dry-run` first.**
 The plan names every file it will overwrite, and this release changes enough
@@ -367,6 +368,35 @@ session must approve each publish or run it outside the session.
 - A Poll or Debate voice takes the persona `researcher` (default) or `reviewer`; `editor` and retired persona names are refused. Debate is also the operator's `debate_panel` tool, with Poll's panel precedence.
 - `consumers.agenticAsk.mode` in `.ai/system1.json` is `on` or `off`. The earlier `advisory` and `recommended` still work and read as `on`, with consent, scope and limits unchanged; `agent-fleet doctor` names them and suggests writing `on`. An `advisory` workspace now gets the recommended prompt guidance whenever the tool is active.
 - System 1 still calls TypeSafe through Fleet's own adapter (`transport: direct`), with the credential from the environment variable `apiKeyEnv` names; Pi's `auth.json` and `models.json` are not used for it.
+
+## 7. Goal-led tasks, no tier
+
+The task tier (trivial, small, feature, project) is gone, and the model can no longer start a
+task. What it sized now follows the task's declared risk and scope, or is the same for every task.
+
+- **`set_task_tier` → `set_risk_scope(risk, scope, reason)`.** The operator declares the current
+  task's risk and scope; there is no tier and no `new_task`. A new task starts only when you confirm
+  a new goal (`propose_goal` or `/af-goal`); the question lists the open obligations it closes.
+  Sessions journaled with `set_task_tier` still restore, move in the tree and audit.
+- **`agent-turn-timeout-s` is removed.** Specialists, research helpers and delegates have no turn
+  deadline. The watchdog stops one after `watchdog-silence-min` minutes (default 15) without
+  observed activity; the rule cannot be turned off. The Hub ignores the old key with a warning and
+  `agent-fleet doctor` flags it: delete it, and set `watchdog-silence-min` if 15 minutes does not fit.
+- **One automatic retry under a goal.** When the watchdog stops a specialist while a goal is
+  active and the stop is proven safe to retry, the goal grants one retry of the same operation.
+  A second stop pauses the goal for you; without a goal, `/af-recover` works as before.
+- **Reviews close on a findings list.** A reviewer returns its numbered findings (natively in
+  `submit_result.review`, or as a fenced `review-findings` block from a coms peer). The review closes
+  when the list is valid and complete and has no open blocking finding. The finding cap and the
+  reviewer's finding budget are removed. A custom reviewer prompt that returns only a verdict no
+  longer closes a review.
+- **Delegation, session recycling, heavy practices and ledger tools** no longer read a tier:
+  delegation is always available within its caps, sessions recycle after 5 runs, and `architecture`
+  or a reviewer's `security` needs scope `wide` or risk `high`.
+- **Counters** (dispatches, research runs, review rounds, active time) appear only in
+  `/af-hub-report` and `/af-audit`, not in the status line or the operator prompt.
+
+See [docs/hub-goal.md](hub-goal.md) for the goal, its one retry and the task it starts.
 
 ---
 

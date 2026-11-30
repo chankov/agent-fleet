@@ -121,7 +121,7 @@ Pi refuses a prompt submitted while compaction runs, before any input handler se
 
 The follow-up is a user-role message that starts with `[Hub goal — not met]`:
 
-- It is sent with `sendUserMessage`, so the turn gets the operator prompt. A custom message would not get it in Pi 1.1.0 (`agent-hub/goal-pi.integration.test.ts`).
+- It is sent with `sendUserMessage`, so the turn gets the operator prompt on every supported Pi. A custom message would not get it on Pi 1.1.0, the runtime minimum; Pi 1.7.0, which the tests run on, announces both (`agent-hub/goal-pi.integration.test.ts`).
 - It lists the open rows and the process's next step.
 - It is input with `source: "extension"`. The Hub never treats such input as task text, never lifts a no-progress fence with it and never confirms an external blocker with it.
 - Its first line carries a number, `(follow-up N)`. Only the follow-up the Hub is waiting for, of the goal that is active now, is admitted. One that Pi delivers late, after the goal was replaced, paused and resumed, or the session moved in the tree, is dropped and the current goal is evaluated instead.

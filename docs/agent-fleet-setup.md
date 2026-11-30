@@ -318,7 +318,7 @@ consumers from making requests. Restart Hub to adopt configuration changes.
   before authoring. `wide_change` at **p ≥ 0.85** adds plan before dependent
   effects plus review. `irreversible_execution` at **p ≥ 0.80** adds exact-action,
   one-use human confirmation. Signals are independent; no multiplied score or
-  automatic tier/model/permission increase. A low score is not a safety clearance.
+  automatic model or permission increase. A low score is not a safety clearance.
 - Additions retain task/evaluation/input provenance. Provider failure, low later
   scores, disable and resume do not erase them. Classification and budgets remain
   separate. Pending input must be bound to the current task through `set_risk_scope`
@@ -491,7 +491,7 @@ readback persists within the bounded session record.
 
 The opt-in runtime, native observer, local validators, advisory delivery, Fleet
 history/evidence, reports and package installation are implemented and
-independently reviewed. Offline integration uses repo-local Pi **0.84.2**;
+independently reviewed. Offline integration tests run on repo-local Pi **1.7.0**; the runtime accepts Pi **1.1.0** or later;
 Node 18 compatibility applies separately to the installed CLI/doctor, not the
 Pi harness. Review history and evidence retain the dashboard's fixed-height
 frame, including blank rows, rather than exposing dispatcher chat underneath.
@@ -564,7 +564,7 @@ unlabelled clear units or universal correctness.
 ### Offline installed-package runbook (not executed by this documentation change)
 
 Use a fresh **temporary** directory/workspace, with Node supporting native
-TypeScript for the observer, repo-local Pi 0.84.2, and existing dependencies;
+TypeScript for the observer, repo-local Pi 1.7.0 (the runtime minimum is 1.1.0), and existing dependencies;
 Node 18 is checked separately for the extracted CLI. These are test-backed
 instructions, **not** commands run by this documentation patch. From this
 repository's root, the safest reproducible run is:
