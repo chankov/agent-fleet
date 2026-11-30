@@ -12,7 +12,7 @@ import { extractAskUserQuestions } from "../presentation.ts";
 
 import { gitDiagnosticsFixture,nativeCleanLifecycle,highRiskChangedFixture,operatorStateFixture } from "./dispatch-execution.test-support.ts";
 
-test("T4 wide small: optional plan artifact and covered review preserve accounting", async t => {
+test("T4 wide small: a plan and review cannot replace missing declared regression checks", async t => {
  const { cwd, d } = await gitDiagnosticsFixture(t);
  const binding = { taskId: d.noProgress.taskId(), evaluationId: "evaluation", inputRevision: "input" };
  const revision = worktreeRevision(cwd, []);
@@ -34,9 +34,11 @@ test("T4 wide small: optional plan artifact and covered review preserve accounti
  assert.equal((plan.details as any).accepted, false, "plan occurrence does not finish the task");
  output = "verdict: APPROVE\nCurrent src/api.ts changed scope inspected.\ntests_run: full regression";
  const review = await execute("review", { agent: "reviewer", task: "Review changed scope", scope: ["src/api.ts"] }, undefined, undefined, { cwd } as any);
- assert.equal(process.review.evidenceRef, (review.details as any).returnPath);
- assert.equal((review.details as any).processVerdict.accepted, true);
- assert.equal(d._task(), 2); assert.equal(d._turn(), 2);
+ assert.equal(process.review.evidenceRef, null);
+ assert.equal((review.details as any).started, false, "an undeclared regression contract must be refused before dispatch");
+ assert.match(review.content[0].text as string, /declar/i);
+ assert.equal(d._task(), 1);
+ assert.equal(d._turn(), 1);
  assert.equal(d.state.getTaskTier(), "small");
  assert.equal(evaluateProcessObligations(process, { writable: true, budgetTier: "small", currentRevision: revision }).obligations.plan.status, "satisfied");
  // Runtime acceptance of an artifact is still not independent semantic review of the plan or approval.
@@ -137,6 +139,7 @@ async function runtimeEvidenceReviewFixture(t: any, unrelated = false, protectEv
  d._agents.set("reviewer", { def: { name: "reviewer", tools: "read" }, runCount: 0, lastBackend: "native" });
  d.budget.currentBudget = () => ({ maxDispatches: 8, maxResearch: 2 });
  const command = "node --test README.test.js";
+ if (unrelated) writeFileSync(join(cwd, "src", "new-source.js"), "old fixture\n");
  if (protectEvidence) {
   mkdirSync(join(sessionDir, "artifacts", "watchdog"), { recursive: true });
   writeFileSync(join(sessionDir, "artifacts", "watchdog", "events.jsonl"), "");
@@ -150,10 +153,10 @@ async function runtimeEvidenceReviewFixture(t: any, unrelated = false, protectEv
   writeFileSync(join(sessionDir, "dispatches", "run", "result.json"), "{}\n");
   if (unrelated) writeFileSync(join(cwd, "src", "new-source.js"), "unrelated\n");
   const revision = worktreeRevision(cwd, []);
-  return { output: "README fixed", exitCode: 0, elapsed: 1, dispatchId: "build-evidence", lifecycle: nativeCleanLifecycle, runtimeTests: [{ command, exitCode: 0, beforeRevision: revision, afterRevision: revision }] };
+  return { output: "README fixed", exitCode: 0, elapsed: 1, dispatchId: "build-evidence", lifecycle: nativeCleanLifecycle, runtimeTests: [{ producer: "agent-fleet.runtime-test/v1" as const, command, exitCode: 0, beforeRevision: revision, afterRevision: revision }] };
  };
  const execute = createDispatchExecutor(d as any);
- const build = await execute("build", { agent: "editor", task: "A1 README change", scope: ["README.md", ...(protectEvidence ? [".pi/agent-sessions/sessions/test/artifacts/watchdog/events.jsonl"] : [])] }, undefined, undefined, { cwd } as any);
+ const build = await execute("build", { agent: "editor", task: "A1 README change", scope: ["README.md", ...(unrelated ? ["src/new-source.js"] : []), ...(protectEvidence ? [".pi/agent-sessions/sessions/test/artifacts/watchdog/events.jsonl"] : [])] }, undefined, undefined, { cwd } as any);
  assert.equal((build.details as any).verificationResult.status, "passed");
  assert.equal(process.acceptance.evidenceRef != null, true);
  return { cwd, sessionDir, d, execute, process: () => process };
@@ -162,11 +165,63 @@ async function runtimeEvidenceReviewFixture(t: any, unrelated = false, protectEv
 test("T11 approved README review closes over generated current-session runtime evidence", async t => {
  const { cwd, d, execute, process } = await runtimeEvidenceReviewFixture(t);
  assert.deepEqual(process().changedFiles, ["README.md"]);
- d.dispatchAgent = async () => ({ output: "VERDICT: APPROVE\ntests_run: full regression", exitCode: 0, elapsed: 1, dispatchId: "review-evidence" });
+ d.dispatchAgent = async () => ({ output: "VERDICT: APPROVE\nThe README correction is in scope.", exitCode: 0, elapsed: 1, dispatchId: "review-evidence" });
  const result = await execute("review", { agent: "reviewer", task: "review README", scope: ["README.md"] }, undefined, undefined, { cwd } as any);
  assert.equal((result.details as any).processVerdict.obligations.review.status, "satisfied");
  assert.equal((result.details as any).processVerdict.accepted, true);
  assert.deepEqual((result.details as any).processVerdict.auditScope, ["README.md"]);
+});
+
+test("cached wide review cannot lend runtime evidence whose retained bytes changed", async t => {
+ const { cwd, d, execute, process } = await runtimeEvidenceReviewFixture(t);
+ let reviews = 0;
+ d.dispatchAgent = async () => ({ output: "Verdict: APPROVE", exitCode: 0, elapsed: 1, dispatchId: "static-" + ++reviews });
+ const params = { agent: "reviewer", task: "Review README", scope: ["README.md"] };
+ const first = await execute("first", params, undefined, undefined, { cwd } as any);
+ assert.equal((first.details as any).processVerdict.accepted, true);
+ const cached = await execute("cached", params, undefined, undefined, { cwd } as any);
+ assert.equal((cached.details as any).status, "review_reused", JSON.stringify(cached.content));
+ const receipt = process().runtimeReceipts!.records[0];
+ writeFileSync(receipt.check.evidenceRef, "changed test receipt");
+ const second = await execute("again", params, undefined, undefined, { cwd } as any);
+ assert.notEqual((second.details as any).status, "review_reused");
+ assert.notEqual((second.details as any).accepted, true);
+ assert.equal(reviews, 1);
+});
+
+test("wide review requires new evidence when a declared command changes at the same source revision", async t => {
+ const { cwd, d, execute, process } = await runtimeEvidenceReviewFixture(t);
+ const oldRequirement = d.state.getAssertions()[0];
+ d.state.getAssertions = () => [{ ...oldRequirement, testCommand: "node --test regression.test.js" }];
+ let reviewRuns = 0;
+ d.dispatchAgent = async () => {
+  reviewRuns++;
+  return { output: "VERDICT: APPROVE\nFull regression passed.", exitCode: 0, elapsed: 1, dispatchId: "changed-declaration" };
+ };
+ const params = { agent: "reviewer", task: "Review README", scope: ["README.md"] };
+ const result = await execute("review", params, undefined, undefined, { cwd } as any);
+ assert.equal((result.details as any).started, false);
+ assert.match(result.content[0].text as string, /A1/);
+ assert.match(result.content[0].text as string, /node --test regression\.test\.js/);
+ const repeated = await execute("again", { ...params, task: "Try the same review again" }, undefined, undefined, { cwd } as any);
+ assert.equal((repeated.details as any).status, "no_progress_refused");
+ assert.equal(worktreeRevision(cwd, []), process().acceptance.revision);
+ assert.equal(process().review.evidenceRef, null);
+ assert.equal(reviewRuns, 0);
+ const reviewDispatch = d.dispatchAgent;
+ d.dispatchAgent = async () => {
+  const revision = worktreeRevision(cwd, []);
+  return { output: "Current A1 verification passed", exitCode: 0, elapsed: 1, dispatchId: "refresh-A1",
+   lifecycle: nativeCleanLifecycle, runtimeTests: [{ producer: "agent-fleet.runtime-test/v1" as const,
+    command: "node --test regression.test.js", exitCode: 0, beforeRevision: revision, afterRevision: revision }] };
+ };
+ const refresh = await execute("refresh", { agent: "editor", task: "Run the newly declared A1 regression check", scope: params.scope }, undefined, undefined, { cwd } as any);
+ assert.equal((refresh.details as any).verificationResult?.requirements.find((r: any) => r.id === "A1")?.status, "passed", JSON.stringify((refresh.details as any).verificationResult));
+ d.dispatchAgent = reviewDispatch;
+ const recovered = await execute("retry", params, undefined, undefined, { cwd } as any);
+ assert.equal((recovered.details as any).processVerdict?.obligations.review.status, "satisfied", JSON.stringify(recovered.content));
+ assert.equal(reviewRuns, 1);
+
 });
 
 test("T11 explicitly scoped edits to runtime-path evidence still require review coverage", async t => {
@@ -206,14 +261,17 @@ test("T11 runtime evidence exclusion does not hide unrelated user source or bypa
  writeFileSync(join(staleFixture.cwd, "README.md"), "changed after verified revision\n");
  staleFixture.d.dispatchAgent = async () => ({ output: "VERDICT: APPROVE\ntests_run: full regression", exitCode: 0, elapsed: 1, dispatchId: "review-stale" });
  const stale = await staleFixture.execute("stale", { agent: "reviewer", task: "stale", scope: ["README.md", "src/new-source.js"] }, undefined, undefined, { cwd: staleFixture.cwd } as any);
- assert.equal((stale.details as any).executionStatus, "completed", "stale review must reach the reviewer");
- assert.deepEqual((stale.details as any).processVerdict.auditScope, ["README.md", "src/new-source.js"]);
+ assert.equal((stale.details as any).started, false, "the static reviewer cannot refresh stale checks");
+ assert.match(stale.content[0].text as string, /A1/);
+ assert.match(stale.content[0].text as string, /node --test README\.test\.js/);
  assert.notEqual(worktreeRevision(staleFixture.cwd, []), verifiedRevision);
  assert.equal(staleFixture.process().acceptance.revision, verifiedRevision);
- assert.equal((stale.details as any).processVerdict.obligations.review.status, "satisfied");
- assert.equal(staleFixture.process().review.revision, worktreeRevision(staleFixture.cwd, []));
- assert.equal((stale.details as any).processVerdict.obligations.acceptance.status, "open");
- assert.equal((stale.details as any).processVerdict.accepted, false);
+ assert.equal(staleFixture.process().review.evidenceRef, null);
+ const obligations = evaluateProcessObligations(staleFixture.process(), {
+  writable: true, budgetTier: "small", currentRevision: worktreeRevision(staleFixture.cwd, []),
+ }).obligations;
+ assert.equal(obligations.review.status, "open");
+ assert.equal(obligations.acceptance.status, "open");
 });
 
 test("T11 reviewer REJECT cannot satisfy the open review obligation", async t => {
@@ -684,6 +742,33 @@ test('explicit native current-state review closes scope-bound process without hi
  assert.equal(details.operatorStateVerification.reason,undefined);assert.equal(details.operatorStateVerification.failedQualifiers,undefined);
  assert.doesNotMatch(r.content[0].text as string,/did not register the candidate/);
 });
+test('wide current-state review accepts the complete declared regression checks without a prose marker', async t => {
+ const fixture = await operatorStateFixture(t);
+ const scope = ['a.ts', 'finance.ts', 'contacts.ts', 'profile.ts', 'cli.test.ts'];
+ for (const name of scope.slice(1)) writeFileSync(join(fixture.cwd, name), 'export {};\n');
+ const dispatch = fixture.d.dispatchAgent;
+ let runs = 0;
+ fixture.d.dispatchAgent = async (...args: any[]) => {
+  runs++;
+  const result = await (dispatch as any)(...args);
+  result.output = '**Verdict:** APPROVE\nChecked all five candidate files. The declared test passed.';
+  result.specialistResult.tests_run = ['node --test candidate.test.js'];
+  return result;
+ };
+ const result = await fixture.run('wide-current-state', {
+  agent: 'reviewer', backend: 'native', review_mode: 'operator-current-state',
+  task: 'Inspect all five candidate files and run the declared A2 verification', scope,
+ }, undefined, undefined, { cwd: fixture.cwd } as any);
+ const details = result.details as any;
+ assert.deepEqual(details.verificationDiagnostics.missingExactCommands, []);
+ assert.equal(details.operatorStateVerification?.status, 'accepted', JSON.stringify(details.operatorStateVerification));
+ assert.equal(details.reviewEvidence.status, 'final');
+ assert.deepEqual([...details.processVerdict.auditScope].sort(), [...scope].sort());
+ assert.deepEqual(JSON.parse(readFileSync(details.assessmentPath, 'utf8')).operatorStateVerification, details.operatorStateVerification);
+ assert.match(result.content[0].text as string, /current-state (?:process|verification) accepted/i);
+ assert.equal(runs, 1);
+});
+
 test('current-state review fails closed on missing/failed/stale checks, reject, source mutation and overlap',async t=>{
  for(const scenario of ['no-checks','failed','stale','reject','modified','overlap','partial','blocked','missing-submission','assertion-failed','question','tainted','no-integrity']){
   const f=await operatorStateFixture(t,scenario);const r=await f.run(scenario,{agent:'reviewer',task:'A2 inspect '+scenario,scope:['a.ts'],backend:'native',review_mode:'operator-current-state'},undefined,undefined,{cwd:f.cwd} as any);
@@ -894,13 +979,16 @@ for (const scenario of ["passed", "skipped", "failed", "stale", "unisolated", "f
   const accepted = scenario === "passed" || scenario === "wide-full";
   const command = scenario === "syntax-only" ? "bash -n suite.sh" : scenario === "version-only" ? "node -v" :
    scenario === "wide-partial" ? "cargo test one_unit" : scenario === "compile-only" ? "cargo check --locked --offline" : "cargo test --locked --offline";
-  d.state.getAssertions = () => [{ id: "A1", tag: "test", text: "Run the checkpoint suite", source: "user", testCommand: command, status: "open" }];
+  d.state.getAssertions = () => [
+   { id: "A1", tag: "test", text: "Run the checkpoint suite", source: "user", testCommand: command, status: "open" },
+   ...(scenario === "wide-partial" ? [{ id: "A2", tag: "test", text: "Run the integration suite", source: "user", testCommand: "cargo test --test integration", status: "open" }] : []),
+  ];
   const revision = worktreeRevision(cwd, []);
   const { reviewTestSource } = await import("../isolated-review-test.ts");
   const source = reviewTestSource(cwd, []);
   let dispatchNumber = 0;
   d.dispatchAgent = async () => ({
-   output: "**Verdict:** APPROVE" + (scenario === "wide-partial" ? "\ntests_run: partial regression" : scenario === "wide-full" ? "\ntests_run: full regression" : ""), exitCode: 0, elapsed: 1, dispatchId: `independent-run-${++dispatchNumber}`,
+   output: "**Verdict:** APPROVE" + (scenario === "wide-partial" ? "\ntests_run: full regression" : ""), exitCode: 0, elapsed: 1, dispatchId: `independent-run-${++dispatchNumber}`,
    lifecycle: nativeCleanLifecycle,
    runtimeTests: scenario === "skipped" ? [] : [{
     producer: "agent-fleet.runtime-test/v1" as const, command,
@@ -923,7 +1011,12 @@ for (const scenario of ["passed", "skipped", "failed", "stale", "unisolated", "f
   if (scenario === "isolation-unavailable") assert.match(result.content[0].text, /Docker refused memlock/);
   if (!accepted) {
    const staticReview: any = await run("static", { ...review, task: "Static review of checkpoint A1", review_reason: "Check that the checkpoint requires runtime evidence" }, undefined, undefined, { cwd } as any);
-   assert.equal(staticReview.details.reviewEvidence?.status, "preliminary", JSON.stringify(staticReview));
+   if (scenario === "wide-partial") {
+    assert.equal(staticReview.details.started, false, "a static rerun cannot supply missing regression evidence");
+    assert.match(staticReview.content[0].text, /A2/);
+   } else {
+    assert.equal(staticReview.details.reviewEvidence?.status, "preliminary", JSON.stringify(staticReview));
+   }
    assert.equal(process().review.evidenceRef, null);
   }
  });

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import test from "node:test";
-import { confineNativeChild, linuxUserNamespaceSandboxAvailable, policyFor } from "./write-isolation.ts";
+import { OPERATOR_REVIEW_TEMP, confineNativeChild, linuxUserNamespaceSandboxAvailable, policyFor } from "./write-isolation.ts";
 import { assertSafeSandboxStdio, killPiTree, nativeChildEnv, spawnPiAgent } from "./spawn.ts";
 import { piStateGrants } from "./dispatch-native-prepare.ts";
 
@@ -256,6 +256,34 @@ test("T2 sandboxed spawn receives the post-merge env with TYPESAFE_API_KEY remov
 		else process.env.TYPESAFE_API_KEY = previous;
 		delete process.env.AF_OTHER_CREDENTIAL;
 	}
+});
+
+test("the outer Linux sandbox provides private shared memory without a host bind or source writes", { skip: !hasLinuxSandbox }, () => {
+	const root = fixture();
+	const marker = `/dev/shm/${root.split("/").at(-1)}`;
+	const target = join(root, "temp", "cargo-target");
+	const launch = shellLaunch(root, `set -e
+		test "$(stat -f -c %T /dev/shm)" = tmpfs
+		for dir in / /dev /dev/shm "$TMPDIR"; do test "$(stat -c %u "$dir")" = "$(id -u)"; done
+		test "$(stat -c %a /)" = 755
+		test "$(stat -c %a /dev/shm)" = 700
+		test "$(stat -c %a "$TMPDIR")" = 700
+		touch "$TMPDIR/private"
+		if touch /.agent-fleet-unexpected-write 2>/dev/null; then exit 43; fi
+		if touch /dev/.agent-fleet-unexpected-write 2>/dev/null; then exit 44; fi
+		touch "$AF_SHM_MARKER"
+		mkdir "$CARGO_TARGET_DIR"
+		touch "$CARGO_TARGET_DIR/built"
+		if (printf sandbox > blocked.txt) 2>/dev/null; then exit 42; fi`,
+		{ allowlist: [], privateSharedMemory: true, env: { AF_SHM_MARKER: marker, CARGO_TARGET_DIR: target, TMPDIR: OPERATOR_REVIEW_TEMP } });
+	const args = launch.args!;
+	assert.equal(launch.writableDirectories?.includes("/dev/shm"), false, "no writable host bind");
+	assert.ok(args.slice(0, args.indexOf("--")).some((arg, index) => arg === "--tmpfs" && args[index + 1] === "/dev/shm"), "the outer launcher mounts tmpfs");
+	const result = runLaunch(launch);
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(existsSync(marker), false, "sandbox writes never reached host shared memory");
+	assert.equal(existsSync(join(target, "built")), true);
+	assert.equal(readFileSync(join(root, "blocked.txt"), "utf8"), "user-before");
 });
 
 test("T6c actual spawnPiAgent transport wraps the fake Pi process and reports applied isolation", { skip: !hasLinuxSandbox }, async () => {

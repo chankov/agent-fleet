@@ -256,8 +256,9 @@ export function collectDispatchReceipts(d: DispatchExecutorDeps, p: PreparedDisp
       // anchors merely because its declaration/scope cannot borrow them. Reuse
       // still validates the exact contract, revision and evidence bytes above.
       // New observations (including failures/unknowns) supersede that command.
-      const records = captureCurrent && exclusive && p.beforeRevision === afterRevision && backendUsed === "native"
-        ? [...receiptState.records.filter(r => !latest.has(r.check.command[0])), ...anchored].slice(-64) : [];
+      const previous = p.beforeRevision === afterRevision ? receiptState.records : [];
+      const records = captureCurrent && exclusive && backendUsed === "native"
+        ? [...previous.filter(r => !latest.has(r.check.command[0])), ...anchored].slice(-64) : [];
       const next = { ...s.getProcessState!(), runtimeReceipts: { ...receiptState, pending: receiptState.pending.filter(id => id !== receiptCapture.captureId), records } };
       s.setProcessState?.(next);
       // The ordinary finish path below journals this state through processAuditRecord.
@@ -272,7 +273,7 @@ export function retainDispatchAssessment(d: DispatchExecutorDeps, p: PreparedDis
 	const { acceptanceStatus, accepted } = outcome;
 	const { ids, parsedReturn, contractNotices, compilerEvidencePath, protocolDiagnostic, protocolEvidencePath,
 		executionStatus, readback, disposition, key, state, assessmentId } = evidence;
-	const assessment = { ...runtimeResult, verificationDiagnostics: checkDiagnostics, ...(reviewEvidence ? { reviewEvidence } : {}),
+	const assessment = { ...runtimeResult, verificationDiagnostics: checkDiagnostics, ...(decision.operatorStateVerification ? {operatorStateVerification: decision.operatorStateVerification} : {}), ...(reviewEvidence ? { reviewEvidence } : {}),
 		executionStatus, acceptanceStatus, accepted, dispatchId: result.dispatchId ?? null, readback, scopeRoots: p.contract.scopeRoots,
 		assertions: ids, structuredReturn: parsedReturn, contractNotices, compilerDiagnostics: evidence.compilerDiagnostics, compilerEvidencePath, protocolDiagnostic, protocolEvidencePath };
 	return disposition.pending ? null : d.artifacts.writeRunArtifact(`${key}-acceptance`, state?.runCount ?? 0, JSON.stringify(assessment, null, 2), "evidence", assessmentId, p.sessionDir);

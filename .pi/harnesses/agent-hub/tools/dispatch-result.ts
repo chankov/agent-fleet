@@ -28,7 +28,7 @@ interface DispatchPresentation {
 }
 
 type PresentationPorts = Pick<DispatchExecutorDeps, "contextPressure" | "displayName" | "isAskSystem1Active"> & {
-	state: Pick<DispatchExecutionState, "getUserLanguage" | "getSessionDir" | "getTaskTier" | "getProcessState">;
+	state: Pick<DispatchExecutionState, "getUserLanguage" | "getSessionDir" | "getTaskTier" | "getProcessState" | "processBlock">;
 };
 
 export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, params: DispatchAgentParams, run: RunData, tracking: Tracking, presentation: DispatchPresentation): ToolExecutionResult {
@@ -46,6 +46,8 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 	const { acceptanceStatus, accepted, questions, contractGap, blockedOnUser, status } = outcome;
 	const answered = researchRounds.reduce((n, r) => n + r.questions.length, 0);
 	const notices: string[] = [];
+ const coverage = reviewEvidence?.regressionCoverage;
+ if (coverage && !coverage.complete) notices.push(coverage.declared ? "Missing current regression evidence: " + JSON.stringify(coverage.missing) : "Declare sourced automated regression checks for this scope before requesting acceptance.");
  const checkNotice = checkDiagnostics && verificationDiagnosticNotice(checkDiagnostics);
  if (checkNotice) notices.push(checkNotice);
  for (const requirement of runtimeResult.verification.requirements) {
@@ -55,7 +57,9 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
  }
 	if (operatorStateVerification && operatorStateVerification.status !== "accepted" && operatorStateVerification.reason) notices.push(`Current-state review did not register the candidate: ${operatorStateVerification.reason}${(operatorStateVerification.failedQualifiers?.length ?? 0) > 1 ? ` (also: ${operatorStateVerification.failedQualifiers!.slice(1).join(", ")})` : ""}. ${operatorStateVerification.nextStep} Manual assertions stay open; nothing was marked proven.`);
 	if (!sameTask) notices.push("Late result from a prior task/session: evidence retained in its original namespace; current-task counters and blockers were not changed.");
-	if (disposition.delivered) notices.push(accepted
+	const currentStateAccepted = operatorStateVerification?.status === "accepted" && processVerdict?.accepted === true && !s.processBlock?.();
+	if (currentStateAccepted) notices.push("The independent review is final. Use the current-state process verdict to continue.");
+	else if (disposition.delivered) notices.push(accepted
 		? `Execution and current-state verification accepted by the runtime contract. Acceptance check: ${assessmentPath}`
 		: protocolDiagnostic
 			? `Tool protocol error: ${protocolDiagnostic.message} Evidence: ${protocolEvidencePath}. No text was executed and no retry was started.`
@@ -102,8 +106,10 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 	const docs = docsLaneNotice(p.agent, p.scopeGlobs, processVerdict?.obligations?.review?.status === "open"); if (docs) notices.push(docs);
 	const contract = contractNoticeText(contractNotices); const extraction = returnExtracted ? "ℹ The specialist declared no structured return. The block below was EXTRACTED from its report by a cheap read-only pass — weaker than a declared return. Verify the named evidence before you gate on it." : "";
 	const digest = shouldUseDigest ? [extraction, structuredReturnDigest(parsedReturn) || "Structured return: (none parsed)", contract].filter(Boolean).join("\n\n") : (result.output.length > 8000 ? `${result.output.slice(0, 8000)}\n\n... [truncated]` : result.output);
+	const headline = currentStateAccepted ? `[${p.agent}] Current-state verification accepted. Read-only review completed` :
+		`[${p.agent}] Specialist: ${submission?.status ?? executionStatus}; task accepted: ${accepted ? "yes" : "no"}. ${status}`;
 	return {
-		content: [{ type: "text", text: `[${p.agent}] Specialist: ${submission?.status ?? executionStatus}; task accepted: ${accepted ? "yes" : "no"}. ${status} in ${Math.round(result.elapsed / 1000)}s${notices.length ? `\n\n${notices.join("\n\n")}` : ""}${processVerdict ? `\n\nProcess: ${processVerdict.explanation}` : ""}\n\n${digest}` }],
+		content: [{ type: "text", text: `${headline} in ${Math.round(result.elapsed / 1000)}s${notices.length ? `\n\n${notices.join("\n\n")}` : ""}${processVerdict ? `\n\nProcess: ${processVerdict.explanation}` : ""}\n\n${digest}` }],
 		details: {
 			agent: p.agent,
 			task: p.task,

@@ -38,6 +38,14 @@ export interface TurnLifecycleHandlers {
 	toolStart(event: any): void;
 	toolEnd(event: any): void;
 	beforeAgentStart(): { systemPrompt: string };
+	/**
+	 * Turn start for a run Pi began without `before_agent_start` (Pi 1.1.0 custom-message runs,
+	 * see run-prompt.ts). Same clock, history, budget and status reset as `beforeAgentStart`, but
+	 * no work-mode refresh: Pi declared this run's tool loadout from a snapshot taken before
+	 * `agent_start`, so changing it now would leave the first request's declarations out of step
+	 * with its executable tools. No accepted input changed the capabilities since the last refresh.
+	 */
+	beforeUnannouncedRun(): { systemPrompt: string };
 	agentEnd(ctx: ExtensionContext): Promise<void>;
 	agentSettled(ctx: ExtensionContext, aborted?: boolean): Promise<void>;
 	/** The Hub's agent_settled is still running. Pi already counts the session as idle by then. */
@@ -47,8 +55,8 @@ export interface TurnLifecycleHandlers {
 export function createTurnLifecycleHandlers(ports: TurnLifecyclePorts): TurnLifecycleHandlers {
 	const pendingQuestions = new Map<string, string>();
 	let settlements = 0;
-	const resetTurn = () => {
-		ports.applyWorkMode();
+	const resetTurn = (applyWorkMode: boolean) => {
+		if (applyWorkMode) ports.applyWorkMode();
 		const startedAt = Date.now();
 		ports.closeTurnActiveTime(startedAt);
 		ports.openTaskClock(startedAt);
@@ -72,7 +80,8 @@ export function createTurnLifecycleHandlers(ports: TurnLifecyclePorts): TurnLife
 			const endedAt = Date.now();
 			ports.addAskUserWait(ports.endAskUser(event.toolCallId, endedAt));
 		},
-		beforeAgentStart() { resetTurn(); return ports.buildPrompt(); },
+		beforeAgentStart() { resetTurn(true); return ports.buildPrompt(); },
+		beforeUnannouncedRun() { resetTurn(false); return ports.buildPrompt(); },
 		async agentEnd(ctx) {
 			const endedAt = Date.now();
 			ports.closeTurnActiveTime(endedAt);

@@ -1,4 +1,4 @@
-import { REVIEW_TEST_TEMP_ENV } from "./isolated-review-test.ts";
+import { REVIEW_TEST_IMAGE_ENV, REVIEW_TEST_TEMP_ENV } from "./isolated-review-test.ts";
 import { RUNTIME_TEST_COMMANDS_ENV, RUNTIME_TEST_ISOLATED_ENV } from "./runtime-test-check.ts";
 import { SPECIALIST_RESULT_INSTRUCTION } from "./specialist-result.ts";
 import {appendDiscoveryContext} from './file-discovery/native-context.ts';
@@ -35,7 +35,7 @@ import { buildSpecialistContextManifest, nativeSpecialistSystemPrompt } from "..
 import { extractAssertionIds } from "./return-contract.js";
 import type { NativeDispatchResult, NativeRunBase, PreparedNativeRun } from "./dispatch-native-types.ts";
 import { bindResume, type TaskResumeInput } from "./task-resume-contract.ts";
-import { confineNativeChild, type WriteIsolationRequest } from "./write-isolation.ts";
+import { OPERATOR_REVIEW_TEMP, confineNativeChild, type WriteIsolationRequest } from "./write-isolation.ts";
 import { effectiveProcessStage } from "./process-obligations.ts";
 import { stageProducerTools } from "./task-triage-stage-guard.ts";
 import { ACTIVE_CHECK_SANDBOX_REFUSAL, dispatchAccess, isInspectionAccess } from "./dispatch-access.ts";
@@ -58,6 +58,8 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
  // A read-only role running checks: shell yes, writes no (sandbox below, decision D4).
  const activeCheck = base.access?.activeCheck === true;
  const isolatedReview = activeCheck && base.access?.reviewMode === "run-checks";
+ const operatorReview = activeCheck && base.access?.reviewMode === "operator-current-state";
+ const operatorCargoIsolation = operatorReview && process.platform === "linux" && !!process.env[REVIEW_TEST_IMAGE_ENV]?.trim();
  const declaredToolList = base.access?.tools ?? state.def.tools;
  const permissions = inspection ? declaredToolList : requestedContract?.permissions ?? declaredToolList;
  const admittedCwd=ctx.cwd||process.cwd();
@@ -242,7 +244,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 		+ (stageConfirmation ? "\n\nActive exact-action confirmation: this stage run has inspection tools only. Return the full plan/review in your final response; the Hub saves that response as the stage artifact. Do not use bash, write, edit, delegate or remote execution. No stage result authorizes a later effect."
 			: inspection ? "\n\nRead-only dispatch. Inspect the supplied scope and evidence with the available tools. Return your findings through submit_result. Report checks you could not run as unverified."
 			: isolatedReview ? "\n\nRead-only independent runtime review. Run every exact declared verification command sequentially using bash. Fleet starts each one in a separate offline container. Use read, grep, find and ls to inspect files. Report any check that did not run. Return your verdict and findings through submit_result."
-   : activeCheck ? "\n\nRead-only active-check dispatch inside a write-denying sandbox. Run the requested checks with bash; writes outside the session temp and evidence directories fail by design. Do not modify files. A check that needs to write to the working tree belongs to an editor: report it as unverified and say so. Return your findings through submit_result." : "");
+   : activeCheck ? `\n\nRead-only active-check dispatch inside a write-denying sandbox. Run the requested checks with bash; the source tree is read-only. Use the writable session temp and evidence directories.${operatorReview ? " Use the launcher-provided CARGO_TARGET_DIR. On Linux, use the private writable /dev/shm provided by the launcher directly." : ""}${operatorCargoIsolation ? " Run exact declared Cargo tests directly through bash. Fleet runs them in its offline Docker test environment." : ""} Do not modify files. A check that needs to write to the working tree belongs to an editor: report it as unverified and say so. Return your findings through submit_result.` : "");
 	const thinkingLevel = deps.resolveThinkingLevel(deps.resolvedThinking(state.def, practices));
 	const wantThinking = thinkingLevel !== "off";
 	extensions.push(fileURLToPath(new URL("./specialist-result.ts", import.meta.url)));
@@ -255,6 +257,8 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 		const tempRoot = safePathWithin(base.evidenceDir, "runtime-tmp");
 		mkdirSync(artifactRoot, { recursive: true, mode: 0o700 });
 		mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
+		const cargoTarget = operatorReview ? joinPath(tempRoot, "cargo-target") : undefined;
+		if (cargoTarget) mkdirSync(cargoTarget, { mode: 0o700, recursive: true });
 		writeIsolation = {
 			enabled: true,
 			cwd: ctx.cwd || process.cwd(),
@@ -262,13 +266,15 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 			runtimePaths: [base.evidenceDir],
 			artifactPaths: [artifactRoot],
 			tempPaths: [tempRoot],
+			privateSharedMemory: operatorReview && process.platform === "linux",
 			...piStateGrants(ctx.cwd || process.cwd()),
 		};
 		writeIsolationPolicy = confineNativeChild(writeIsolation);
 		if (!writeIsolationPolicy.applied) return base.finishRun(`Write isolation refused: ${writeIsolationPolicy.reason ?? "native backend unavailable"}. No unsandboxed child was started.${activeCheck ? ` ${ACTIVE_CHECK_SANDBOX_REFUSAL}` : ""}`, 1);
 		writeIsolation.backend = writeIsolationPolicy.mechanism;
 		writeIsolation.backendPath = writeIsolationPolicy.command;
-		delegateEnv = { ...delegateEnv, TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot, ...(isolatedReview ? { [REVIEW_TEST_TEMP_ENV]: tempRoot } : {}) };
+		const childTemp = writeIsolation.privateSharedMemory ? OPERATOR_REVIEW_TEMP : tempRoot;
+		delegateEnv = { ...delegateEnv, TMPDIR: childTemp, TMP: childTemp, TEMP: childTemp, ...(isolatedReview || operatorCargoIsolation ? { [REVIEW_TEST_TEMP_ENV]: tempRoot } : {}), ...(cargoTarget ? { CARGO_TARGET_DIR: cargoTarget } : {}) };
 	}
 	if (base.activeProfileSnapshot) delegateEnv = { ...delegateEnv, [PROFILE_ENV]: JSON.stringify(base.activeProfileSnapshot) };
 
@@ -326,7 +332,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 		extensions,
 		delegateEnv: {
 			...delegateEnv,
-   [RUNTIME_TEST_ISOLATED_ENV]: isolatedReview ? "1" : "0",
+   [RUNTIME_TEST_ISOLATED_ENV]: isolatedReview ? "1" : operatorCargoIsolation ? "cargo" : "0",
    [RUNTIME_TEST_COMMANDS_ENV]: JSON.stringify(requestedContract?.declaredChecks ?? []),
 			...(boundedOutput ? { [BOUNDED_OUTPUT_DIR_ENV]: safePathWithin(base.evidenceDir, "bounded-output") } : {}),
 			...(deterministicTools ? { [FILESYSTEM_SESSION_DIR_ENV]: base.sessionDir } : {}),

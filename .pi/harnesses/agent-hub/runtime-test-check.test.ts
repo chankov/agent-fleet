@@ -224,3 +224,19 @@ test('declared cargo preflight sees child cwd and PATH, never replays setup or m
  assert.equal(fs.readFileSync(join(root,'attempt'),'utf8'),join(root,'privatale-cli')+'\n');
  assert.equal(fs.readFileSync(join(root,'calls'),'utf8'),'setup\nsetup\n');
 });
+
+
+test('operator review routes only declared Cargo tests to the isolated launcher without a native fallback', async () => {
+ const cargo = 'cd privatale-cli && cargo test --locked --offline -p privatale-cli --test cli offline_module';
+ let nativeCalls = 0;
+ const createTool = (_cwd: string, options: any) => ({ execute: (_id: string, params: any) =>
+  options.operations.exec(params.command, '', { onData() {} }) });
+ const execute = instrumentBash(createTool, { exec: async () => { nativeCalls++; return { exitCode: 0 }; } }, process.cwd(), () => 'revision', {
+  isolated: { image: '', tempRoot: '', scopes: [] }, isolatedCargoOnly: true, declaredChecks: [cargo],
+ });
+ const refused = await execute('cargo', { command: cargo }, undefined, undefined);
+ assert.equal(refused.details.runtimeTest.notRunReason, 'isolation_unavailable');
+ assert.equal(nativeCalls, 0);
+ await execute('inspection', { command: 'stat -c %a /dev/shm' }, undefined, undefined);
+ assert.equal(nativeCalls, 1);
+});

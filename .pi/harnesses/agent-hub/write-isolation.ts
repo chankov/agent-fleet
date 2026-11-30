@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { accessSync, existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 import { constants } from "node:fs";
 
@@ -15,6 +15,8 @@ export interface WriteIsolationRequest {
 	runtimePaths?: string[];
 	artifactPaths?: string[];
 	tempPaths?: string[];
+	/** Linux native acceptance checks need their own shared-memory filesystem. */
+	privateSharedMemory?: boolean;
 	/**
 	 * Directories where Pi creates `<file>.lock` directories beside its state files
 	 * (its agent directory and the project `.pi`). New entries may be created there;
@@ -52,6 +54,8 @@ export interface WriteIsolationResult extends WriteIsolationPolicy {
 	/** Directories where only new entries (Pi lock directories) are writable. */
 	lockDirectories?: string[];
 }
+
+export const OPERATOR_REVIEW_TEMP = "/.agent-fleet-review-tmp";
 
 const GLOB_META = /[*?\[\]{}!]/;
 
@@ -179,6 +183,20 @@ function seatbeltProfile(files: string[], directories: string[], lockDirectories
 	].join("\n");
 }
 
+/** Keep host content read-only while giving the namespace its own trusted path ancestors. */
+function operatorReviewRootArgs(): string[] {
+	const args = ["--perms", "0755", "--tmpfs", "/"];
+	for (const entry of readdirSync("/")) {
+		if (entry === "dev" || `/${entry}` === OPERATOR_REVIEW_TEMP) continue;
+		const path = `/${entry}`;
+		if (lstatSync(path).isSymbolicLink()) args.push("--symlink", readlinkSync(path), path);
+		else args.push("--ro-bind", path, path);
+	}
+	return [...args, "--dev", "/dev",
+		"--size", "67108864", "--perms", "0700", "--tmpfs", "/dev/shm",
+		"--size", "268435456", "--perms", "0700", "--tmpfs", OPERATOR_REVIEW_TEMP];
+}
+
 export function confineNativeChild(input: WriteIsolationRequest): WriteIsolationResult {
 	const base = policyFor(input);
 	const command = input.command ?? "pi";
@@ -202,7 +220,13 @@ export function confineNativeChild(input: WriteIsolationRequest): WriteIsolation
 	const backendPath = input.backendPath ?? findExecutable(selected === "bubblewrap" ? "bwrap" : "sandbox-exec");
 	if (!backendPath) return { ...base, applied: false, failClosed: true, reason: `${selected} backend unavailable; refusing unsandboxed execution`, cwd };
 	if (selected === "bubblewrap") {
-		const deviceArgs = ["/dev/null", "/dev/tty"].filter(path => { try { accessSync(path); return true; } catch { return false; } }).flatMap(path => ["--dev-bind", path, path]);
+		let rootArgs: string[];
+		try {
+			rootArgs = input.privateSharedMemory ? operatorReviewRootArgs() : ["--ro-bind", "/", "/",
+				...["/dev/null", "/dev/tty"].filter(path => { try { accessSync(path); return true; } catch { return false; } }).flatMap(path => ["--dev-bind", path, path])];
+		} catch (error) {
+			return { ...base, applied: false, failClosed: true, reason: `cannot prepare native review root: ${error instanceof Error ? error.message : String(error)}`, cwd };
+		}
 		// Order matters: a later mount wins for its subtree. Lock directories become
 		// writable for new entries, their existing entries go back to read-only, then
 		// Pi state files and finally the approved grants (which may lie inside them).
@@ -219,7 +243,9 @@ export function confineNativeChild(input: WriteIsolationRequest): WriteIsolation
 			...base, applied: true, failClosed: true, command: backendPath,
 			// Do not use bwrap --new-session: the Hub deliberately owns one detached
 			// process group so its existing cancellation cascade reaches descendants.
-			args: ["--die-with-parent", "--ro-bind", "/", "/", ...deviceArgs, ...lockBinds, ...binds, "--chdir", cwd, "--", command, ...originalArgs],
+			args: ["--die-with-parent", ...rootArgs, ...lockBinds, ...binds,
+				...(input.privateSharedMemory ? ["--remount-ro", "/dev", "--remount-ro", "/"] : []),
+				"--chdir", cwd, "--", command, ...originalArgs],
 			cwd, env: input.env, writableFiles: [...approved.files, ...locks.stateFiles], writableDirectories: approved.directories, lockDirectories: locks.directories,
 		};
 	}

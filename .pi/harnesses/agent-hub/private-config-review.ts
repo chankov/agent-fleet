@@ -6,7 +6,7 @@ import { receiptDeclarationHash, runtimeReceiptEvidenceCurrent } from './runtime
 import type { ProcessObligationState } from './process-obligations.ts';
 import { affirmativeReviewVerdict } from './review-verdict.ts';
 import { countReviewFindings } from './review-findings.js';
-import { reviewMayClose } from './orchestration-activation.ts';
+import { reviewMayClose, scopedRegressionCoverage } from './orchestration-activation.ts';
 import { persistOperatorStateProof, type OperatorEvidenceWriter } from './operator-current-state.ts';
 import { worktreeRevision } from './scope-gate.js';
 import { capturePrivateConfig, privateConfigRevision, type PrivateConfigBinding } from './private-config-current-state.ts';
@@ -83,7 +83,7 @@ export function finishPrivateConfigReview(input: {
   && requirements.every((r: any) => ['test', 'code-grep'].includes(r.tag) && r.status === 'passed' && r.evidenceRefs?.length)
   && checks.length > 0 && checks.every((c: any) => c.producer === 'runtime' && c.status === 'passed'
    && input.anchored.some(a => a.captureId === input.binding.captureId && a.originDispatchId === input.dispatchId && a.check.evidenceRef === c.evidenceRef))
-  && reviewMayClose({ revision: input.revision, scope: input.binding.sources, output: input.output, evidenceRef: input.returnPath ?? undefined, declared: true, wide: true });
+  && reviewMayClose({ revision: input.revision, scope: input.binding.sources, output: input.output, evidenceRef: input.returnPath ?? undefined, declared: true, wide: true, coverage: scopedRegressionCoverage(input.verification) });
  if (!ready) return result;
  try {
   const current = () => input.stillCurrent() && privateConfigRevision(input.cwd, worktreeRevision(input.cwd, []), input.binding) === input.beforeRevision;

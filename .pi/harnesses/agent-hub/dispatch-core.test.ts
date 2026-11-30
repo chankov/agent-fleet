@@ -202,7 +202,7 @@ test("the reviewer role launches with inspection tools, runs checks only in the 
 	const contract = { taskId: "audit", instructions: "review", scope: [], permissions: ["read", "bash", "edit"], model: "provider/model" };
 	const state = { ...nativeState(), def, sessionFile: join(root, "old.json"), resumeContract: bindResume(contract) };
 	writeFileSync(state.sessionFile, "{}\n");
-	const launches: Array<{ tools: string; extensions: string[]; resume: boolean; writeIsolation?: { enabled: boolean; allowlist: string[] } }> = [];
+	const launches: Array<{ tools: string; extensions: string[]; resume: boolean; env?: Record<string, string>; writeIsolation?: { enabled: boolean; allowlist: string[]; privateSharedMemory?: boolean; tempPaths?: string[] } }> = [];
 	const notices: string[] = [];
 	let comsCalls = 0;
 	let peers: Array<{ name: string; read_only?: boolean }> = [{ name: def.name }];
@@ -244,6 +244,20 @@ test("the reviewer role launches with inspection tools, runs checks only in the 
 	assert.equal(launches[1].writeIsolation?.enabled, true, "a read-only active check is always sandboxed");
 	assert.deepEqual(launches[1].writeIsolation?.allowlist, [], "the declared scope never becomes a write grant for a reader");
 	assert.equal(comsCalls, 0);
+	assert.equal(launches[1].writeIsolation?.privateSharedMemory, false);
+	const previousImage = process.env.AGENT_FLEET_REVIEW_TEST_IMAGE;
+	process.env.AGENT_FLEET_REVIEW_TEST_IMAGE = "local-review-image";
+	const acceptance = await native.dispatchAgent(def.name, "verify operator state", ctx, [], ["src"], undefined, "native", false, undefined, [], dispatchAccess(def, "operator-current-state")).finally(() => {
+		if (previousImage === undefined) delete process.env.AGENT_FLEET_REVIEW_TEST_IMAGE;
+		else process.env.AGENT_FLEET_REVIEW_TEST_IMAGE = previousImage;
+	});
+	assert.equal(launches[2].env?.AGENT_FLEET_RUNTIME_TEST_ISOLATED, process.platform === "linux" ? "cargo" : "0");
+	assert.equal(acceptance.exitCode, 0, acceptance.output);
+	assert.deepEqual(launches[2].writeIsolation?.allowlist, []);
+	assert.equal(launches[2].writeIsolation?.privateSharedMemory, process.platform === "linux");
+	assert.ok(launches[2].env?.TMPDIR);
+	assert.equal(launches[2].env?.CARGO_TARGET_DIR, join(launches[2].writeIsolation!.tempPaths![0], "cargo-target"));
+	if (process.platform === "linux") assert.equal(launches[2].env?.TMPDIR, "/.agent-fleet-review-tmp");
 	// A peer that declares enforced read-only tools may take inspection work.
 	peers = [{ name: def.name, read_only: true }];
 	for (const backend of ["auto", "coms"] as const) {
@@ -251,7 +265,7 @@ test("the reviewer role launches with inspection tools, runs checks only in the 
 		assert.equal(peer.output, "remote");
 	}
 	assert.equal(comsCalls, 2);
-	assert.equal(launches.length, 2);
+	assert.equal(launches.length, 3);
 });
 
 test("self-review is decided before start: an auto route takes a native reviewer, an explicit or required coms route is refused, another peer runs", async () => {
