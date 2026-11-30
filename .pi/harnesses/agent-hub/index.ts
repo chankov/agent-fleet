@@ -202,7 +202,8 @@ import { createAgentStateFactory } from "./context/agent-state.ts";
 import { createBudgetContext, createSessionTotals, freshTurnReport, type TurnReport } from "./context/budgets.ts";
 import { createAssertionsArtifactsContext, type Assertion, type InputArtifactPreview } from "./context/assertions-artifacts.ts";
 import { ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot, bootstrapLegacyAssertionLedger, restoreAssertionLedger } from "./context/assertion-journal.ts";
-import { createGoalController, createGoalLoop, createGoalStore, goalAfterLedgerChange, goalAfterTaskChange, goalProposalSource, isLiveGoal, operatorPause, type GoalLoopState } from "./goal-runtime.ts";
+import { createGoalController, createGoalLoop, createGoalStore, goalAfterLedgerChange, goalAfterTaskChange, goalProposalSource, isLiveGoal, operatorPause, type GoalLoopState, type GoalTaskBegin, type GoalTaskBegun } from "./goal-runtime.ts";
+import { GOAL_TRANSITION_ENTRY, GOAL_TRANSITION_SCHEMA, projectTaskTransition, type GoalTransition } from "./goal-transition.ts";
 import { registerGoalTools } from "./tools/goal.ts";
 import { goalRequestText, registerGoalCommand } from "./commands/goal.ts";
 import { evaluateGoal, goalFingerprint, type GoalEvaluation, type GoalRecord } from "./goal.ts";
@@ -520,11 +521,14 @@ export default function (pi: ExtensionAPI) {
 	// Why the last tree restore did not finish, or null. Pi had already moved the leaf, so the
 	// Hub's state may mix two branches: dependent effects stay refused until a restore succeeds.
 	let treeRestoreFailure: string | null = null;
+	// Why the switch to a confirmed new goal's task did not finish after its record was written, or null.
+	// The record is authoritative: dependent effects stay refused until a resume or a tree move restores it.
+	let goalSwitchFailure: string | null = null;
 	let pendingTaskTransition = false;
 	let transitionDiversions = 0;
 	let transitionHintDelivered = false;
 	let transitionBatchRefused = false;
-	const processBlock = () => treeRestoreFailure ? { reason: "process_state_corrupt", message: `The Hub did not finish restoring its state from this branch of the session tree (${treeRestoreFailure}); dependent effects remain refused. Ask the human to move in the tree again or resume the session. Never edit session JSONL or reset obligations.` } : processPersistenceBlocked ? { reason: "process_state_corrupt", message: "Process persistence is blocked; dependent effects remain refused. Ask the human to run /af-task-triage-recover for a checked in-session append/readback; if it refuses, inspect or resume a valid session. Never edit session JSONL or reset obligations." } : pendingTaskTransition ? { reason: "task_transition_pending", message: taskTransitionRecoveryHint } : null;
+	const processBlock = () => treeRestoreFailure ? { reason: "process_state_corrupt", message: `The Hub did not finish restoring its state from this branch of the session tree (${treeRestoreFailure}); dependent effects remain refused. Ask the human to move in the tree again or resume the session. Never edit session JSONL or reset obligations.` } : goalSwitchFailure ? { reason: "process_state_corrupt", message: `The Hub recorded a confirmed new goal and its task but did not finish switching to them (${goalSwitchFailure}); dependent effects remain refused. Ask the human to resume the session or move in the tree, which restores the new task from its record. Never edit session JSONL or reset obligations.` } : processPersistenceBlocked ? { reason: "process_state_corrupt", message: "Process persistence is blocked; dependent effects remain refused. Ask the human to run /af-task-triage-recover for a checked in-session append/readback; if it refuses, inspect or resume a valid session. Never edit session JSONL or reset obligations." } : pendingTaskTransition ? { reason: "task_transition_pending", message: taskTransitionRecoveryHint } : null;
 	const persistProcessVerdict = (state: ProcessObligationState, verdict: ProcessVerdict) => {
 		try { pi.appendEntry("agent-hub-process-state", processAuditRecord(state, verdict)); }
 		catch { processPersistenceBlocked = true; }
@@ -674,7 +678,7 @@ export default function (pi: ExtensionAPI) {
 		ledgerRestoreDiagnostic = null;
 	}
 	/** Runs after the recovery guard established the authoritative task identity. */
-	function restoreAssertionLedgerForSession(ctx: ExtensionContext, trusted: { recovery: boolean; identity: boolean }): string | null {
+	function restoreAssertionLedgerForSession(trusted: { recovery: boolean; identity: boolean }, branch: readonly unknown[]): string | null {
 		assertions = []; ledgerRestoreDiagnostic = null; ledgerPersistenceFence = null;
 		const next = "Re-declare the same sourced assertions with set_assertions for this same task; do not open a new task or reset.";
 		if (!trusted.recovery || !trusted.identity) {
@@ -683,8 +687,7 @@ export default function (pi: ExtensionAPI) {
 			ledgerRestoreDiagnostic = `The assertion ledger was not restored because the task identity could not be established (${cause}). Ledger changes are refused until the session's recovery entries are repaired and the session is resumed; do not re-declare under this identity, open a new task or reset.`;
 			return ledgerRestoreDiagnostic;
 		}
-		// The current leaf only: sibling branches and summarized model context are not authority.
-		const branch = ctx.sessionManager.getBranch?.() ?? [];
+		// The current leaf only (read through the latest goal transition): sibling branches and summarized model context are not authority.
 		const restored = restoreAssertionLedger(branch, noProgress.taskId());
 		if (restored.status !== "none") { assertions = restored.assertions; ledgerRestoreDiagnostic = restored.diagnostic ?? null; return ledgerRestoreDiagnostic; }
 		const legacy = bootstrapLegacyAssertionLedger(branch);
@@ -1367,12 +1370,68 @@ export default function (pi: ExtensionAPI) {
 		blocked: () => provisionalCapabilityRefusal("fleet")?.content[0]?.text ?? null,
 		run: (params, ctx, onProgress) => withProfileWork(() => runAfDebate({ ...params, ...hubDebatePorts(ctx, "debate_panel"), selectHint: DEBATE_PANEL_SELECT, roundsHint: DEBATE_PANEL_ROUNDS, onProgress })),
 	});
+	/**
+	 * A confirmed new goal starts a new task (goal-transition.ts): one journal entry, then the
+	 * in-memory switch. A failed entry changes nothing. A failed switch after it leaves dependent
+	 * work refused until a resume or a /tree move restores the new task from that entry.
+	 */
+	async function beginGoalTask(input: GoalTaskBegin, ctx: ExtensionContext, signal: AbortSignal): Promise<GoalTaskBegun> {
+		const newTaskId = input.goal.taskId, at = Date.now(), generation = journalGeneration;
+		// The pending input belongs to the new task: the human just confirmed the switch, so triage binds it there.
+		let bound: Awaited<ReturnType<NonNullable<typeof taskTriage>["bindInput"]>> = null;
+		if (pendingTaskTransition && taskTriage) {
+			try { bound = await taskTriage.bindInput(newTaskId, true); } catch { bound = null; }
+			if (!bound) { taskTriage.restore(journalEntries(ctx)); return { ok: false, reason: "task_triage_unbound", message: "The pending input could not be evaluated for the new task, so no goal was set and nothing changed. Try again, or ask the human to run /af-task-triage-recover." }; }
+			if (signal.aborted || generation !== journalGeneration || noProgress.taskId() !== input.oldTaskId) { taskTriage.restore(journalEntries(ctx)); return { ok: false, reason: "cancelled", message: "The session moved while the new task was prepared; no goal was set." }; }
+		}
+		const state = bound ? applyTaskTriageAdditions(createProcessState(), bound.assessment, { taskId: newTaskId, evaluationId: bound.evaluationId, inputRevision: bound.revision }) : createProcessState();
+		const transition: GoalTransition = {
+			schema: GOAL_TRANSITION_SCHEMA, oldTaskId: input.oldTaskId, newTaskId, reason: "new_goal",
+			closedObligations: [...input.closedObligations], carried: [...input.carried], replacedGoalId: input.replaced?.goalId ?? null,
+			goal: input.goal, ledger: assertionLedgerSnapshot(newTaskId, input.assertions),
+			process: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, currentRevision: currentProcessRevision, budgetTier: DEFAULT_TASK_TIER, privateUse: privateProofUse() })),
+			at,
+		};
+		try { pi.appendEntry(GOAL_TRANSITION_ENTRY, transition); }
+		catch (error) {
+			if (bound) taskTriage?.restore(journalEntries(ctx));
+			return { ok: false, reason: "goal_persistence_failed", message: `The new goal and task could not be saved to the session journal (${error instanceof Error ? error.message : String(error)}); nothing changed.` };
+		}
+		try {
+			pendingTaskTransition = false; transitionDiversions = 0; transitionHintDelivered = false; transitionBatchRefused = false;
+			processState = state;
+			taskIdentityReset.run(newTaskId, () => resetTaskWindow(null, at, true, hubTaskText ?? ""));
+			bindSemanticScope(newTaskId, hubTaskText ? createHash("sha256").update(hubTaskText).digest("hex") : "");
+			taskTriage?.retirePredecessor(bound);
+			assertions = input.assertions.map(a => ({ ...a, ...(a.criticalConditions ? { criticalConditions: [...a.criticalConditions] } : {}) }));
+			ledgerRestoreDiagnostic = null;
+			persistAssertions(); updateAssertionStatus();
+			goalStore.adoptRecorded(input.goal);
+			updateModeStatus();
+			return { ok: true, goal: goalStore.current()! };
+		} catch (error) {
+			const reason = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").slice(0, 300);
+			goalSwitchFailure = reason;
+			ledgerPersistenceFence = `the new goal's task was recorded but not applied (${reason})`;
+			return { ok: false, reason: "transition_apply_failed", message: `The new goal and task were recorded, but the Hub could not switch to them (${reason}). Dependent work stays refused until the session is resumed or the human moves in /tree, which restores them.` };
+		}
+	}
 	const goalController = createGoalController({
 		store: goalStore, taskId: () => noProgress.taskId(), assertions: () => assertions, language: () => userLanguage,
 		ask: (id, question, askCtx, signal) => requestRuntimeAsk(pi.events, id, question, askCtx, signal),
 		startWait: id => executionHistory.startAskUser(id),
 		endWait: (id, sameTask) => { const wait = executionHistory.endAskUser(id, Date.now()); if (sameTask && wait > 0) taskClock = addTaskClockWait(taskClock, wait); },
 		blocked: () => ledgerPersistenceFence ? { reason: "task_identity_unestablished", message: `the task identity is not established (${ledgerPersistenceFence}); repair the session recovery entries first.` } : processBlock(),
+		// A pending task transition does not hold a new goal back: the switch binds that input to the new task.
+		transitionBlocked: () => ledgerPersistenceFence ? { reason: "task_identity_unestablished", message: `the task identity is not established (${ledgerPersistenceFence}); repair the session recovery entries first.` } : treeRestoreFailure || goalSwitchFailure || processPersistenceBlocked ? processBlock() : null,
+		inFlight: () => {
+			const agents = [...agentStates.values()].filter(state => state.status === "running").length, research = [...researchStates.values()].filter(state => state.status === "running").length, panels = profileWorkInFlight();
+			const busy = [agents ? `${agents} specialist${agents === 1 ? "" : "s"}` : "", research ? `${research} research job${research === 1 ? "" : "s"}` : "", panels ? `${panels} panel${panels === 1 ? "" : "s"}` : ""].filter(Boolean);
+			return busy.length ? `${busy.join(", ")} of the current task ${busy.length === 1 && (agents + research + panels) === 1 ? "is" : "are"} still running.` : null;
+		},
+		openObligations: () => processOpenObligations(processState, currentProcessRevision, privateProofUse()),
+		revision: () => { try { const cwd = currentCtx?.cwd || process.cwd(); return revisionOf(cwd, revisionScopes(cwd, processState.changedFiles)); } catch { return null; } },
+		beginTask: beginGoalTask, newTaskId: () => crypto.randomUUID(),
 		leaseVerification: () => { goalLeaseTaskId = noProgress.taskId(); workModePolicy.refreshCapabilities(); applyWorkModeTools(); },
 		generation: () => journalGeneration,
 		newId: () => crypto.randomUUID(), now: () => Date.now(),
@@ -1382,14 +1441,14 @@ export default function (pi: ExtensionAPI) {
 	// other: reuse one revision scan until a tool runs or the inputs change.
 	let goalStateMemo: { at: number; key: readonly unknown[]; state: GoalLoopState } | null = null;
 	function goalState(fresh = false): GoalLoopState {
-		const key = [assertions, processState, noProgress.taskId(), pendingTaskTransition, processPersistenceBlocked, treeRestoreFailure, currentCtx?.cwd], now = Date.now();
+		const key = [assertions, processState, noProgress.taskId(), pendingTaskTransition, processPersistenceBlocked, treeRestoreFailure, goalSwitchFailure, currentCtx?.cwd], now = Date.now();
 		if (!fresh && goalStateMemo && now - goalStateMemo.at < 1000 && goalStateMemo.key.every((value, i) => value === key[i])) return goalStateMemo.state;
 		const cwd = currentCtx?.cwd || process.cwd();
 		let revision: string;
 		try { revision = revisionOf(cwd, revisionScopes(cwd, processState.changedFiles)); } catch { revision = "unavailable"; }
 		const verdict = evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() });
 		const evaluation = evaluateGoal({ assertions, verdict, taskId: noProgress.taskId(), revision,
-			runtimeBlocks: [...(processPersistenceBlocked || treeRestoreFailure ? ["process_persistence_blocked"] : []), ...(pendingTaskTransition ? ["task_transition_pending"] : [])] });
+			runtimeBlocks: [...(processPersistenceBlocked || treeRestoreFailure || goalSwitchFailure ? ["process_persistence_blocked"] : []), ...(pendingTaskTransition ? ["task_transition_pending"] : [])] });
 		const state = { evaluation, verdict, fingerprint: goalFingerprint(evaluation.rows, verdict, revision), revisionObservable: !!revision && revision !== "unavailable" };
 		goalStateMemo = { at: now, key, state };
 		return state;
@@ -1398,6 +1457,7 @@ export default function (pi: ExtensionAPI) {
 	/** Holds the goal must not continue past; each names what lifts it. */
 	function goalBlock(): { reason: string; detail: string } | null {
 		if (treeRestoreFailure) return { reason: "tree_restore_incomplete", detail: `The Hub did not finish restoring its state from this branch (${treeRestoreFailure}); move in the tree again or resume the session, then /af-goal resume.` };
+		if (goalSwitchFailure) return { reason: "goal_switch_incomplete", detail: `The Hub recorded the new goal's task but did not finish switching to it (${goalSwitchFailure}); resume the session or move in the tree, then /af-goal resume.` };
 		if (ledgerPersistenceFence) return { reason: "task_identity_unestablished", detail: `The task identity is not established (${ledgerPersistenceFence}); repair the session recovery entries, then /af-goal resume.` };
 		if (processPersistenceBlocked) return { reason: "process_state_corrupt", detail: "Process persistence is blocked; run /af-task-triage-recover, then /af-goal resume." };
 		if (pendingTaskTransition) return { reason: "task_transition_pending", detail: "A task transition is pending: the operator must bind it with set_task_tier first. Then /af-goal resume." };
@@ -1453,10 +1513,14 @@ export default function (pi: ExtensionAPI) {
 	let goalWatchdogTurn = false;
 	registerGoalTools(pi, {
 		// The source comes from what started the turn, never from the tool's arguments.
-		propose: async (condition, ctx, signal) => {
+		propose: async ({ condition, checklist }, ctx, signal) => {
 			const origin = goalProposalSource({ watchdogTurn: goalWatchdogTurn, inbound: coms.servingInbound });
 			if ("refused" in origin) return { status: "refused", reason: "watchdog_turn", message: origin.refused };
-			return goalController.propose({ condition, source: origin.source }, ctx, signal);
+			if (checklist === undefined) return goalController.propose({ condition, source: origin.source }, ctx, signal);
+			// The same rules as set_assertions: every row names its source.
+			const verdict = validateAssertionBatch(checklist);
+			if (!verdict.ok) return { status: "refused", reason: "invalid_checklist", message: `No goal was proposed: ${verdict.refusal!.replace(/^Ledger unchanged: /, "")}` };
+			return goalController.propose({ condition, source: origin.source, checklist: verdict.assertions.map(a => ({ ...a, status: "open" as const })) }, ctx, signal);
 		},
 		pause: reason => operatorPause(goalStore, noProgress.taskId(), reason, Date.now()),
 	});
@@ -1570,7 +1634,7 @@ export default function (pi: ExtensionAPI) {
 				const recovered = recoverTaskTriageProcessState({ state: processState, current: taskTriage?.current ? { taskId: taskTriage.current.taskId, evaluationId: taskTriage.current.evaluationId, inputRevision: taskTriage.current.revision, assessment: taskTriage.current.assessment } : null,
 					taskId: noProgress.taskId(), budgetTier: taskTier ?? DEFAULT_TASK_TIER,
 					append: record => pi.appendEntry("agent-hub-process-state", record),
-					entries: () => currentCtx ? journalEntries(currentCtx) : [],
+					entries: () => currentCtx ? projectTaskTransition(journalEntries(currentCtx)).entries : [],
 				});
 				processState = recovered;
 				processPersistenceBlocked = false;
@@ -2031,7 +2095,9 @@ export default function (pi: ExtensionAPI) {
 		// so the model can still call set_task_tier. Abort only a later step that ignores the hint; terminate
 		// alone cannot stop siblings whose calls already returned.
 		const statusRead = block?.reason === "task_transition_pending" && event.toolName === "get_assertions";
-		if (block && !statusRead && toolName !== "set_task_tier" && toolName !== "ask_user") {
+		// A new goal resolves a pending transition itself: the human's one confirmation binds the input to the goal's new task.
+		const goalProposal = block?.reason === "task_transition_pending" && toolName === "propose_goal";
+		if (block && !statusRead && !goalProposal && toolName !== "set_task_tier" && toolName !== "ask_user") {
 			const decision = transitionToolDecision(transitionHintDelivered, transitionDiversions, block.message);
 			transitionDiversions = decision.nextCount;
 			transitionBatchRefused = true;
@@ -2150,7 +2216,7 @@ export default function (pi: ExtensionAPI) {
 		const names = new Set(Array.from(agentStates.values(), s => s.def.name.toLowerCase()));
 		const missingRoles = missingProcessRoleRecoveryHints(processState, names, currentProcessRevision);
 		const additions = activeAdditionRecoveryHints(processState, noProgress.taskId(), taskTriage?.current?.revision);
-		return { systemPrompt: `${built.systemPrompt}\n\nTask-triage (experimental, uncertain): ${JSON.stringify(taskTriage?.status ?? { status: "skipped", detail: "consumer_off" })}. This does not change budget or authorize effects.${processPersistenceBlocked || treeRestoreFailure ? ` BLOCKED: ${processBlock()!.message}` : pendingTaskTransition ? ` ${taskTransitionPromptNotice}` : ""}${missingRoles ? ` ${missingRoles} Never auto-raise tier or substitute an unrelated role.` : ""}${additions ? ` ${additions}` : ""}` };
+		return { systemPrompt: `${built.systemPrompt}\n\nTask-triage (experimental, uncertain): ${JSON.stringify(taskTriage?.status ?? { status: "skipped", detail: "consumer_off" })}. This does not change budget or authorize effects.${processPersistenceBlocked || treeRestoreFailure || goalSwitchFailure ? ` BLOCKED: ${processBlock()!.message}` : pendingTaskTransition ? ` ${taskTransitionPromptNotice}` : ""}${missingRoles ? ` ${missingRoles} Never auto-raise tier or substitute an unrelated role.` : ""}${additions ? ` ${additions}` : ""}` };
 	}
 
 	const turnHandlers = createTurnLifecycleHandlers({
@@ -2276,7 +2342,7 @@ export default function (pi: ExtensionAPI) {
 		// A goal continuation submitted during the compaction was refused before input;
 		// outside agent_settled nothing else evaluates the goal afterwards.
 		goalLoop.compacted(ctx, event.willRetry === true);
-        noProgress.compact(journalEntries(ctx));
+        noProgress.compact(projectTaskTransition(journalEntries(ctx)).entries);
 		if (!processPersistenceBlocked) persistProcessVerdict(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() }));
 		const result = toolCatalogRuntime.compact({
 			mode: getWorkMode(), getEffectiveTools: () => pi.getActiveTools(),
@@ -2333,7 +2399,9 @@ export default function (pi: ExtensionAPI) {
 	 * process state, recovery history, tier, accepted input, ledger, goal, damage guard,
 	 * tool catalog. `sessionEntries` is the branch as it stood when the restore began.
 	 */
-	async function restoreJournalState(_ctx: ExtensionContext, sessionEntries: unknown[], cause: "start" | "tree"): Promise<{ recoveryRestored: boolean }> {
+	async function restoreJournalState(_ctx: ExtensionContext, branchEntries: unknown[], cause: "start" | "tree"): Promise<{ recoveryRestored: boolean }> {
+		// A confirmed new goal started a new task: read the branch through that record (goal-transition.ts).
+		const view = projectTaskTransition(branchEntries), sessionEntries = view.entries;
 		// Every installed dispatchable role is on the roster from session start; there
 		// are no teams to restore (D7). Parallel instances join on demand. The rest of
 		// this phase restores process state, recovery, the ledger and the tool catalog.
@@ -2344,7 +2412,7 @@ export default function (pi: ExtensionAPI) {
 		transitionDiversions = 0;
 		transitionHintDelivered = false;
 		transitionBatchRefused = false;
-		try { processState = latestProcessState(sessionEntries); processPersistenceBlocked = restoredTransition === "corrupt"; }
+		try { processState = latestProcessState(sessionEntries); processPersistenceBlocked = restoredTransition === "corrupt" || view.corrupt; }
 		catch { processState = createProcessState(); processPersistenceBlocked = true; }
 		taskTriage?.restore(sessionEntries);
 		const savedTaskIds = new Set(processState.additions?.map(addition => addition.taskId));
@@ -2362,10 +2430,10 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (recoveryRestored && !identityConflict && !processPersistenceBlocked) restoredTaskInput = latestAcceptedTaskInput(sessionEntries);
 		// The acceptance ledger follows the task identity it was saved under, never a newer evidence directory.
-		const ledgerNotice = restoreAssertionLedgerForSession(_ctx, { recovery: recoveryRestored, identity: !identityConflict });
+		const ledgerNotice = restoreAssertionLedgerForSession({ recovery: recoveryRestored, identity: !identityConflict && !view.corrupt }, sessionEntries);
 		persistAssertions(); updateAssertionStatus();
 		// The goal follows the same task identity as the ledger; an untrusted identity restores none.
-		const goalNotice = recoveryRestored && !identityConflict ? goalStore.restore(sessionEntries, noProgress.taskId(), cause === "tree" ? "You moved in the session tree; run /af-goal resume to continue on this branch." : undefined) : (goalStore.reset(), null);
+		const goalNotice = recoveryRestored && !identityConflict && !view.corrupt ? goalStore.restore(sessionEntries, noProgress.taskId(), cause === "tree" ? "You moved in the session tree; run /af-goal resume to continue on this branch." : undefined) : (goalStore.reset(), null);
 		if (goalNotice) { try { _ctx.ui?.notify?.(goalNotice, 'warning'); } catch { /* the goal is simply absent */ } }
 		if (ledgerNotice) { try { _ctx.ui?.notify?.(ledgerNotice, 'warning'); } catch { /* get_assertions repeats it */ } }
 		await configureDamageGuardHub(pi, { snapshot: system1Snapshot, service: watchdogSystem1?.sharedService, ctx: _ctx, taskId: () => noProgress.taskId(), childAuthority: { taskToken: () => noProgress.taskToken(), admit: () => !processBlock() } });
@@ -2389,7 +2457,7 @@ export default function (pi: ExtensionAPI) {
 	}
 	/** The saved capability packs of the branch, then the tool loadout they imply. */
 	function restoreCapabilityState(entries: unknown[]): void {
-		const persistedCapabilities = latestPersistedCapabilityState(entries);
+		const persistedCapabilities = latestPersistedCapabilityState(projectTaskTransition(entries).entries);
 		workModePolicy.restoreCapabilities({ taskPacks: persistedCapabilities?.taskPacks ?? [], provisional: persistedCapabilities?.provisional ?? [], confirmation: persistedCapabilities?.confirmation ?? {} });
 		capabilityPersistenceHeld = false;
 		resolveIncomingCapabilities("");
@@ -2404,7 +2472,7 @@ export default function (pi: ExtensionAPI) {
 	 */
 	async function restoreBranch(ctx: ExtensionContext): Promise<void> {
 		const entries = journalEntries(ctx);
-		journalGeneration++; treeRestoreFailure = null; capabilityPersistenceHeld = true;
+		journalGeneration++; treeRestoreFailure = null; goalSwitchFailure = null; capabilityPersistenceHeld = true;
 		await resetDamageGuardHub(pi);
 		pressureLifecycle.reset(ctx);
 		// Pi restored the destination's tool loadout before session_tree, as it does on a resume.
@@ -2425,7 +2493,7 @@ export default function (pi: ExtensionAPI) {
 	registerSessionOrchestration(pi, {
 		resetSession: async (_ctx) => {
 			// Read the saved state before startup appends anything of its own.
-			restoreEntries = journalEntries(_ctx); journalGeneration++; treeRestoreFailure = null; capabilityPersistenceHeld = true;
+			restoreEntries = journalEntries(_ctx); journalGeneration++; treeRestoreFailure = null; goalSwitchFailure = null; capabilityPersistenceHeld = true;
 			await resetDamageGuardHub(pi); resetHubSession(_ctx, {
 			registerVersion: registerVersionStatus, resetPressure: pressureLifecycle.reset,
 			captureBaselineTools: () => { baselineTools = pi.getActiveTools(); },

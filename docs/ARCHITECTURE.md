@@ -998,8 +998,9 @@ agent-hub/
 ├── dispatch-core.ts          # facade over native, coms, and observability dispatch
 ├── dispatch-*.ts             # native preparation/spawn/completion and backend adapters
 ├── acceptance.ts             # agent-fleet.runtime-result/v1 and minimal acceptance evaluation
-├── goal.ts                   # pure Hub goal model: rows, evaluation, digest, fingerprint, settle rules (docs/hub-goal.md)
+├── goal.ts                   # pure Hub goal model: rows, evaluation, digest, fingerprint, settle rules, proof carried into a new task (docs/hub-goal.md)
 ├── goal-runtime.ts           # goal journal store, confirmation, ledger/task guards, turn source, settle loop, operator pause
+├── goal-transition.ts        # a confirmed new goal starts a new task: one journal record, and the branch view restore reads through it
 ├── runtime-test-check.ts     # code-owned native bash observer for trusted runtime checks
 ├── tool-protocol.ts          # T3 event/readback correlation and shared diagnostic schema
 ├── recovery-contract.ts      # shared typed failure/recovery policy

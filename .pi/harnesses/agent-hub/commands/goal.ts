@@ -17,9 +17,9 @@ export type GoalCommand =
 /** The operator turn `/af-goal <condition>` starts. It is input from the Hub, never task text. */
 export function goalRequestText(condition: string): string {
 	return `[Hub goal request · /af-goal] The human set this completion condition: "${condition}". ` +
-		"Make the assertion ledger its checklist: keep assertions that already express it, otherwise declare sourced assertions with set_assertions (source: \"/af-goal\"; " +
+		"Draft its checklist as sourced assertions: keep current ledger rows that already express it unchanged (they keep their proof), otherwise new rows (source: \"/af-goal\"; " +
 		"an automated tag with its exact test_command where a check exists; manual or runtime-ui only for what needs a human). " +
-		"Then call propose_goal with this condition; the human confirms condition and checklist once. Work toward the goal after that confirmation.";
+		"Then call propose_goal with this condition and that checklist; the human confirms condition and checklist once, and the goal starts a new task. Work toward the goal after that confirmation.";
 }
 
 export const LEDGER_CONDITION = "Every assertion in the current ledger is proven for the current revision and the process is accepted.";

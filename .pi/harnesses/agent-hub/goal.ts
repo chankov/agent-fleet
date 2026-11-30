@@ -264,3 +264,31 @@ export function decideGoalSettle(input: GoalSettleInput): GoalSettleDecision {
 	const next: GoalRecord = { ...goal, continuations: goal.continuations + 1, unchangedTurns, lastFingerprint: input.fingerprint, updatedAt: input.now };
 	return { kind: "continue", goal: next, message: goalContinuationText(next, input.evaluation, input.verdict) };
 }
+
+// ── A new task keeps a row's proof only for the same check at the same revision ──
+
+const sameCheck = (a: Assertion, b: Assertion) =>
+	a.text === b.text && a.source === b.source && a.tag.trim().toLowerCase() === b.tag.trim().toLowerCase()
+	&& (a.testCommand ?? "") === (b.testCommand ?? "") && (a.compilerCommand ?? "") === (b.compilerCommand ?? "")
+	&& JSON.stringify(a.criticalConditions ?? []) === JSON.stringify(b.criticalConditions ?? []);
+
+/**
+ * The new task's checklist. A row stays proven only when the current ledger has a row
+ * proven for the current task with the same requirement, source and check (tag, test and
+ * compiler command, critical conditions), observed at the current revision. Every other
+ * row starts open.
+ */
+export function carryProof(draft: readonly Assertion[], current: readonly Assertion[], ctx: { taskId: string; newTaskId: string; revision: string | null }): { assertions: Assertion[]; carried: string[] } {
+	const observable = !!ctx.revision && ctx.revision !== "unavailable";
+	const carried: string[] = [];
+	const assertions = draft.map(row => {
+		const base: Assertion = { id: row.id, tag: row.tag, text: row.text, source: row.source, status: "open",
+			...(row.reference ? { reference: row.reference } : {}), ...(row.testCommand ? { testCommand: row.testCommand } : {}),
+			...(row.compilerCommand ? { compilerCommand: row.compilerCommand } : {}), ...(row.criticalConditions ? { criticalConditions: [...row.criticalConditions] } : {}) };
+		const proof = observable ? current.find(old => old.status === "proven" && old.evidenceTaskId === ctx.taskId && old.evidenceRevision === ctx.revision && sameCheck(old, row)) : undefined;
+		if (!proof) return base;
+		carried.push(row.id);
+		return { ...base, status: "proven" as const, ...(proof.evidence ? { evidence: proof.evidence } : {}), evidenceTaskId: ctx.newTaskId, evidenceRevision: proof.evidenceRevision };
+	});
+	return { assertions, carried };
+}

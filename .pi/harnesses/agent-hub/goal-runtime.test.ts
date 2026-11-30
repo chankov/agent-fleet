@@ -118,13 +118,14 @@ test("restore clears the live goal on none, foreign or corrupt, and reset clears
 
 // ── Proposal and confirmation (PLAN-af-goal task 4) ─────────────────────────
 
-import { createGoalController, goalQuestion, isLiveGoal, type GoalControllerPorts } from "./goal-runtime.ts";
+import { createGoalController, goalQuestion, isLiveGoal, type GoalControllerPorts, type GoalTaskBegin } from "./goal-runtime.ts";
 import { checklistDigest } from "./goal.ts";
 
 type Answer = "yes" | "no" | "cancel" | "wrong-id" | "throw" | "hang";
-function harness(over: { answer?: Answer; ledger?: Assertion[]; language?: string; blocked?: { reason: string; message: string } | null; failAppend?: boolean } = {}) {
-	const asked: Array<{ id: string; question: any }> = [], waits: string[] = [];
-	let task = TASK, ledgerNow = over.ledger ?? ledger, leases = 0, ids = 0, generation = 0, release: (() => void) | null = null;
+const REV = "a".repeat(64);
+function harness(over: { answer?: Answer; ledger?: Assertion[]; language?: string; blocked?: { reason: string; message: string } | null; failAppend?: boolean; open?: string[]; busy?: string | null } = {}) {
+	const asked: Array<{ id: string; question: any }> = [], waits: string[] = [], begun: GoalTaskBegin[] = [];
+	let task = TASK, ledgerNow = over.ledger ?? ledger, leases = 0, ids = 0, tasks = 1, generation = 0, release: (() => void) | null = null, open = over.open ?? [], busy = over.busy ?? null, revision = REV;
 	const during: Array<() => void> = [];
 	const { s, appended } = store(over.failAppend);
 	const ports: GoalControllerPorts = {
@@ -141,11 +142,22 @@ function harness(over: { answer?: Answer; ledger?: Assertion[]; language?: strin
 		},
 		startWait: id => waits.push(`start:${id}`), endWait: (id, same) => waits.push(`end:${id}:${same}`),
 		blocked: () => over.blocked ?? null, leaseVerification: () => { leases++; },
+		// The Hub's rule: a pending task transition does not hold back a new goal; the switch resolves it.
+		transitionBlocked: () => over.blocked && over.blocked.reason !== "task_transition_pending" ? over.blocked : null,
+		inFlight: () => busy, openObligations: () => open, revision: () => revision, newTaskId: () => `task-${++tasks}`,
+		// The Hub writes one transition entry, then switches (goal-transition.ts); the fake switches only.
+		async beginTask(input) {
+			begun.push(input);
+			if (over.failAppend) return { ok: false, reason: "goal_persistence_failed", message: "The new goal and task could not be saved to the session journal (disk full); nothing changed." };
+			task = input.goal.taskId; ledgerNow = input.assertions; s.adoptRecorded(input.goal);
+			return { ok: true, goal: s.current()! };
+		},
 		generation: () => generation,
 		newId: () => `req-${++ids}`, now: () => 700,
 	};
-	return { controller: createGoalController(ports), s, appended, asked, waits, during, leases: () => leases,
-		setTask: (id: string) => { task = id; }, setLedger: (next: Assertion[]) => { ledgerNow = next; }, restoreJournal: () => { generation++; }, release: () => release?.() };
+	return { controller: createGoalController(ports), s, appended, asked, waits, during, begun, leases: () => leases, task: () => task, ledger: () => ledgerNow,
+		setTask: (id: string) => { task = id; }, setLedger: (next: Assertion[]) => { ledgerNow = next; }, setOpen: (next: string[]) => { open = next; }, setBusy: (next: string | null) => { busy = next; }, setRevision: (next: string) => { revision = next; },
+		restoreJournal: () => { generation++; }, release: () => release?.() };
 }
 const ctx = {} as never;
 
@@ -153,15 +165,18 @@ test("an empty ledger is refused with no_checklist and leases the ledger tools; 
 	const h = harness({ ledger: [] });
 	const result = await h.controller.propose({ condition: "tests pass", source: { kind: "prompt", label: "human prompt" } }, ctx);
 	assert.deepEqual([result.status, "reason" in result && result.reason], ["refused", "no_checklist"]);
-	assert.match("message" in result ? result.message : "", /set_assertions.*propose_goal again/);
+	assert.match("message" in result ? result.message : "", /sourced assertions.*propose_goal again with the same condition and that checklist/);
 	assert.deepEqual([h.leases(), h.asked.length, h.s.current()], [1, 0, null]);
 });
 
 test("an empty condition, a process hold and a pending question are refused without asking", async () => {
 	assert.equal((await harness().controller.propose({ condition: "  ", source: { kind: "prompt", label: "" } }, ctx) as any).reason, "empty_condition");
-	const held = harness({ blocked: { reason: "task_transition_pending", message: "bind the task first." } });
+	const held = harness({ blocked: { reason: "process_state_corrupt", message: "persistence is blocked." } });
 	const refused = await held.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx);
-	assert.deepEqual([(refused as any).reason, held.asked.length], ["task_transition_pending", 0]);
+	assert.deepEqual([(refused as any).reason, held.asked.length], ["process_state_corrupt", 0]);
+	// A pending task transition does not hold back a new goal: the switch binds that input to the new task.
+	const pendingInput = harness({ blocked: { reason: "task_transition_pending", message: "bind the task first." } });
+	assert.equal((await pendingInput.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx)).status, "activated");
 	const hanging = harness({ answer: "hang" });
 	const first = hanging.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx);
 	await new Promise(resolve => setImmediate(resolve));
@@ -191,8 +206,9 @@ test("only a correlated yes for the same task and checklist activates the goal",
 	const activated = await yes.controller.propose({ condition: " all tests pass ", source: { kind: "prompt", label: "human prompt" } }, ctx);
 	assert.equal(activated.status, "activated");
 	const live = yes.s.current()!;
-	assert.deepEqual([live.status, live.condition, live.taskId, live.confirmedIds, live.checklistDigest, live.goalId, live.confirmedAt], ["active", "all tests pass", TASK, ["AF-1"], checklistDigest(ledger), yes.asked[0].id, 700]);
-	assert.deepEqual(yes.appended.map(e => e.data.status), ["active"]);
+	assert.deepEqual([live.status, live.condition, live.taskId, live.confirmedIds, live.checklistDigest, live.goalId, live.confirmedAt], ["active", "all tests pass", "task-2", ["AF-1"], checklistDigest(ledger), yes.asked[0].id, 700]);
+	// A new goal is one transition record (beginTask), not a goal entry of the old task.
+	assert.deepEqual([yes.appended.length, yes.begun.length, yes.begun[0].oldTaskId, yes.task()], [0, 1, TASK, "task-2"]);
 	for (const answer of ["no", "cancel", "wrong-id", "throw"] as const) {
 		const h = harness({ answer });
 		const result = await h.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx);
@@ -212,8 +228,11 @@ test("an abort, a task change or a checklist change while asking cancels", async
 	assert.deepEqual(moved.waits.at(-1)?.endsWith(":false"), true, "the wait is not charged to the new task");
 	const edited = harness(); edited.during.push(() => edited.setLedger([{ ...ledger[0], text: "npm test passes twice" }]));
 	assert.equal((await edited.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx)).status, "cancelled");
-	const proven = harness(); proven.during.push(() => proven.setLedger([{ ...ledger[0], status: "proven", evidence: "npm test: pass", evidenceTaskId: TASK, evidenceRevision: "a".repeat(64) }]));
-	assert.equal((await proven.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx)).status, "activated", "a status change is not a checklist change");
+	// A proof at the current revision would now carry into the new task: what was confirmed changed.
+	const carried = harness(); carried.during.push(() => carried.setLedger([{ ...ledger[0], status: "proven", evidence: "npm test: pass", evidenceTaskId: TASK, evidenceRevision: REV }]));
+	assert.equal((await carried.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx)).status, "cancelled");
+	const proven = harness(); proven.during.push(() => proven.setLedger([{ ...ledger[0], status: "proven", evidence: "npm test: pass", evidenceTaskId: TASK, evidenceRevision: "b".repeat(64) }]));
+	assert.equal((await proven.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx)).status, "activated", "a status change that carries nothing is not a checklist change");
 	assert.equal(edited.s.current(), null);
 });
 
@@ -226,9 +245,10 @@ test("a new goal names the one it replaces; no keeps the old goal", async () => 
 	const keep = harness();
 	await keep.controller.propose({ condition: "first", source: { kind: "prompt", label: "" } }, ctx);
 	const answers: Answer[] = ["no"];
-	const declining = createGoalController({ store: keep.s, taskId: () => TASK, assertions: () => ledger, language: () => "English",
+	const declining = createGoalController({ store: keep.s, taskId: () => keep.task(), assertions: () => ledger, language: () => "English",
 		ask: async (id, question) => ({ details: { runtimeAsk: { requestId: id }, response: { kind: "selection", selections: [answers[0] === "no" ? question.options[1] : question.options[0]] } } }),
-		startWait() {}, endWait() {}, blocked: () => null, leaseVerification() {}, newId: () => "req-x", now: () => 1 });
+		startWait() {}, endWait() {}, blocked: () => null, transitionBlocked: () => null, inFlight: () => null, openObligations: () => [], revision: () => REV,
+		beginTask: async () => { throw new Error("a declined goal starts no task"); }, newTaskId: () => "task-x", leaseVerification() {}, newId: () => "req-x", now: () => 1 });
 	assert.equal((await declining.propose({ condition: "second", source: { kind: "prompt", label: "" } }, ctx)).status, "declined");
 	assert.equal(keep.s.current()?.condition, "first");
 	assert.equal(isLiveGoal(keep.s.current()), true);
@@ -238,6 +258,94 @@ test("a journal failure after yes refuses and keeps no goal", async () => {
 	const h = harness({ failAppend: true });
 	const result = await h.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx);
 	assert.deepEqual([result.status, (result as any).reason, h.s.current()], ["refused", "goal_persistence_failed", null]);
+});
+
+// ── A confirmed new goal starts a new task (PLAN-goal-led-autonomy task 3) ──
+
+test("a new goal starts a new task with the proposed checklist; no changes nothing", async () => {
+	const draft: Assertion[] = [{ id: "G-1", tag: "test", text: "the API returns 200", source: "/af-goal", testCommand: "npm run api", status: "open" }];
+	const no = harness({ answer: "no", open: ["review"] });
+	const declined = await no.controller.propose({ condition: "ship the API", source: { kind: "command", label: "/af-goal" }, checklist: draft }, ctx);
+	assert.equal(declined.status, "declined");
+	assert.deepEqual([no.begun.length, no.task(), no.ledger(), no.s.current()], [0, TASK, ledger, null], "the current ledger, task and goal stay");
+	const yes = harness({ open: ["acceptance", "review"] });
+	const result = await yes.controller.propose({ condition: "ship the API", source: { kind: "command", label: "/af-goal" }, checklist: draft }, ctx);
+	assert.equal(result.status, "activated");
+	const question: string = yes.asked[0].question.context;
+	assert.match(question, /This starts a new task with this checklist/);
+	assert.match(question, /It closes the open process obligations of the current work: acceptance, review\./);
+	assert.match(question, /- G-1 \(test\) the API returns 200 — test: npm run api/);
+	assert.doesNotMatch(question, /AF-1/, "the question shows the proposed checklist, not the current ledger");
+	assert.deepEqual([yes.begun[0].closedObligations, yes.begun[0].assertions.map(a => [a.id, a.status]), yes.task(), yes.s.current()?.confirmedIds], [["acceptance", "review"], [["G-1", "open"]], "task-2", ["G-1"]]);
+	assert.deepEqual((result as any).newTask, { closedObligations: ["acceptance", "review"], carried: [] });
+	const bg = goalQuestion({ condition: "x", source: { kind: "command", label: "/af-goal" }, assertions: draft, replaces: null, requestId: "r", language: "Bulgarian", newTask: { closedObligations: ["review"] } });
+	assert.match(bg.context, /Това започва нова задача/);
+	assert.match(bg.context, /Затваря отворените процесни задължения на текущата работа: review\./);
+});
+
+test("without open obligations the question has no closing line; a change of them while asking cancels", async () => {
+	const quiet = harness();
+	await quiet.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx);
+	assert.doesNotMatch(quiet.asked[0].question.context, /closes the open process obligations/);
+	const moved = harness({ open: ["review"] }); moved.during.push(() => moved.setOpen(["acceptance", "review"]));
+	assert.equal((await moved.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx)).status, "cancelled");
+	assert.deepEqual([moved.begun.length, moved.s.current()], [0, null]);
+});
+
+test("a row keeps its proof only for the same requirement, source and check at the current revision", async () => {
+	const proof = { status: "proven" as const, evidence: "npm test: pass", evidenceTaskId: TASK, evidenceRevision: REV };
+	const current: Assertion[] = [
+		{ id: "A1", tag: "test", text: "unit tests pass", source: "user request", testCommand: "npm test", ...proof },
+		{ id: "A2", tag: "test", text: "lint passes", source: "user request", testCommand: "npm run lint", ...proof },
+		{ id: "A3", tag: "test", text: "build passes", source: "user request", testCommand: "npm run build", ...proof, evidenceRevision: "b".repeat(64) },
+		{ id: "A4", tag: "test", text: "e2e passes", source: "user request", testCommand: "npm run e2e", ...proof, evidenceTaskId: "task-0" },
+		{ id: "A5", tag: "test", text: "docs build", source: "user request", testCommand: "npm run docs", ...proof },
+	];
+	const draft: Assertion[] = [
+		{ id: "A1", tag: "test", text: "unit tests pass", source: "user request", testCommand: "npm test", status: "open" },
+		{ id: "A2", tag: "test", text: "lint passes", source: "user request", testCommand: "npm run lint -- --max-warnings 0", status: "open" },
+		{ id: "A3", tag: "test", text: "build passes", source: "user request", testCommand: "npm run build", status: "open" },
+		{ id: "A4", tag: "test", text: "e2e passes", source: "user request", testCommand: "npm run e2e", status: "open" },
+		{ id: "A5", tag: "test", text: "docs build", source: "release plan", testCommand: "npm run docs", status: "open" },
+	];
+	const h = harness({ ledger: current });
+	const result = await h.controller.propose({ condition: "release", source: { kind: "prompt", label: "" }, checklist: draft }, ctx);
+	assert.equal(result.status, "activated");
+	assert.deepEqual(h.begun[0].carried, ["A1"]);
+	assert.deepEqual(h.ledger().map(a => [a.id, a.status, a.evidenceTaskId ?? null, a.evidenceRevision ?? null]),
+		[["A1", "proven", "task-2", REV], ["A2", "open", null, null], ["A3", "open", null, null], ["A4", "open", null, null], ["A5", "open", null, null]]);
+	assert.match(h.asked[0].question.context, /- A1 \(test\) unit tests pass \[proven\]/);
+	// An unobservable revision carries nothing.
+	const blind = harness({ ledger: current }); blind.setRevision("unavailable");
+	await blind.controller.propose({ condition: "release", source: { kind: "prompt", label: "" }, checklist: draft }, ctx);
+	assert.deepEqual(blind.begun[0].carried, []);
+});
+
+test("the live goal's condition re-confirms in the same task; a checklist for it is refused", async () => {
+	const h = harness();
+	await h.controller.propose({ condition: "ship it", source: { kind: "prompt", label: "" } }, ctx);
+	const goalTask = h.task();
+	const refused = await h.controller.propose({ condition: "ship it", source: { kind: "prompt", label: "" }, checklist: ledger }, ctx);
+	assert.deepEqual([refused.status, (refused as any).reason, h.asked.length], ["refused", "same_goal_checklist", 1]);
+	const again = await h.controller.propose({ condition: "ship it", source: { kind: "prompt", label: "" } }, ctx);
+	assert.deepEqual([again.status, h.task(), h.begun.length, (again as any).newTask], ["activated", goalTask, 1, undefined]);
+});
+
+test("the Hub lets propose_goal through a pending task transition, and only that hold", () => {
+	const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+	assert.match(index, /const goalProposal = block\?\.reason === "task_transition_pending" && toolName === "propose_goal";/);
+	assert.match(index, /if \(block && !statusRead && !goalProposal && toolName !== "set_task_tier" && toolName !== "ask_user"\)/);
+	assert.match(index, /transitionBlocked: \(\) => ledgerPersistenceFence \? .* : treeRestoreFailure \|\| goalSwitchFailure \|\| processPersistenceBlocked \? processBlock\(\) : null,/);
+});
+
+test("work in flight refuses a new goal before asking, and starting while asking cancels it", async () => {
+	const busy = harness({ busy: "1 specialist of the current task is still running." });
+	const refused = await busy.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx);
+	assert.deepEqual([(refused as any).reason, busy.asked.length], ["work_in_flight", 0]);
+	assert.match((refused as any).message, /starts a new task, and 1 specialist of the current task is still running\. Wait/);
+	const started = harness(); started.during.push(() => started.setBusy("1 research job of the current task is still running."));
+	assert.equal((await started.controller.propose({ condition: "x", source: { kind: "prompt", label: "" } }, ctx)).status, "cancelled");
+	assert.equal(started.begun.length, 0);
 });
 
 // ── Guards (PLAN-af-goal task 6) ─────────────────────────────────────────────
@@ -283,13 +391,16 @@ test("a step that only removes authority is held in memory when the journal refu
 test("/af-goal --ledger after a checklist change asks again and activates the new checklist", async () => {
 	const h = harness();
 	await h.controller.propose({ condition: "ship it", source: { kind: "command", label: "/af-goal --ledger" } }, ctx);
+	const goalTask = h.task();
 	const edited: Assertion[] = [{ ...ledger[0], text: "npm test passes twice" }];
-	h.s.commit(goalAfterLedgerChange(h.s.current(), edited, TASK, 800)!);
+	h.s.commit(goalAfterLedgerChange(h.s.current(), edited, goalTask, 800)!);
 	h.setLedger(edited);
+	// The live goal's condition again re-confirms the current ledger in the same task.
 	const again = await h.controller.propose({ condition: "ship it", source: { kind: "command", label: "/af-goal --ledger" } }, ctx);
 	assert.equal(again.status, "activated");
 	assert.equal(h.asked.length, 2);
-	assert.deepEqual([h.s.current()?.status, h.s.current()?.checklistDigest], ["active", checklistDigest(edited)]);
+	assert.deepEqual([h.s.current()?.status, h.s.current()?.checklistDigest, h.task(), h.begun.length], ["active", checklistDigest(edited), goalTask, 1]);
+	assert.doesNotMatch(h.asked[1].question.context, /starts a new task/);
 });
 
 test("an answer to a confirmation asked before a tree move or session start does not activate", async () => {

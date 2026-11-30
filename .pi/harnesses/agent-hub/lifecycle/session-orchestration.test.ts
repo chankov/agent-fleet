@@ -98,11 +98,11 @@ test("every Hub restore reads the current branch, not the whole session file", (
 	assert.equal((source.match(/sessionManager\.getEntries\(\)/g) ?? []).length, 1, "only the fallback inside journalEntries reads the whole file");
 	assert.match(source, /captureBaselineTools: \(\) => \{ baselineTools = pi\.getActiveTools\(\); \},/);
 	// A session start reads the saved state before startup appends its own entries.
-	assert.match(source, /resetSession: async \(_ctx\) => \{\n[^\n]*\n\t\t\trestoreEntries = journalEntries\(_ctx\); journalGeneration\+\+; treeRestoreFailure = null; capabilityPersistenceHeld = true;/);
+	assert.match(source, /resetSession: async \(_ctx\) => \{\n[^\n]*\n\t\t\trestoreEntries = journalEntries\(_ctx\); journalGeneration\+\+; treeRestoreFailure = null; goalSwitchFailure = null; capabilityPersistenceHeld = true;/);
 	assert.match(source, /restoreRoster: async \(_ctx\) => \{ await restoreJournalState\(_ctx, restoreEntries \?\? journalEntries\(_ctx\), "start"\); \},/);
 	assert.match(source, /restoreCapabilityState\(restoreEntries \?\? journalEntries\(_ctx\)\);\n\t\t\trestoreEntries = null;/);
 	// A tree move reads the branch once, first, and takes the loadout Pi restored from it.
-	assert.match(source, /async function restoreBranch\(ctx: ExtensionContext\): Promise<void> \{\n\t\tconst entries = journalEntries\(ctx\);\n\t\tjournalGeneration\+\+; treeRestoreFailure = null; capabilityPersistenceHeld = true;/);
+	assert.match(source, /async function restoreBranch\(ctx: ExtensionContext\): Promise<void> \{\n\t\tconst entries = journalEntries\(ctx\);\n\t\tjournalGeneration\+\+; treeRestoreFailure = null; goalSwitchFailure = null; capabilityPersistenceHeld = true;/);
 	assert.match(source, /\/\/ Pi restored the destination's tool loadout before session_tree, as it does on a resume\.\n\t\tbaselineTools = pi\.getActiveTools\(\);/);
 	assert.match(source, /const \{ recoveryRestored \} = await restoreJournalState\(ctx, entries, "tree"\);\n[^\n]*\n\t\tif \(!recoveryRestored\) throw new Error\([^\n]*\n\t\trestoreCapabilityState\(entries\);/);
 	// Session start releases its hold and snapshot even when a step throws.

@@ -25,8 +25,13 @@ const { createGoalRecord } = await import(${JSON.stringify(goalUrl)});
 
 // A session file holds a tree: every entry hangs under the leaf it was appended at.
 const handlers = new Map(), commands = new Map(), tools = new Map(), entries = [], notes = [], followUps = [];
-let leaf = null, seq = 0, running = false, navigating = false, failBranch = false;
-const append = (customType, data) => { const id = "e" + (++seq); entries.push({ type: "custom", id, parentId: leaf, customType, data, timestamp: new Date(seq * 1000).toISOString() }); leaf = id; };
+let leaf = null, seq = 0, running = false, navigating = false, failBranch = false, failType = null, failAfter = null, failNext = false;
+// failType: the next append of that type fails. failAfter: the append right after that type fails (a crash after it).
+const append = (customType, data) => {
+	if (failNext || failType === customType) { failNext = false; failType = null; throw new Error("disk full"); }
+	const id = "e" + (++seq); entries.push({ type: "custom", id, parentId: leaf, customType, data, timestamp: new Date(seq * 1000).toISOString() }); leaf = id;
+	if (failAfter === customType) { failAfter = null; failNext = true; }
+};
 const branch = () => { const byId = new Map(entries.map(e => [e.id, e])); const out = []; for (let id = leaf; id;) { const e = byId.get(id); if (!e) break; out.unshift(e); id = e.parentId; } return out; };
 const pi = new Proxy({
 	events: { on() { return () => {}; }, emit() {} },
@@ -45,7 +50,8 @@ register(pi);
 const emit = async (name, event) => { let last; for (const fn of handlers.get(name) || []) { const result = await fn(event, ctx); if (result !== undefined) last = result; } return last; };
 const prompt = async () => (await emit("before_agent_start", { type: "before_agent_start", prompt: "x", systemPrompt: "" }))?.systemPrompt ?? "";
 const call = async (name, params) => { const result = await tools.get(name).execute(name + "-" + seq, params, undefined, undefined, ctx); assert.notEqual(result.isError, true, name + ": " + JSON.stringify(result.content)); return result; };
-const ledgerTask = () => branch().filter(e => e.customType === "agent-hub-assertion-ledger").at(-1)?.data?.taskId;
+// The task the latest ledger record on the branch belongs to; a goal transition carries the new task's ledger.
+const ledgerTask = () => { const e = branch().filter(e => e.customType === "agent-hub-assertion-ledger" || e.customType === "agent-hub-goal-transition").at(-1); return e?.customType === "agent-hub-goal-transition" ? e.data.newTaskId : e?.data?.taskId; };
 const capabilities = () => branch().filter(e => e.customType === "agent-hub-capability-packs").at(-1)?.data;
 const goalStatus = async () => { notes.length = 0; await commands.get("af-goal").handler("", ctx); return notes.join("\\n"); };
 // Pi's navigateTree: refused before any event during a run; no event for the current leaf.
@@ -89,6 +95,17 @@ await emit("session_start", { type: "session_start" });
 assert.equal(capabilities()?.confirmation?.workspace, "declined", "a resume keeps the saved capability decision");
 assert.equal(ledgerTask(), taskB);
 
+// A new goal starts a new task as one journal record. When that record cannot be written, nothing changes.
+failType = "agent-hub-goal-transition";
+ctx.hasUI = true; ctx.ui.select = async (_question, options) => options[0];
+notes.length = 0;
+await commands.get("af-goal").handler("--ledger ship the exporter", ctx);
+ctx.hasUI = false; ctx.ui.select = async () => undefined;
+assert.match(notes.join("\\n"), /could not be saved to the session journal \\(disk full\\); nothing changed/);
+assert.equal(ledgerTask(), taskB);
+assert.match(await goalStatus(), /No Hub goal is set/);
+assert.match(await prompt(), /process: risk high; scope wide/);
+
 // The human confirms a goal through /af-goal --ledger. While the question waits, the Hub stays.
 let answer;
 ctx.hasUI = true; ctx.ui.select = (_question, options) => new Promise(resolve => { answer = () => resolve(options[0]); });
@@ -100,6 +117,13 @@ assert.match(notes.at(-1), /The Hub stays on this branch: a goal confirmation wa
 answer(); await confirming;
 ctx.hasUI = false; ctx.ui.select = async () => undefined;
 assert.match(await goalStatus(), /ship the exporter[\\s\\S]*active|active[\\s\\S]*ship the exporter/);
+// The confirmed goal started task C: the ledger became its checklist, its process state and capability decisions start fresh.
+const taskC = ledgerTask();
+assert.ok(taskC && taskC !== taskB, "the confirmed goal started a new task");
+state = await prompt();
+assert.match(state, /process: risk unknown; scope unknown/);
+assert.match(state, /B-1/);
+append("agent-hub-capability-packs", { ...capabilities(), confirmation: { workspace: "declined" } });
 const leafB = leaf;
 
 // The active goal sent its follow-up: until that run starts, the move would carry it to another branch.
@@ -141,10 +165,11 @@ assert.equal(await moveTo(leafA2), true, notes.at(-1));
 assert.doesNotMatch(await prompt(), /did not finish restoring/);
 await call("set_assertions", { assertions: [{ id: "A-1", tag: "test", text: "the importer parses CSV", source: "user request" }, { id: "A-2", tag: "test", text: "bad rows are reported", source: "user request" }] });
 
-// Back to branch B: its task, ledger, capability decision and goal, paused with the reason.
+// Back to branch B: its latest task (C), ledger, capability decision and goal, paused with the reason.
 assert.equal(await moveTo(leafB), true);
 state = await prompt();
-assert.match(state, /process: risk high; scope wide/);
+assert.match(state, /process: risk unknown; scope unknown/);
+assert.equal(ledgerTask(), taskC);
 assert.match(state, /B-1/);
 assert.doesNotMatch(state, /A-2/);
 let status = await goalStatus();
@@ -155,12 +180,36 @@ assert.equal(capabilities()?.confirmation?.workspace, "declined", "a tree move k
 // A resume left on branch B restores branch B, although branch A's entries are newer in the file.
 await emit("session_start", { type: "session_start" });
 state = await prompt();
-assert.match(state, /process: risk high; scope wide/);
+assert.match(state, /process: risk unknown; scope unknown/);
 assert.match(state, /B-1/);
 status = await goalStatus();
 assert.match(status, /ship the exporter/);
 assert.match(status, /paused/);
 assert.equal(capabilities()?.confirmation?.workspace, "declined", "a resume keeps the saved capability decision");
+
+// A new goal whose switch fails after its record was written (a crash there leaves the same journal):
+// dependent work is refused until a resume restores the new task from the record.
+failAfter = "agent-hub-goal-transition";
+ctx.hasUI = true; ctx.ui.select = async (_question, options) => options[0];
+notes.length = 0;
+await commands.get("af-goal").handler("--ledger ship the exporter and its docs", ctx);
+ctx.hasUI = false; ctx.ui.select = async () => undefined;
+assert.match(notes.join("\\n"), /were recorded, but the Hub could not switch to them \\(disk full\\)/);
+const recorded = branch().filter(e => e.customType === "agent-hub-goal-transition").at(-1).data;
+assert.equal(recorded.oldTaskId, taskC);
+assert.match(await prompt(), /BLOCKED: The Hub recorded a confirmed new goal and its task but did not finish switching/);
+const refusedWork = await tools.get("set_assertions").execute("fenced-2", { assertions: [{ id: "C-9", tag: "test", text: "never saved", source: "user request" }] }, undefined, undefined, ctx);
+assert.match(JSON.stringify(refusedWork.content), /recorded but not applied/);
+await emit("session_start", { type: "session_start" });
+state = await prompt();
+assert.doesNotMatch(state, /BLOCKED/);
+assert.equal(ledgerTask(), recorded.newTaskId);
+assert.match(state, /process: risk unknown; scope unknown/);
+assert.match(state, /B-1/);
+status = await goalStatus();
+assert.match(status, /ship the exporter and its docs/);
+assert.match(status, /paused/);
+assert.doesNotMatch(status, /ship the exporter"/, "the previous goal stays with the previous task");
 // Pi closes the session; the Hub releases its endpoints and the process can exit.
 await emit("session_shutdown", { type: "session_shutdown" });
 console.log("TREE_RESTORE_OK");

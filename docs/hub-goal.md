@@ -1,6 +1,7 @@
 # Hub goal (`/af-goal`)
 
-A Hub goal is a completion condition for the current task that a human confirmed.
+A Hub goal is a completion condition that a human confirmed. A new goal starts a new task; it is
+the only way a task changes besides a new session.
 While a goal is held, its checklist stays under the prompt. After every turn the
 Hub checks recorded state and, if the goal is not met, starts the next turn on its
 own. Recorded state decides; no model judges whether the goal is met.
@@ -11,8 +12,8 @@ Every way of setting a goal ends in the same single confirmation:
 
 | How | What happens |
 |---|---|
-| `/af-goal <condition>` | The Hub hands the condition to the operator, which turns it into sourced assertions with `set_assertions` and calls `propose_goal` |
-| Plain words, any language | The operator calls `propose_goal({ condition })` itself |
+| `/af-goal <condition>` | The Hub hands the condition to the operator, which drafts its checklist as sourced assertions and calls `propose_goal({ condition, checklist })` |
+| Plain words, any language | The operator calls `propose_goal({ condition, checklist })` itself |
 | `/af-goal --ledger [condition]` | The current assertion ledger is the checklist; the Hub asks you directly, without a model |
 | A coms peer, the Hermes conductor or a Codex chat | Their message reaches the operator as usual, and the operator proposes the goal |
 
@@ -24,7 +25,28 @@ The confirmation is one question with two options:
 - A condition over 4000 characters is refused before you are asked, so the text you confirm is the text that is stored.
 - A request from outside the Hub (a peer or a Codex instruction) adds a line that it did not come from you.
 - It uses the same question channel as `ask_user`, so the answer can also come remotely where that is set up.
-- Only a correlated "Yes" for the same task and the same checklist activates the goal.
+- Only a correlated "Yes" activates the goal, and only for the context it was asked in: the same branch, task and ledger, and for a new task the same open obligations and the same rows that keep their proof.
+
+### A new goal starts a new task
+
+A goal with a new condition starts a new task. The question says so and lists the open process
+obligations of the current work that the new goal closes, if there are any. Until you answer "Yes",
+nothing changes: the proposed checklist is a draft, and the current ledger, goal and task stay.
+
+- The new task's ledger is the proposed checklist (with `--ledger`, the current ledger).
+- A row keeps its proof only when the current ledger has it proven for the current task at the
+  current revision, with the same text, source and check (tag, test and compiler command, critical
+  conditions). The question marks such rows `[proven]`. Every other row starts open.
+- The new task starts with fresh process obligations, counters and capability packs. A task-triage
+  input that was waiting for a task decision is bound to the new task in the same step, so one
+  confirmation is enough.
+- The switch is one journal record (`agent-hub-goal-transition`). A resume or a `/tree` move reads
+  the branch through it, so a crash right after the record still lands on the new task. If the Hub
+  cannot finish the switch after the record was written, dependent work stays refused until you
+  resume the session or move in the tree.
+- The live goal's own condition again (`/af-goal --ledger` without a new condition, or the operator
+  re-proposing after a checklist change) re-confirms the current ledger in the same task.
+- `/af-audit` lists the change with the obligations it closed and the reason "new goal".
 
 ### Asking from outside the Hub
 
@@ -37,7 +59,8 @@ A coms peer, the Hermes conductor or a Codex chat asks with one message to the H
 
 Rules for `propose_goal`:
 
-- An empty ledger is refused with `no_checklist`. The operator declares the assertions first.
+- A proposal without a checklist and with an empty ledger is refused with `no_checklist`. The checklist follows the `set_assertions` rules: every row names its source.
+- A new goal is refused while a specialist, research job or panel of the current task is still running.
 - The source comes from what started the turn, never from the tool's arguments:
   - your own prompt;
   - a coms peer (name and session taken from the envelope);

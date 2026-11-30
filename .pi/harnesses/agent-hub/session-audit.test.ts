@@ -376,6 +376,29 @@ test("goal audit ends a live goal when a newer confirmed goal replaces it", asyn
  assert.deepEqual(buildSessionAudit({ entries: ended, sessionDir }).events.filter(event => event.kind === "goal").map(event => event.status), ["goal_activated", "goal_achieved", "goal_activated"], "an ended goal is not replaced again");
 });
 
+test("a confirmed new goal's task change is audited with the obligations it closed and the reason, without the condition", async t => {
+ const { createGoalRecord } = await import("./goal.ts");
+ const { assertionLedgerSnapshot } = await import("./context/assertion-journal.ts");
+ const { GOAL_TRANSITION_SCHEMA } = await import("./goal-transition.ts");
+ const sessionDir = fixture(t);
+ const rows = [{ id: "AF-1", tag: "test", text: "PRIVATE_ROW", source: "s", status: "open" as const }];
+ const old = createGoalRecord({ goalId: "goal-a", taskId: "task-1", condition: "PRIVATE_OLD", source: { kind: "prompt", label: "human prompt" }, assertions: rows, now: 1 });
+ const next = createGoalRecord({ goalId: "goal-b", taskId: "task-2", condition: "PRIVATE_CONDITION", source: { kind: "command", label: "/af-goal" }, assertions: rows, now: 5 });
+ const state = createProcessState();
+ const transition = { schema: GOAL_TRANSITION_SCHEMA, oldTaskId: "task-1", newTaskId: "task-2", reason: "new_goal", closedObligations: ["acceptance", "review"], carried: ["AF-1"], replacedGoalId: "goal-a",
+  goal: next, ledger: assertionLedgerSnapshot("task-2", rows), process: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small" })), at: 5 };
+ const entries = [{ type: "custom", customType: "agent-hub-goal", data: old }, { type: "custom", customType: "agent-hub-goal-transition", data: transition }, { type: "custom", customType: "agent-hub-goal-transition", data: { ...transition, newTaskId: "task-1" } }];
+ const audit = buildSessionAudit({ entries, sessionDir });
+ const closed = audit.events.find(event => event.status === "closed_new_goal");
+ assert.ok(closed);
+ assert.deepEqual([closed!.kind, closed!.taskId, closed!.requestId, closed!.openRequirements], ["process_obligation", "task-1", "goal-b", ["acceptance", "review"]]);
+ assert.match(closed!.explanation ?? "", /Reason: new goal\. Closed open obligations of the previous task: acceptance, review\. Rows that kept their proof: 1\./);
+ const goals = audit.events.filter(event => event.kind === "goal").map(event => [event.requestId, event.status, event.taskId]);
+ assert.deepEqual(goals, [["goal-a", "goal_activated", "task-1"], ["goal-a", "goal_replaced", "task-1"], ["goal-b", "goal_activated", "task-2"]]);
+ assert.ok(audit.unavailable.includes("goal_transition_integrity"), "an unreadable transition is reported");
+ assert.doesNotMatch(formatSessionAudit(audit), /PRIVATE_/);
+});
+
 test("goal audit follows the session tree: goals on sibling branches never replace one another", async t => {
 	const { createGoalRecord } = await import("./goal.ts");
 	const sessionDir = fixture(t);

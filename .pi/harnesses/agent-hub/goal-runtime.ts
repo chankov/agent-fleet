@@ -6,7 +6,7 @@ import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import type { RuntimeQuestion } from "../ask-user-remote/runtime-ask.ts";
 import type { Assertion } from "./context/assertions-artifacts.ts";
 import { safeTerminalText } from "../lib/fleet-strip-view.ts";
-import { checklistChange, checklistDigest, createGoalRecord, decideGoalSettle, GOAL_CONDITION_MAX_CHARS, goalConditionText, GOAL_CONTINUATION_MARKER, GOAL_SCHEMA, pausedGoal, type GoalEvaluation, type GoalPauseReason, type GoalRecord, type GoalSettleDecision, type GoalSourceKind, type GoalStatus, type GoalVerdictInput } from "./goal.ts";
+import { carryProof, checklistChange, checklistDigest, createGoalRecord, decideGoalSettle, GOAL_CONDITION_MAX_CHARS, goalConditionText, GOAL_CONTINUATION_MARKER, GOAL_SCHEMA, pausedGoal, type GoalEvaluation, type GoalPauseReason, type GoalRecord, type GoalSettleDecision, type GoalSourceKind, type GoalStatus, type GoalVerdictInput } from "./goal.ts";
 
 export const GOAL_ENTRY = "agent-hub-goal";
 
@@ -95,7 +95,13 @@ export function createGoalStore(ports: GoalStorePorts) {
 		if (!restored.pausedOnResume) adopt(restored.goal); else commit(restored.goal, { adoptOnFailure: true });
 		return null;
 	}
-	return { current: (): GoalRecord | null => goal, commit, restore, reset(): void { adopt(null); } };
+	/** Adopt a goal another journal record already holds (a goal transition). */
+	function adoptRecorded(next: GoalRecord): void {
+		const copy = parseGoalRecord(next);
+		if (!copy) throw new Error("the recorded goal is invalid");
+		adopt(copy);
+	}
+	return { current: (): GoalRecord | null => goal, commit, restore, adoptRecorded, reset(): void { adopt(null); } };
 }
 export type GoalStore = ReturnType<typeof createGoalStore>;
 
@@ -161,6 +167,19 @@ export type GoalSource = GoalRecord["source"];
 export const LIVE_GOAL_STATUSES: readonly GoalStatus[] = ["active", "paused"];
 export const isLiveGoal = (goal: GoalRecord | null | undefined): goal is GoalRecord & { status: "active" | "paused" } => !!goal && LIVE_GOAL_STATUSES.includes(goal.status);
 
+/** What a confirmed new goal switches to: one journal record (goal-transition.ts). */
+export interface GoalTaskBegin {
+	goal: GoalRecord;
+	/** The new task's checklist; carried rows keep their proof. */
+	assertions: Assertion[];
+	carried: string[];
+	/** The current task's open process obligations, shown in the question; the switch closes them. */
+	closedObligations: string[];
+	oldTaskId: string;
+	replaced: GoalRecord | null;
+}
+export type GoalTaskBegun = { ok: true; goal: GoalRecord } | { ok: false; reason: string; message: string };
+
 export interface GoalControllerPorts {
 	store: GoalStore;
 	taskId(): string;
@@ -172,6 +191,17 @@ export interface GoalControllerPorts {
 	endWait(id: string, sameTask: boolean): void;
 	/** A process hold that refuses dependent effects (pending task transition, blocked persistence). */
 	blocked(): { reason: string; message: string } | null;
+	/** A hold that refuses a new task. A pending task transition is not one: the new goal resolves it. */
+	transitionBlocked(): { reason: string; message: string } | null;
+	/** Work in flight that a new task would orphan, or null. */
+	inFlight(): string | null;
+	/** The current task's open process obligations. */
+	openObligations(): string[];
+	/** The revision proof is checked at, or null when it cannot be observed. */
+	revision(): string | null;
+	/** Record the new task as one journal entry, then switch to it. */
+	beginTask(input: GoalTaskBegin, ctx: ExtensionContext, signal: AbortSignal): Promise<GoalTaskBegun>;
+	newTaskId(): string;
 	/** Make the ledger tools available for this task, now. */
 	leaseVerification(): void;
 	/** Changes when the Hub restores from the journal (a session start or a tree move); an answer from before does not count. */
@@ -180,7 +210,7 @@ export interface GoalControllerPorts {
 	now(): number;
 }
 export type GoalProposal =
-	| { status: "activated"; goal: GoalRecord; replaced: GoalRecord | null }
+	| { status: "activated"; goal: GoalRecord; replaced: GoalRecord | null; newTask?: { closedObligations: string[]; carried: string[] } }
 	| { status: "declined" | "cancelled"; message: string }
 	| { status: "refused"; reason: "no_checklist" | "empty_condition" | "confirmation_pending" | "goal_persistence_failed" | string; message: string };
 
@@ -195,11 +225,11 @@ function sourceLine(source: GoalSource, bg: boolean): string {
 }
 
 /** The question the human answers. Exactly two options; the first is the only affirmative. */
-export function goalQuestion(input: { condition: string; source: GoalSource; assertions: readonly Assertion[]; replaces: GoalRecord | null; requestId: string; language: string }): RuntimeQuestion {
+export function goalQuestion(input: { condition: string; source: GoalSource; assertions: readonly Assertion[]; replaces: GoalRecord | null; requestId: string; language: string; newTask?: { closedObligations: readonly string[] } }): RuntimeQuestion {
 	const bg = bulgarian(input.language);
 	// Everything the record binds is shown in full, one line per row: the condition,
 	// each row's text and the commands and conditions its checklist digest covers.
-	const shown = input.assertions.map(a => [`- ${safeTerminalText(a.id)} (${safeTerminalText(a.tag)}) ${safeTerminalText(a.text)}`,
+	const shown = input.assertions.map(a => [`- ${safeTerminalText(a.id)} (${safeTerminalText(a.tag)}) ${safeTerminalText(a.text)}${a.status === "proven" ? (bg ? " [доказан]" : " [proven]") : ""}`,
 		...(a.testCommand ? [`test: ${safeTerminalText(a.testCommand)}`] : []),
 		...(a.compilerCommand ? [`compiler: ${safeTerminalText(a.compilerCommand)}`] : []),
 		...(a.criticalConditions?.length ? [`critical: ${a.criticalConditions.map(safeTerminalText).join("; ")}`] : [])].join(" — "));
@@ -214,6 +244,8 @@ export function goalQuestion(input: { condition: string; source: GoalSource; ass
 		bg ? "Goal-ът е изпълнен, когато всеки ред е доказан за текущия revision и процесът е приет. Решава записаното състояние, не модел. Hub-ът го паузира, когато не може да продължи, а operator-ът може да го паузира; само ти можеш да го възобновиш или изчистиш (/af-goal)."
 			: "The goal is met when every row is proven for the current revision and the process is accepted. Recorded state decides, not a model. The Hub pauses it when it cannot go on and the operator may pause it; only you can resume or clear it (/af-goal).",
 		...(input.replaces ? [bg ? `Това заменя текущия goal: "${clip(goalConditionText(input.replaces.condition), 200)}".` : `This replaces the current goal: "${clip(goalConditionText(input.replaces.condition), 200)}".`] : []),
+		...(input.newTask ? [bg ? "Това започва нова задача с този checklist; текущият ledger и goal не се променят, ако откажеш." : "This starts a new task with this checklist; if you decline, the current ledger and goal stay as they are."] : []),
+		...(input.newTask?.closedObligations.length ? [bg ? `Затваря отворените процесни задължения на текущата работа: ${input.newTask.closedObligations.map(safeTerminalText).join(", ")}.` : `It closes the open process obligations of the current work: ${input.newTask.closedObligations.map(safeTerminalText).join(", ")}.`] : []),
 		`goal-request:${input.requestId}`,
 	].join("\n");
 	return {
@@ -231,31 +263,46 @@ function selected(result: unknown, requestId: string, option: string): boolean {
 		&& response?.kind === "selection" && response.selections?.length === 1 && response.selections[0] === option;
 }
 
+const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((item, i) => item === b[i]);
+const copyRow = (a: Assertion): Assertion => ({ ...a, ...(a.criticalConditions ? { criticalConditions: [...a.criticalConditions] } : {}) });
+
 /**
- * Propose a goal over the current ledger and ask the human once. Only a correlated
- * affirmative answer for the same task and the same checklist activates it.
+ * Propose a goal and ask the human once. The live goal's condition again re-confirms
+ * the current ledger in the same task. Any other condition is a new goal: it starts a
+ * new task with the proposed checklist (or the current ledger), and nothing changes
+ * until the human says yes. Only a correlated yes for the context the question was
+ * asked in counts.
  */
 export function createGoalController(ports: GoalControllerPorts) {
 	let pending = false;
-	async function propose(input: { condition: string; source: GoalSource }, ctx: ExtensionContext, signal?: AbortSignal): Promise<GoalProposal> {
+	async function propose(input: { condition: string; source: GoalSource; checklist?: readonly Assertion[] }, ctx: ExtensionContext, signal?: AbortSignal): Promise<GoalProposal> {
 		const condition = goalConditionText(input.condition);
 		if (!condition) return { status: "refused", reason: "empty_condition", message: "No goal was proposed: the condition is empty. State the human's completion condition in their words." };
 		// The human confirms the text that is stored, so a longer one is refused, not cut.
 		if (condition.length > GOAL_CONDITION_MAX_CHARS) return { status: "refused", reason: "condition_too_long", message: `No goal was proposed: the condition has ${condition.length} characters and a goal keeps at most ${GOAL_CONDITION_MAX_CHARS}. State the completion condition more briefly and propose again.` };
-		const hold = ports.blocked();
-		if (hold) return { status: "refused", reason: hold.reason, message: `No goal was proposed: ${hold.message}` };
 		if (pending) return { status: "refused", reason: "confirmation_pending", message: "A goal confirmation is already waiting for the human. Do not ask again; wait for the answer." };
-		const assertions = ports.assertions().map(a => ({ ...a }));
-		if (!assertions.length) {
+		const taskId = ports.taskId(), current = ports.store.current();
+		const live = isLiveGoal(current) && current.taskId === taskId ? current : null;
+		const reconfirm = !!live && live.condition === condition;
+		if (reconfirm && input.checklist) return { status: "refused", reason: "same_goal_checklist", message: "No goal was proposed: this is the current goal's condition, so it keeps its task and ledger. Change its rows with set_assertions, then call propose_goal with the same condition and no checklist." };
+		const held = () => reconfirm ? ports.blocked() : ports.transitionBlocked();
+		const hold = held();
+		if (hold) return { status: "refused", reason: hold.reason, message: `No goal was proposed: ${hold.message}` };
+		if (!reconfirm) { const busy = ports.inFlight(); if (busy) return { status: "refused", reason: "work_in_flight", message: `No goal was proposed: a new goal starts a new task, and ${busy} Wait for it to finish, then propose again.` }; }
+		const ledger = ports.assertions().map(copyRow), ledgerDigest = checklistDigest(ledger);
+		const draft = input.checklist ? input.checklist.map(copyRow) : ledger;
+		if (!draft.length) {
 			ports.leaseVerification();
-			return { status: "refused", reason: "no_checklist", message: "No goal was proposed: the assertion ledger is empty, so there is no checklist to confirm. Turn the condition into sourced assertions with set_assertions (an automated tag with its exact test_command where a check exists; manual or runtime-ui only for what needs a human), then call propose_goal again with the same condition." };
+			return { status: "refused", reason: "no_checklist", message: "No goal was proposed: there is no checklist to confirm. Turn the condition into sourced assertions (an automated tag with its exact test_command where a check exists; manual or runtime-ui only for what needs a human) and call propose_goal again with the same condition and that checklist." };
 		}
-		const taskId = ports.taskId(), digest = checklistDigest(assertions), requestId = ports.newId();
+		const newTaskId = reconfirm ? taskId : ports.newTaskId(), requestId = ports.newId();
+		const carry = () => carryProof(draft, ports.assertions(), { taskId, newTaskId, revision: ports.revision() });
+		const first = reconfirm ? { assertions: ledger, carried: [] as string[] } : carry();
+		const rows = first.assertions, closed = reconfirm ? [] : ports.openObligations();
 		// The record must be storable before the human is asked, or their Yes is wasted.
-		if (!parseGoalRecord(createGoalRecord({ goalId: requestId, taskId, condition, source: input.source, assertions, now: ports.now() })))
-			return { status: "refused", reason: "invalid_checklist", message: `No goal was proposed: the checklist cannot be stored as a goal (assertion ids must be unique, ignoring case, and at most 256 characters). Fix the ledger with set_assertions, then propose again.` };
-		const replaces = isLiveGoal(ports.store.current()) ? ports.store.current() : null;
-		const question = goalQuestion({ condition, source: input.source, assertions, replaces, requestId, language: ports.language() });
+		if (!parseGoalRecord(createGoalRecord({ goalId: requestId, taskId: newTaskId, condition, source: input.source, assertions: rows, now: ports.now() })))
+			return { status: "refused", reason: "invalid_checklist", message: `No goal was proposed: the checklist cannot be stored as a goal (assertion ids must be unique, ignoring case, and at most 256 characters). Fix the checklist, then propose again.` };
+		const question = goalQuestion({ condition, source: input.source, assertions: rows, replaces: live, requestId, language: ports.language(), ...(reconfirm ? {} : { newTask: { closedObligations: closed } }) });
 		const controller = new AbortController(), abort = () => controller.abort(), generation = ports.generation?.();
 		if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
 		pending = true;
@@ -264,14 +311,22 @@ export function createGoalController(ports: GoalControllerPorts) {
 		try { result = await ports.ask(requestId, question, ctx, controller.signal); }
 		catch { result = null; }
 		finally { pending = false; signal?.removeEventListener("abort", abort); ports.endWait(requestId, ports.taskId() === taskId); }
-		// A tree move can land on a branch with the same task and checklist but another goal: the answer was for the branch it was asked on.
-		const unchanged = !controller.signal.aborted && ports.generation?.() === generation && ports.taskId() === taskId && checklistDigest(ports.assertions()) === digest && !ports.blocked();
+		// The answer counts only for the context it was asked in: the branch (a tree move can
+		// land on the same task with another goal), the task, the ledger, and for a new task
+		// the obligations it closes and the rows that keep their proof.
+		const unchanged = !controller.signal.aborted && ports.generation?.() === generation && ports.taskId() === taskId && checklistDigest(ports.assertions()) === ledgerDigest && !held()
+			&& (reconfirm || (!ports.inFlight() && sameList(ports.openObligations(), closed) && sameList(carry().carried, first.carried)));
 		if (unchanged && selected(result, requestId, question.options[1])) return { status: "declined", message: "The human declined this goal; nothing changed. Do not propose it again unless the human asks." };
-		if (!unchanged || !selected(result, requestId, question.options[0])) return { status: "cancelled", message: "The goal confirmation did not complete (cancelled, interrupted, or the task or checklist changed while asking). No goal was set." };
-		const goal = createGoalRecord({ goalId: requestId, taskId, condition, source: input.source, assertions, now: ports.now() });
-		const saved = ports.store.commit(goal);
-		if (!saved.ok) return { status: "refused", reason: saved.reason, message: saved.message };
-		return { status: "activated", goal: saved.goal, replaced: replaces };
+		if (!unchanged || !selected(result, requestId, question.options[0])) return { status: "cancelled", message: "The goal confirmation did not complete (cancelled, interrupted, or the task, ledger or open obligations changed while asking). No goal was set." };
+		const goal = createGoalRecord({ goalId: requestId, taskId: newTaskId, condition, source: input.source, assertions: rows, now: ports.now() });
+		if (reconfirm) {
+			const saved = ports.store.commit(goal);
+			if (!saved.ok) return { status: "refused", reason: saved.reason, message: saved.message };
+			return { status: "activated", goal: saved.goal, replaced: live };
+		}
+		const begun = await ports.beginTask({ goal, assertions: rows, carried: first.carried, closedObligations: closed, oldTaskId: taskId, replaced: live }, ctx, controller.signal);
+		if (!begun.ok) return { status: "refused", reason: begun.reason, message: begun.message };
+		return { status: "activated", goal: begun.goal, replaced: live, newTask: { closedObligations: closed, carried: first.carried } };
 	}
 	return { propose, pending: () => pending };
 }

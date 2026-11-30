@@ -19,12 +19,15 @@ function harness(over: { goal?: GoalRecord; ledger?: Assertion[]; blocked?: stri
 	const store = createGoalStore({ append: (_type, data) => appended.push(data), now: () => 1 });
 	if (over.goal) store.commit(over.goal);
 	appended.length = 0;
-	const assertions = over.ledger ?? ledger;
-	const controller = createGoalController({ store, taskId: () => TASK, assertions: () => assertions, language: () => "English",
+	let assertions = over.ledger ?? ledger, task = TASK;
+	const controller = createGoalController({ store, taskId: () => task, assertions: () => assertions, language: () => "English",
 		ask: async (id, question) => ({ details: { runtimeAsk: { requestId: id }, response: { kind: "selection", selections: [over.answer === "no" ? question.options[1] : question.options[0]] } } }),
-		startWait() {}, endWait() {}, blocked: () => null, leaseVerification() {}, newId: () => "req-1", now: () => 5 * 60000 });
-	const ports: GoalCommandPorts = { store, controller, taskId: () => TASK, now: () => 5 * 60000,
-		evaluate: () => evaluateGoal({ assertions, verdict, taskId: TASK, revision: REV }),
+		startWait() {}, endWait() {}, blocked: () => null, transitionBlocked: () => null, inFlight: () => null, openObligations: () => [], revision: () => REV,
+		// The Hub records one transition and switches (goal-transition.ts); the fake switches only.
+		beginTask: async input => { task = input.goal.taskId; assertions = input.assertions; store.adoptRecorded(input.goal); return { ok: true, goal: store.current()! }; },
+		newTaskId: () => "task-2", leaseVerification() {}, newId: () => "req-1", now: () => 5 * 60000 });
+	const ports: GoalCommandPorts = { store, controller, taskId: () => task, now: () => 5 * 60000,
+		evaluate: () => evaluateGoal({ assertions, verdict, taskId: task, revision: REV }),
 		requestFromOperator: condition => { requests.push(condition); }, resumeBlocked: () => over.blocked ?? null };
 	const ctx = { ui: { notify: (message: string, level: string) => notes.push([level, message]) } } as never;
 	return { run: (args: string) => handleGoalCommand(args, ctx, ports), notes, requests, appended, store };
@@ -62,14 +65,15 @@ test("/af-goal <condition> hands the condition to the operator; the request asks
 	assert.match(h.notes[0][1], /sent to the operator/);
 	const text = goalRequestText("all tests pass");
 	assert.match(text, /^\[Hub goal request · \/af-goal\] The human set this completion condition: "all tests pass"\./);
-	assert.match(text, /set_assertions \(source: "\/af-goal";/);
-	assert.match(text, /Then call propose_goal with this condition/);
+	assert.match(text, /Draft its checklist as sourced assertions: keep current ledger rows that already express it unchanged \(they keep their proof\), otherwise new rows \(source: "\/af-goal";/);
+	assert.match(text, /Then call propose_goal with this condition and that checklist; the human confirms condition and checklist once, and the goal starts a new task\./);
 });
 
 test("/af-goal --ledger asks the human directly and shows the result", async () => {
 	const h = harness();
 	await h.run("--ledger");
-	assert.deepEqual([h.store.current()?.status, h.store.current()?.condition, h.store.current()?.source], ["active", LEDGER_CONDITION, { kind: "command", label: "/af-goal --ledger" }]);
+	assert.deepEqual([h.store.current()?.status, h.store.current()?.condition, h.store.current()?.source, h.store.current()?.taskId], ["active", LEDGER_CONDITION, { kind: "command", label: "/af-goal --ledger" }, "task-2"]);
+	// The current ledger becomes the new task's checklist; AF-1 keeps its proof (same check, same revision).
 	assert.match(h.notes[0][1], /^◎ Hub goal · active · 2\/4/);
 	const empty = harness({ ledger: [] });
 	await empty.run("--ledger");

@@ -13,6 +13,7 @@ import { taskTriageActionAuditRecord, type TaskTriageActionAuditRecord } from ".
 import { projectExecutionTrace, type ExecutionTraceSnapshot } from "./execution-trace.ts";
 import { TOOL_CATALOG_ENTRY_TYPE } from "./tool-catalog-state.ts";
 import { GOAL_ENTRY, parseGoalRecord } from "./goal-runtime.ts";
+import { GOAL_TRANSITION_ENTRY, parseGoalTransition } from "./goal-transition.ts";
 import type { GoalRecord } from "./goal.ts";
 
 const RESULT_SCHEMA = "agent-fleet.runtime-result/v1";
@@ -242,6 +243,25 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
 		return undefined;
 	};
 	const recordGoal = (goal: GoalRecord, at: string | null): void => { goalHistory.set(goal.goalId, [...(goalHistory.get(goal.goalId) ?? []), { at, goal }]); };
+	/** A newly confirmed goal ends the live one it replaces on its own branch; the journal holds one current goal per branch. */
+	const recordGoalEntry = (goal: GoalRecord, entry: unknown): void => {
+		const seen = lineage(entry), at = text(object(entry)?.id);
+		for (const id of [...goalHistory.keys()]) {
+			const prior = id === goal.goalId ? undefined : visibleGoal(id, seen);
+			if (!prior || (prior.status !== "active" && prior.status !== "paused")) continue;
+			const ended: GoalRecord = { ...prior, status: "superseded", updatedAt: goal.updatedAt };
+			recordGoal(ended, at);
+			add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(prior.taskId), requestId: runtimeId(prior.goalId),
+				status: "goal_replaced", evidence: "available", goal: { goalId: prior.goalId, source: prior.source.kind, continuations: prior.continuations, updatedAt: goal.updatedAt }, explanation: GOAL_EXPLANATION.goal_replaced });
+		}
+		const transition = goalTransition(visibleGoal(goal.goalId, seen), goal);
+		recordGoal(goal, at);
+		goals.set(goal.goalId, goal);
+		if (transition) add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(goal.taskId), requestId: runtimeId(goal.goalId),
+			status: transition, evidence: "available",
+			goal: { goalId: goal.goalId, source: goal.source.kind, ...(goal.pause ? { pauseReason: goal.pause.reason } : {}), continuations: goal.continuations, updatedAt: goal.updatedAt },
+			explanation: goal.pause ? redactSecrets(goal.pause.detail).slice(0, 200) : GOAL_EXPLANATION[transition] ?? transition });
+	};
 	for (const entry of input.entries) {
 		const record = entryData(entry), snapshotId = record.type === "compaction" || record.type === "session_compact" ? record.id : null;
 		if (snapshotId) { snapshots.add(snapshotId); continue; }
@@ -273,26 +293,21 @@ export function buildSessionAudit(input: { entries: readonly unknown[]; sessionD
 				obligations, appliedRuleIds, currentStage, admissibleNextAction, auditScope, explanation: `Risk ${risk}; scope ${scope}; budget tier ${budgetTier ?? "unavailable"} limits spend only. Open obligations: ${Object.entries(obligations).filter(([, value]) => value !== "satisfied").map(([name]) => name).join(", ") || "none"}.`, evidence: "available" });
 			continue;
 		}
+		if (record.type === GOAL_TRANSITION_ENTRY) {
+			const transition = parseGoalTransition(record.data);
+			if (!transition) { unavailable.add("goal_transition_integrity"); continue; }
+			latestProcess = transition.process;
+			const closed = transition.closedObligations;
+			add({ kind: "process_obligation", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(transition.oldTaskId), requestId: runtimeId(transition.goal.goalId),
+				status: "closed_new_goal", openRequirements: [...closed], evidence: "available",
+				explanation: `A human-confirmed new goal started a new task (${runtimeId(transition.newTaskId) ?? "unavailable"}). Reason: new goal. Closed open obligations of the previous task: ${closed.join(", ") || "none"}.${transition.carried.length ? ` Rows that kept their proof: ${transition.carried.length}.` : ""}` });
+			recordGoalEntry(transition.goal, entry);
+			continue;
+		}
 		if (record.type === GOAL_ENTRY) {
 			const goal = parseGoalRecord(record.data);
 			if (!goal) { unavailable.add("goal_record_integrity"); continue; }
-			// A newly confirmed goal ends the live one it replaces on its own branch; the journal holds one current goal per branch.
-			const seen = lineage(entry), at = text(object(entry)?.id);
-			for (const id of [...goalHistory.keys()]) {
-				const prior = id === goal.goalId ? undefined : visibleGoal(id, seen);
-				if (!prior || (prior.status !== "active" && prior.status !== "paused")) continue;
-				const ended: GoalRecord = { ...prior, status: "superseded", updatedAt: goal.updatedAt };
-				recordGoal(ended, at);
-				add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(prior.taskId), requestId: runtimeId(prior.goalId),
-					status: "goal_replaced", evidence: "available", goal: { goalId: prior.goalId, source: prior.source.kind, continuations: prior.continuations, updatedAt: goal.updatedAt }, explanation: GOAL_EXPLANATION.goal_replaced });
-			}
-			const transition = goalTransition(visibleGoal(goal.goalId, seen), goal);
-			recordGoal(goal, at);
-			goals.set(goal.goalId, goal);
-			if (transition) add({ kind: "goal", rootSessionId, childDispatchId: null, childSessionId: null, snapshotId: null, taskId: runtimeId(goal.taskId), requestId: runtimeId(goal.goalId),
-				status: transition, evidence: "available",
-				goal: { goalId: goal.goalId, source: goal.source.kind, ...(goal.pause ? { pauseReason: goal.pause.reason } : {}), continuations: goal.continuations, updatedAt: goal.updatedAt },
-				explanation: goal.pause ? redactSecrets(goal.pause.detail).slice(0, 200) : GOAL_EXPLANATION[transition] ?? transition });
+			recordGoalEntry(goal, entry);
 			continue;
 		}
 		if (record.type === "agent-hub-budget-continuation") {
