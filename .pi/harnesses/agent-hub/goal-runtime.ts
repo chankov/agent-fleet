@@ -293,7 +293,7 @@ export function createGoalController(ports: GoalControllerPorts) {
 		const draft = input.checklist ? input.checklist.map(copyRow) : ledger;
 		if (!draft.length) {
 			ports.leaseVerification();
-			return { status: "refused", reason: "no_checklist", message: "No goal was proposed: there is no checklist to confirm. Turn the condition into sourced assertions (an automated tag with its exact test_command where a check exists; manual or runtime-ui only for what needs a human) and call propose_goal again with the same condition and that checklist." };
+			return { status: "refused", reason: "no_checklist", message: "No goal was proposed: there is no checklist to confirm. Turn the condition into sourced assertions in set_assertions form (id, tag, text, source; an automated tag with its exact test_command where a check exists; manual or runtime-ui only for what needs a human) and call propose_goal again with the same condition and that checklist." };
 		}
 		const newTaskId = reconfirm ? taskId : ports.newTaskId(), requestId = ports.newId();
 		const carry = () => carryProof(draft, ports.assertions(), { taskId, newTaskId, revision: ports.revision() });

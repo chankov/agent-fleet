@@ -13,10 +13,8 @@ export interface GoalToolPorts {
 export const PAUSE_GOAL_DESCRIPTION = "Pause the Hub goal when you cannot make progress, with the reason. The Hub stops starting turns for it; only the human resumes or clears it.";
 
 export const PROPOSE_GOAL_DESCRIPTION =
-	"Propose a Hub goal: the human's completion condition and its checklist of sourced assertions, checked against recorded proof and the process obligations. " +
-	"Use it when asked, in any language, to keep working until something holds. A new goal starts a new task with the checklist you pass (without one, the current ledger); " +
-	"nothing changes until the human confirms once. The current goal's condition again re-confirms the current ledger in the same task. " +
-	"Only that human answer activates a goal or starts a task; you cannot activate, clear or mark it met.";
+	"Propose a Hub goal, the human's completion condition with its checklist, when asked in any language to keep working until something holds. " +
+	"Once the human confirms, a new goal starts a new task. You cannot activate, clear or mark it met.";
 
 /** The model's one goal entry point. Activation stays a correlated human decision (goal-runtime.ts). */
 export function registerGoalTools(pi: ExtensionAPI, ports: GoalToolPorts): void {
@@ -26,16 +24,7 @@ export function registerGoalTools(pi: ExtensionAPI, ports: GoalToolPorts): void 
 		description: PROPOSE_GOAL_DESCRIPTION,
 		parameters: Type.Object({
 			condition: Type.String({ description: `The condition, in the human's words (≤${GOAL_CONDITION_MAX_CHARS} chars).` }),
-			checklist: Type.Optional(Type.Array(Type.Object({
-				id: Type.String({ description: "Stable id (A1, A2)." }),
-				tag: Type.String({ description: "test | runtime-ui | code-grep | manual." }),
-				text: Type.String(),
-				source: Type.String(),
-				reference: Type.Optional(Type.String()),
-				test_command: Type.Optional(Type.String({ description: "Exact bash check for test/code-grep." })),
-				compiler_command: Type.Optional(Type.String({ description: "Exact additional bash compiler check." })),
-				critical_conditions: Type.Optional(Type.Array(Type.String())),
-			}), { description: "The new task's checklist, in set_assertions form. It becomes the ledger only when the human confirms. Rows proven for the current task at the current revision with the same text, source and check keep their proof." })),
+			checklist: Type.Optional(Type.Array(Type.Object({}), { description: "set_assertions rows; default: the current ledger." })),
 		}),
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const { condition, checklist } = params as { condition?: unknown; checklist?: unknown };

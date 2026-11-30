@@ -23,11 +23,11 @@ test("propose_goal takes the condition and an optional checklist, and says that 
 	assert.ok(tool);
 	assert.deepEqual(Object.keys(tool.parameters.properties), ["condition", "checklist"]);
 	assert.deepEqual(tool.parameters.required, ["condition"]);
-	assert.deepEqual(Object.keys(tool.parameters.properties.checklist.items.properties), ["id", "tag", "text", "source", "reference", "test_command", "compiler_command", "critical_conditions"]);
+	// The rows are described by name only: the tool is in every catalog (extension-loader.test.ts budget), and the Hub validates them like set_assertions.
+	assert.equal(tool.parameters.properties.checklist.items.type, "object");
+	assert.match(tool.parameters.properties.checklist.description, /set_assertions rows; default: the current ledger/);
 	assert.match(PROPOSE_GOAL_DESCRIPTION, /any language/);
-	assert.match(PROPOSE_GOAL_DESCRIPTION, /A new goal starts a new task with the checklist you pass \(without one, the current ledger\); nothing changes until the human confirms once/);
-	assert.match(PROPOSE_GOAL_DESCRIPTION, /The current goal's condition again re-confirms the current ledger in the same task/);
-	assert.match(PROPOSE_GOAL_DESCRIPTION, /Only that human answer activates a goal/);
+	assert.match(PROPOSE_GOAL_DESCRIPTION, /Once the human confirms, a new goal starts a new task/);
 	assert.match(PROPOSE_GOAL_DESCRIPTION, /cannot activate, clear or mark it met/);
 });
 

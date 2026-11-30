@@ -390,7 +390,9 @@ const RECOMMENDED_SYSTEM1_ALLOWANCE = 6_000;
 // 2026-11-29 (docs/prds PRD-af-goal, decision D2, approved by the maintainer): the
 // propose_goal tool is in every operator catalog, so a goal can be set in plain words
 // in any language without a keyword gate. Its schema measured 556 chars; this
-// allowance covers that tool and nothing else. pause_goal is listed only while a goal
+// allowance covers that tool and nothing else. 2026-11-30 (PLAN-goal-led-autonomy
+// task 3): the optional checklist parameter is named, not described field by field
+// (the Hub validates it like set_assertions), so the tool measures 581 chars. pause_goal is listed only while a goal
 // is held, so it is not part of these fresh-session profiles.
 const GOAL_TOOL_ALLOWANCE = 600;
 const budgetProfiles = [

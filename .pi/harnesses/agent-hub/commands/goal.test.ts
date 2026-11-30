@@ -65,7 +65,7 @@ test("/af-goal <condition> hands the condition to the operator; the request asks
 	assert.match(h.notes[0][1], /sent to the operator/);
 	const text = goalRequestText("all tests pass");
 	assert.match(text, /^\[Hub goal request · \/af-goal\] The human set this completion condition: "all tests pass"\./);
-	assert.match(text, /Draft its checklist as sourced assertions: keep current ledger rows that already express it unchanged \(they keep their proof\), otherwise new rows \(source: "\/af-goal";/);
+	assert.match(text, /Draft its checklist as sourced assertions in set_assertions form \(id, tag, text, source\): keep current ledger rows that already express it unchanged \(they keep their proof\), otherwise new rows \(source: "\/af-goal";/);
 	assert.match(text, /Then call propose_goal with this condition and that checklist; the human confirms condition and checklist once, and the goal starts a new task\./);
 });
 
