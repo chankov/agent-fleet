@@ -96,7 +96,7 @@ fast and portability lanes rerun failed tests.
 
 The repository tests run on the Pi in `devDependencies` (1.7.0), while Fleet
 supports any Pi from 1.1.0 up. The real-Pi lifecycle probes (goal, `/tree`, the
-Hub prompt, specialist results, context continuity) therefore
+Hub prompt, specialist results, context continuity, watchdog silence) therefore
 run on both. `npm run test:pi-probes:min` installs Pi 1.1.0 into
 `bin/test/pi-min/` (a separate package, so it never replaces
 `node_modules/.bin/pi`) and points `CONTEXT_CONTINUITY_PI_RUNTIME` at it:
