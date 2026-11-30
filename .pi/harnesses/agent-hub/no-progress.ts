@@ -320,7 +320,7 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
         invocationStatus(operationId: string, attemptId?: string): InvocationStatus {
             const op = recovery.inspect(operationId);
             if (!op) return { status: 'missing', reason: 'unknown_operation', nextActions: ['inspect the operation id', 're-establish the contract before dispatching'] };
-            if (op.abandoned) return { status: 'abandoned', reason: 'operation_abandoned', nextActions: ['abandon closed the operation; parent obligations remain open', 'start a new task for new work; do not replay the abandoned invocation'] };
+            if (op.abandoned) return { status: 'abandoned', reason: 'operation_abandoned', nextActions: ['abandon closed the operation; parent obligations remain open', 'dispatch new work as a new operation; do not replay the abandoned invocation'] };
             const attempt = attemptId ? op.attempts.find(a => a.attemptId === attemptId) : op.attempts.at(-1);
             if (!attempt?.category) return { status: 'unknown_process', reason: 'pending_or_unknown_process', nextActions: ['settle the live process before recovery', 'independent inspection is allowed; replay is not'] };
             const invocation = invocations.get(attempt.attemptId);
@@ -848,7 +848,7 @@ export function withNoProgress<P extends DispatchAgentParams | SpawnResearchPara
                     const next = renderNextInvocation(d.noProgress, operation.operationId, causeAttempt?.attemptId);
                     return next ? `Original-contract invocation after authorization: ${next}.` : 'Original validated invocation unavailable.';
                 }
-                if (status.status === 'abandoned') return 'Original invocation abandoned: abandon closed the operation and never satisfies parent work; start a new task for new work.';
+                if (status.status === 'abandoned') return 'Original invocation abandoned: abandon closed the operation and never satisfies parent work; dispatch new work as a new operation.';
                 if (status.status === 'unknown_process') return 'Original validated invocation unavailable: pending or unknown process; settle before recovery. Independent inspection is allowed.';
                 if (status.status === 'invalid') return 'Original invocation invalid: correct the invocation shape before dispatching.';
                 return 'Original validated invocation unavailable: missing contract; re-establish the contract before dispatching. Independent inspection is allowed.';

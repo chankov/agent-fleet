@@ -103,7 +103,7 @@ function isResearchDispatchName(d: DispatchExecutorDeps, agent: string): boolean
 function unknownAgentMessage(agent: string, available: string[], researchHint: boolean): string {
 	const roster = available.length ? available.join(", ") : "(none)";
 	if (researchHint) return `"${agent}" is the research role. Call spawn_research (with practices when needed) instead of dispatch_agent. Do not invent a substitute dispatch.`;
-	return `The ${agent} role is not installed. Installed roles: ${roster}. Ask the human to install it (agent-fleet setup); every installed role is always available to dispatch. This does not change the tier or budget. Do not invent a substitute dispatch.`;
+	return `The ${agent} role is not installed. Installed roles: ${roster}. Ask the human to install it (agent-fleet setup); every installed role is always available to dispatch. Do not invent a substitute dispatch.`;
 }
 
 export function validateDispatchAgent(d: DispatchExecutorDeps, agent: string, task: string, ctx?: ExtensionContext, practices?: readonly string[]): ToolExecutionResult | null {
