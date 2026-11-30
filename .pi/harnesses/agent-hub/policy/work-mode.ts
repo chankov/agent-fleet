@@ -21,7 +21,8 @@ export interface WorkModePolicyPorts {
 	getAgenticAskEnabled?(): boolean;
  getFileDiscoveryEnabled?(): boolean;
 	getIdentityLabel(): string | null;
-	getTaskTier(): string | null;
+	/** The task's declared risk and scope: a high risk or a wide scope keeps the ledger tools. */
+	getProcessClassification(): { risk: string; scope: string };
 	getPendingOperations(): PendingOperation[];
 	getContextState(): ContextState;
 	/** True while a Hub goal is requested or held for the current task. */
@@ -60,7 +61,7 @@ export function createWorkModePolicy(ports: WorkModePolicyPorts): WorkModePolicy
 	function resolveIncomingCapabilities(userText: string, newTask = false, refresh = false): void {
 		resolution = resolveCapabilityPacks({
 			userText,
-			taskTier: (["trivial", "small", "feature", "project"] as const).find(tier => tier === ports.getTaskTier()),
+			process: ports.getProcessClassification(),
 			taskPacks, provisionalPacks,
 			comsReady: ports.getComsReady(), herdrReady: ports.getHerdrReady(),
 			pendingOperations: ports.getPendingOperations(), contextState: ports.getContextState(), newTask, goal: !newTask && ports.getGoalLease?.() === true,

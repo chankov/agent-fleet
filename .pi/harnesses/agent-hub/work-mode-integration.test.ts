@@ -136,6 +136,11 @@ test("wiring contract: the single work mode has no switching command, shortcut o
 	assert.doesNotMatch(indexSource, /if \(workMode === [^)]+\)\s*\{\s*pi\.registerCommand/);
 });
 
+test("wiring contract: the heavy-practice gate reads the declared scope and risk, in dispatch and in the dispatch-triage candidates", () => {
+	assert.match(indexSource, /\(processAllowsPersona\(processState,name\) \? null : checkScopePersonaGate\(processState,name\)\)/);
+	assert.doesNotMatch(indexSource, /checkTierPersonaGate/);
+	assert.match(indexSource, /getProcessClassification: \(\) => \(\{ risk: processState\.risk, scope: processState\.scope \}\)/);
+});
 test("wiring contract: an old orchestrator session is told once and continues as the operator", () => {
 	assert.doesNotMatch(workModePolicySource, /WORK_MODE_ENTRY_TYPE|setRestoredWorkMode|commit\(/);
 	assert.match(indexSource, /createWorkModePolicy\(\{/);

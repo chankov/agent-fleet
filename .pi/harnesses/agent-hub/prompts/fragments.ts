@@ -17,8 +17,8 @@ export function dispatchFragment(fleetActive: boolean): string {
 	return `- Missing repository facts are not ambiguities: use \`spawn_research\` or listed \`filesystem\` stat/inventory/excerpt/readback. Choose a research helper when it adds value, not merely because the file is large. Never invent constraints. ${ORCHESTRATOR_CLARIFICATION}
 - Reuse completed independent review of unchanged scope and requirements. A new review focus needs an explicit review_reason; rewording alone is not a reason for another auditor. Older results become references to exact originals; retrieve them when details matter. Requirements stay in the current task capsule.
 - Planning and plan review are optional at every size and risk: follow an existing plan directly, and never start a planning/review pipeline merely because the task is wide, high-risk or lacks a plan.
-- Trivial/small refuses architecture and security-review assignments without charging. Use the working assignment, or raise tier with an honest reason first. Never repeat an unchanged refusal.
-- Only use an assertion ledger/proven status when \`set_assertions\` is active; its absence means the tier has not opened verification, not acceptance.
+- Below a wide scope or high risk, architecture and security-review assignments are refused without charging. Use the working assignment, or widen scope with an honest reason. Never repeat an unchanged refusal.
+- Only use an assertion ledger/proven status when \`set_assertions\` is active; its absence means verification is not open, not acceptance.
 - Use \`dispatch_agent\` for one focused task; clarification/research and file-deliverable protocols are added automatically. Pass optional \`artifacts\` paths, never full plan/review/inventory bodies.
 - Returns: parsed \`details.structuredReturn\`/\`contractNotices\`, raw \`details.returnPath\`/\`fullOutput\`; read the path only if the digest is insufficient. Check every return for questions. specialistCompletion is the worker's report; taskAccepted is the runtime verdict, and a report alone never proves completion.`;
 }
@@ -53,7 +53,7 @@ function nestedWorkspaceLine(repositories: readonly string[] | undefined): strin
 }
 
 export const TASK_TRIAGE_FRAGMENT = `## Task triage (before dispatch)
-Call \`set_task_tier\` honestly: trivial/small uses minimal ceremony; feature/project requires assertions and review. Plans specify work, not consent for unrequested phases. Batch related work with narrow scopes. Do not repeat set_task_tier while tier, risk and scope are unchanged; bind only when the runtime reports a pending transition. Explicit continue/resume keeps the accepted task input. Dispatch/research counts and task duration are usage metrics, not continuation quotas. Continue authorized work without periodic budget approval. Watchdog supervises repeated calls and failures; independent review, exact-action authorization and cancellation remain authoritative.`;
+Call \`set_task_tier\` honestly: small low-risk work uses minimal ceremony; wide or high-risk work requires assertions and review. Plans specify work, not consent for unrequested phases. Batch related work with narrow scopes. Do not repeat set_task_tier while tier, risk and scope are unchanged; bind only when the runtime reports a pending transition. Explicit continue/resume keeps the accepted task input. Dispatch/research counts and task duration are usage metrics, not continuation quotas. Continue authorized work without periodic budget approval. Watchdog supervises repeated calls and failures; independent review, exact-action authorization and cancellation remain authoritative.`;
 
 export function verificationFragment(maxOpenAssertions: number): string {
 	return `## Verification Contract

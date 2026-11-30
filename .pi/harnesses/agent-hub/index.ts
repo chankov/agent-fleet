@@ -67,7 +67,7 @@ import {
 	exemptionsFilePath, type AccessRequest,
 } from "../lib/damage-control-shared.ts";
 import { applyModelOverride, clampDelegateDepth, fallbackModelFor, isReadOnlyToolList, MAX_DELEGATE_DEPTH, normalizeAgentInput, safeAgentKey, safePathWithin, taskFingerprint } from "./helpers.ts";
-import { DEFAULT_TASK_TIER, addTaskClockWait, applyTierChange, basePersonaName, blockingFindingCap, checkTierPersonaGate, createTaskClock, isReviewPersona, openTaskClock, reviewBudgetClause } from "./run-budget.js";
+import { DEFAULT_TASK_TIER, addTaskClockWait, applyTierChange, basePersonaName, blockingFindingCap, checkScopePersonaGate, createTaskClock, isReviewPersona, openTaskClock, reviewBudgetClause } from "./run-budget.js";
 import { countReviewFindings, findingBudgetNotice } from "./review-findings.js";
 import { checkDocsLane, docsLaneNotice } from "./docs-lane.js";
 import { confirmsExternalBlockerInChat } from "./external-blocker.js";
@@ -1136,7 +1136,7 @@ export default function (pi: ExtensionAPI) {
 		getComsReady: () => comsReady,
 		getHerdrReady: () => herdrFleetReady, getAskUserAvailable: () => askUserAvailable,
 		getIdentityLabel: () => identity ? `${identity.name}@${identity.project}` : null,
-		getTaskTier: () => taskTier, getPendingOperations: pendingCapabilityOperations,
+		getProcessClassification: () => ({ risk: processState.risk, scope: processState.scope }), getPendingOperations: pendingCapabilityOperations,
 		getGoalHeld: () => { const goal = goalStore.current(); return isLiveGoal(goal) && goal.taskId === noProgress.taskId(); },
 		getGoalLease: () => { const goal = goalStore.current(); return goalLeaseTaskId === noProgress.taskId() || (isLiveGoal(goal) && goal.taskId === noProgress.taskId()); },
 		getContextState: capabilityContextState, getActiveTools: () => pi.getActiveTools(), setActiveTools: tools => pi.setActiveTools(tools),
@@ -1305,7 +1305,7 @@ export default function (pi: ExtensionAPI) {
   const candidates = [...agentStates.values()].map(s => {
    const name = s.def.name.toLowerCase();
    const research = isResearcherRole(name) || researchPersonas.some(p => p.name.toLowerCase() === name);
-   const gate = processBlock() ?? processPreEffectGate(processState, "child", name) ?? (processAllowsPersona(processState,name) ? null : checkTierPersonaGate(taskTier,name)) ?? checkDocsLane(name, scope, undefined);
+   const gate = processBlock() ?? processPreEffectGate(processState, "child", name) ?? (processAllowsPersona(processState,name) ? null : checkScopePersonaGate(processState,name)) ?? checkDocsLane(name, scope, undefined);
    return { name, description: s.def.description, ...(research ? { excluded: "research_persona" } : s.status === "running" ? { excluded: "busy" } : gate ? { excluded: gate.reason } : {}) };
   });
   return { taskId: noProgress.taskId(), task, scope, language, domain, candidates, constraints: JSON.stringify({ tier: taskTier, process: { risk: processState.risk, scope: processState.scope }, externalBlocked: externalBlockers.length > 0 && !externalBlockerAcknowledged }), complete: !(externalBlockers.length > 0 && !externalBlockerAcknowledged) };
@@ -1407,6 +1407,9 @@ export default function (pi: ExtensionAPI) {
 			ledgerRestoreDiagnostic = null;
 			persistAssertions(); updateAssertionStatus();
 			goalStore.adoptRecorded(input.goal);
+			// The window reset resolves packs as a new task, without a goal. The new task holds one now:
+			// resolve again so it keeps the ledger tools, also when a held goal was replaced (held stays true).
+			workModePolicy.refreshCapabilities(); applyWorkModeTools();
 			updateModeStatus();
 			return { ok: true, goal: goalStore.current()! };
 		} catch (error) {

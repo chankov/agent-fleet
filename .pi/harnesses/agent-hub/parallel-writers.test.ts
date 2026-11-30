@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parallelWriterGate, routeParallelInstance, type WriterEntry } from "./tools/dispatch-execution.ts";
-import { basePersonaName, checkTierPersonaGate, isReviewPersona } from "./run-budget.js";
+import { basePersonaName, checkScopePersonaGate, isReviewPersona } from "./run-budget.js";
 import { safeAgentKey } from "./helpers.ts";
 import { createAgentStateFactory } from "./context/agent-state.ts";
 import { createRosterPolicy } from "./policy/roster.ts";
@@ -200,5 +200,5 @@ test("an instance keeps its base role's review meaning and tier gate", () => {
 	assert.equal(basePersonaName("gpt-4"), "gpt-4", "a real name ending in a number is not an instance");
 	assert.equal(basePersonaName("researcher"), "researcher");
 	assert.equal(isReviewPersona("reviewer--p2"), true);
-	assert.ok(checkTierPersonaGate("small", "reviewer--p2", ["security"]), "an instance cannot bypass the tier gate");
+	assert.ok(checkScopePersonaGate({ risk: "low", scope: "small" }, "reviewer--p2", ["security"]), "an instance cannot bypass the scope gate");
 });

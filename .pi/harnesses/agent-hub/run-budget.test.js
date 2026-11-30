@@ -22,7 +22,8 @@ import {
 	taskClockElapsedMs,
 	turnActiveMs,
 	applyTierChange,
-	checkTierPersonaGate,
+	checkScopePersonaGate,
+	SPECIALIST_RECYCLE_RUNS,
 	blockingFindingCap,
 	isReviewPersona,
 	reviewBudgetClause,
@@ -36,16 +37,15 @@ test("normalizeTaskTier accepts variants and rejects unknowns", () => {
 	assert.equal(normalizeTaskTier(undefined), null);
 });
 
-test("resolveTurnBudget returns tier defaults untouched", () => {
+test("only the child deadline comes from the tier; recycling and delegation are the same for every task", () => {
 	for (const tier of TASK_TIERS) {
-		assert.deepEqual(resolveTurnBudget(tier), TIER_BUDGETS[tier]);
+		assert.deepEqual(resolveTurnBudget(tier), { agentTurnMs: TIER_BUDGETS[tier].agentTurnMs, recycleRuns: SPECIALIST_RECYCLE_RUNS, delegation: true });
 	}
+	assert.equal(SPECIALIST_RECYCLE_RUNS, 5);
 });
 
 test("resolveTurnBudget falls back to small on junk or omitted tier", () => {
-	assert.deepEqual(resolveTurnBudget("junk"), TIER_BUDGETS[DEFAULT_TASK_TIER]);
-	assert.deepEqual(resolveTurnBudget(), TIER_BUDGETS[DEFAULT_TASK_TIER]);
-	assert.deepEqual(resolveTurnBudget(null), TIER_BUDGETS[DEFAULT_TASK_TIER]);
+	for (const tier of ["junk", undefined, null]) assert.equal(resolveTurnBudget(tier).agentTurnMs, TIER_BUDGETS[DEFAULT_TASK_TIER].agentTurnMs);
 });
 
 test("legacy quota overrides are ignored while child deadlines stay bounded", () => {
@@ -56,17 +56,20 @@ test("legacy quota overrides are ignored while child deadlines stay bounded", ()
 	assert.equal(resolveTurnBudget("small", { agentTurnMs: 60_000 }).agentTurnMs, 60_000);
 });
 
-test("delegation is tier-owned and never overridable", () => {
-	assert.equal(resolveTurnBudget("trivial").delegation, false);
-	assert.equal(resolveTurnBudget("small").delegation, false);
-	assert.equal(resolveTurnBudget("feature").delegation, true);
-	assert.equal(resolveTurnBudget("project").delegation, true);
-	assert.equal(resolveTurnBudget("feature", { delegation: false }).delegation, true);
+test("delegation is always available and never overridable; its own caps bound it", () => {
+	for (const tier of TASK_TIERS) assert.equal(resolveTurnBudget(tier).delegation, true);
+	assert.equal(resolveTurnBudget("small", { delegation: false }).delegation, true);
 });
 
-test("every tier has a child-deadline envelope and no quota axes", () => {
+test("the recycle run count may only be lowered", () => {
+	assert.equal(resolveTurnBudget("small", { recycleRuns: 2 }).recycleRuns, 2);
+	assert.equal(resolveTurnBudget("small", { recycleRuns: 9 }).recycleRuns, SPECIALIST_RECYCLE_RUNS);
+	assert.equal(resolveTurnBudget("small", { recycleRuns: null }).recycleRuns, SPECIALIST_RECYCLE_RUNS);
+});
+
+test("every tier has only a child-deadline envelope and no quota axes", () => {
 	assert.deepEqual(Object.keys(TIER_BUDGETS).sort(), [...TASK_TIERS].sort());
-	for (const tier of TASK_TIERS) assert.deepEqual(Object.keys(TIER_BUDGETS[tier]).sort(), ["agentTurnMs", "delegation", "recycleRuns"]);
+	for (const tier of TASK_TIERS) assert.deepEqual(Object.keys(TIER_BUDGETS[tier]).sort(), ["agentTurnMs"]);
 });
 
 test("legacy off overrides cannot reintroduce a continuation quota", () => {
@@ -75,7 +78,7 @@ test("legacy off overrides cannot reintroduce a continuation quota", () => {
 });
 
 test("shouldRecycleSession triggers on run count or context pressure", () => {
-	const budget = resolveTurnBudget("feature"); // recycleRuns 5
+	const budget = resolveTurnBudget("small"); // recycleRuns 5 for every task
 	assert.equal(shouldRecycleSession(0, 99, budget), false); // fresh session never recycles
 	assert.equal(shouldRecycleSession(4, 10, budget), false);
 	assert.equal(shouldRecycleSession(5, 10, budget), true);
@@ -83,7 +86,7 @@ test("shouldRecycleSession triggers on run count or context pressure", () => {
 	assert.equal(shouldRecycleSession(1, RECYCLE_CONTEXT_PCT - 1, budget), false);
 });
 
-test("shouldRecycleSession with recycleRuns off still respects the tier recycle count", () => {
+test("shouldRecycleSession with recycleRuns off still respects the default recycle count", () => {
 	const budget = resolveTurnBudget("feature", { recycleRuns: null });
 	assert.equal(shouldRecycleSession(4, 10, budget), false);
 	assert.equal(shouldRecycleSession(5, 10, budget), true);
@@ -176,43 +179,46 @@ test("TIER_RANK orders every declared tier", () => {
 
 // ── Task-scoped budget (B2) ──────────────────────────────────────────────────
 
-// ── Tier persona gate (B3) ───────────────────────────────────────────────────
+// ── Heavy practice gate (B3): scope and risk, not the tier ────────────────────
 
-test("checkTierPersonaGate blocks heavy assignments at trivial and small", () => {
-	for (const tier of ["trivial", "small"]) {
+const narrow = [{ risk: "unknown", scope: "unknown" }, { risk: "low", scope: "small" }, { risk: "low", scope: "read-only" }, undefined];
+test("checkScopePersonaGate blocks heavy assignments below a wide scope or a high risk", () => {
+	for (const process of narrow) {
 		for (const [role, practices] of [["researcher", ["architecture"]], ["editor", ["architecture", "documentation"]], ["reviewer", ["independent-review", "security"]], ["reviewer--p2", ["security"]]]) {
-			const gate = checkTierPersonaGate(tier, role, practices);
-			assert.ok(gate, `${role} ${practices} should be gated at ${tier}`);
-			assert.equal(gate.reason, "tier_persona_gate");
+			const gate = checkScopePersonaGate(process, role, practices);
+			assert.ok(gate, `${role} ${practices} should be gated at ${JSON.stringify(process)}`);
+			assert.equal(gate.reason, "scope_persona_gate");
 			assert.match(gate.message, /NOT counted against any budget/);
+			// The refusal says how to widen the scope, with a reason.
+			assert.match(gate.message, /call set_task_tier with scope "wide" \(or risk "high"\) and a reason naming what it turned out to contain/);
 		}
 	}
 	assert.deepEqual(HEAVY_PRACTICES, ["architecture"]);
 });
 
-test("checkTierPersonaGate lets the working assignments through at every tier", () => {
-	for (const tier of [...TASK_TIERS, null, "nonsense"]) {
+test("checkScopePersonaGate lets the working assignments through at any scope", () => {
+	for (const process of [...narrow, { risk: "high", scope: "wide" }]) {
 		for (const [role, practices] of [["editor", ["implementation", "testing"]], ["editor", ["security"]], ["editor", ["documentation"]], ["reviewer", ["independent-review"]], ["researcher", ["research"]], ["editor", []]]) {
-			assert.equal(checkTierPersonaGate(tier, role, practices), null, `${role} ${practices}`);
+			assert.equal(checkScopePersonaGate(process, role, practices), null, `${role} ${practices}`);
 		}
 	}
 });
 
-test("checkTierPersonaGate does not gate feature/project or an unset tier", () => {
-	assert.equal(checkTierPersonaGate("feature", "editor", ["architecture"]), null);
-	assert.equal(checkTierPersonaGate("project", "reviewer", ["security"]), null);
-	assert.equal(checkTierPersonaGate(null, "researcher", ["architecture"]), null, "the function itself does not assume; the harness does");
+test("checkScopePersonaGate allows heavy practices for a wide scope or a high risk, whatever the tier", () => {
+	assert.equal(checkScopePersonaGate({ risk: "low", scope: "wide" }, "editor", ["architecture"]), null);
+	assert.equal(checkScopePersonaGate({ risk: "high", scope: "small" }, "reviewer", ["security"]), null);
+	assert.equal(checkScopePersonaGate({ risk: "high", scope: "unknown" }, "researcher", ["architecture"]), null);
 });
 
-test("checkTierPersonaGate is case- and whitespace-insensitive", () => {
-	assert.ok(checkTierPersonaGate("small", " Reviewer ", [" Security "]));
+test("checkScopePersonaGate is case- and whitespace-insensitive", () => {
+	assert.ok(checkScopePersonaGate({ risk: "low", scope: "small" }, " Reviewer ", [" Security "]));
 });
 
 test("the gate names the escape hatch instead of just refusing", () => {
-	const gate = checkTierPersonaGate("trivial", "researcher", ["architecture"]);
+	const gate = checkScopePersonaGate({ risk: "low", scope: "small" }, "researcher", ["architecture"]);
 	assert.match(gate.message, /set_task_tier/);
 	assert.match(gate.message, /reason/);
-	assert.match(gate.message, /Do not raise the tier merely to unlock a persona/);
+	assert.match(gate.message, /Do not widen the scope merely to unlock a practice/);
 });
 
 // ── Review finding budget (B6) ───────────────────────────────────────────────
@@ -343,14 +349,13 @@ test("PLAN38-shaped wall time reports only the active work", () => {
 	assert.equal(taskClockElapsedMs(clock, start + 48 * 60_000), 8 * 60_000);
 });
 
-// ── Skipped triage assumes the cheap tier (finding 4) ───────────────────────
+// ── Skipped classification keeps the apparatus small (finding 4) ────────────
 
-test("the assumed tier is small, so a skipped triage cannot unlock the apparatus", () => {
+test("an undeclared scope and risk cannot unlock the apparatus", () => {
 	assert.equal(DEFAULT_TASK_TIER, "small");
 	for (const [role, practices] of [["researcher", ["architecture"]], ["reviewer", ["security"]]]) {
-		assert.ok(checkTierPersonaGate(DEFAULT_TASK_TIER, role, practices), `${role} ${practices} must stay gated on a skipped triage`);
+		assert.ok(checkScopePersonaGate({ risk: "unknown", scope: "unknown" }, role, practices), `${role} ${practices} must stay gated without a declared scope or risk`);
 	}
-	assert.equal(resolveTurnBudget(DEFAULT_TASK_TIER).delegation, false);
 	assert.equal(blockingFindingCap(DEFAULT_TASK_TIER), 2);
 });
 

@@ -33,41 +33,31 @@ export const RECYCLE_CONTEXT_PCT = 60;
 export const HARD_RECYCLE_CONTEXT_PCT = 100;
 
 export const TIER_BUDGETS = {
-	trivial: {
-		agentTurnMs: 10 * 60_000,
-		recycleRuns: 3,
-		delegation: false,
-	},
-	small: {
-		agentTurnMs: 10 * 60_000,
-		recycleRuns: 3,
-		delegation: false,
-	},
-	feature: {
-		agentTurnMs: 30 * 60_000,
-		recycleRuns: 5,
-		delegation: true,
-	},
-	project: {
-		agentTurnMs: 30 * 60_000,
-		recycleRuns: 5,
-		delegation: true,
-	},
+	trivial: { agentTurnMs: 10 * 60_000 },
+	small: { agentTurnMs: 10 * 60_000 },
+	feature: { agentTurnMs: 30 * 60_000 },
+	project: { agentTurnMs: 30 * 60_000 },
 };
 
-/** Legacy quota overrides are ignored. Only child deadlines and recycling are configurable. */
+// Session recycling and delegation no longer depend on the task tier (2026-11-30,
+// PLAN-goal-led-autonomy task 4): a specialist's session is recycled after this many
+// runs (or by context, see shouldRecycleSession), and delegation is always available
+// within its own caps (helpers.ts: 4 helpers, depth 1). Only the child deadline still
+// reads the tier until the watchdog's silence rule replaces it.
+export const SPECIALIST_RECYCLE_RUNS = 5;
+
+/** Legacy quota overrides are ignored. Overrides may only lower the child deadline and the recycle run count. */
 export function resolveTurnBudget(tier, overrides = {}) {
 	const base = TIER_BUDGETS[normalizeTaskTier(tier) ?? DEFAULT_TASK_TIER];
-	const ceiling = (key) => {
+	const ceiling = (key, value) => {
 		const override = overrides[key];
-		if (override === undefined || override === null) return base[key];
-		if (base[key] == null) return override;
-		return Math.min(base[key], override);
+		if (override === undefined || override === null) return value;
+		return Math.min(value, override);
 	};
 	return {
-		agentTurnMs: ceiling("agentTurnMs"),
-		recycleRuns: ceiling("recycleRuns"),
-		delegation: base.delegation,
+		agentTurnMs: ceiling("agentTurnMs", base.agentTurnMs),
+		recycleRuns: ceiling("recycleRuns", SPECIALIST_RECYCLE_RUNS),
+		delegation: true,
 	};
 }
 
@@ -255,45 +245,43 @@ export function resetTaskClock(clock, now) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Tier persona gate (B3) — heavy apparatus is not available at low tiers
+// Heavy practice gate (B3) — the apparatus follows the declared scope and risk
 // ─────────────────────────────────────────────────────────────────────────────
 //
 // "A trivial ask gets one specialist" was prose in the system prompt, and prose
 // lost: a one-line Azure permission change was routed through planner →
-// plan-reviewer → security-auditor and grew a 1216-line plan. These personas
-// each open a pipeline (plans, reviews, findings that ratchet back into the
-// plan), so at trivial/small tiers they are refused in code. The escape hatch is
-// the honest one: raise the tier with a reason.
+// plan-reviewer → security-auditor and grew a 1216-line plan. A heavy practice
+// opens a pipeline (plans, reviews, findings that ratchet back into the plan), so
+// it is refused in code unless the task's declared scope is wide or its risk high.
+// Until 2026-11-30 the task tier decided this; the tier is a model label and no
+// longer sizes the process (PHILOSOPHY.md, Proportionality).
 
 // Roles replaced personas (PLAN-11-01): weight now comes from the practices an
 // assignment opens, and the only reviewer is the `reviewer` role.
 export const HEAVY_PRACTICES = ["architecture"];
 export const HEAVY_REVIEW_PRACTICES = ["security"];
 export const REVIEW_PERSONAS = ["reviewer"];
-const GATED_TIERS = new Set(["trivial", "small"]);
 
 /**
- * Refuse a heavy persona at a low tier. Returns null when allowed, else
- * { reason, message }. Unknown/absent tier never gates here; the harness assumes
- * DEFAULT_TASK_TIER before calling.
+ * Refuse a heavy practice unless the task's declared scope is wide or its risk is
+ * high. Returns null when allowed, else { reason, message }.
  */
-export function checkTierPersonaGate(tier, persona, practices = []) {
-	const t = normalizeTaskTier(tier);
-	if (!t || !GATED_TIERS.has(t)) return null;
+export function checkScopePersonaGate(process, persona, practices = []) {
+	const scope = process?.scope ?? "unknown", risk = process?.risk ?? "unknown";
+	if (scope === "wide" || risk === "high") return null;
 	const name = basePersonaName(persona);
 	const ids = (practices || []).map(id => String(id).trim().toLowerCase());
 	const heavy = ids.filter(id => HEAVY_PRACTICES.includes(id) || (name === "reviewer" && HEAVY_REVIEW_PRACTICES.includes(id)));
 	if (!heavy.length) return null;
 	const label = `${name} with ${heavy.join(", ")}`;
 	return {
-		reason: "tier_persona_gate",
-		message: `⚠ ${label} is not available at tier "${t}" — and this dispatch was NOT counted against any budget.\n` +
-			`At trivial/small tiers the apparatus is one specialist plus its own evidence: no planning pipeline, ` +
-			`no plan review, no separate audit pass. Each of those personas opens a document/finding loop whose ` +
-			`output then has to be executed and re-reviewed.\n` +
+		reason: "scope_persona_gate",
+		message: `⚠ ${label} needs a wide scope or a high risk; this task is declared scope ${scope}, risk ${risk}. This dispatch was NOT counted against any budget.\n` +
+			`Below that the apparatus is one specialist plus its own evidence: no planning pipeline, no plan review, ` +
+			`no separate audit pass. Each of those opens a document/finding loop whose output then has to be executed and re-reviewed.\n` +
 			`Either dispatch the assignment that does the actual work (an editor with implementation, testing or ` +
-			`documentation, or a reviewer with independent-review), or — if the ask really is bigger than "${t}" — call set_task_tier with a higher tier ` +
-			`AND a reason naming what it turned out to contain. Do not raise the tier merely to unlock a persona.`,
+			`documentation, or a reviewer with independent-review), or — if the work really is wide or risky — call set_task_tier ` +
+			`with scope "wide" (or risk "high") and a reason naming what it turned out to contain. Do not widen the scope merely to unlock a practice.`,
 	};
 }
 

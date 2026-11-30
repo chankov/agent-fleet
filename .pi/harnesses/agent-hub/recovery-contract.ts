@@ -74,6 +74,7 @@ export function recoveryDecision(category: RecoveryCategory, conditions: Recover
 const NOT_STARTED_STATUS = new Set([
 	"not_started",
 	"tier_persona_gate",
+	"scope_persona_gate",
 	"scope_preflight_failed",
 	"artifact_preflight_failed",
 	"task_budget_refused",

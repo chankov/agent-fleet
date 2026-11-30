@@ -108,7 +108,9 @@ test("full extracted Hub prompt preserves exact text, ordering, and ledger", () 
 	// The filesystem tool's own description carries the stat/offset/max_bytes excerpt rule.
 	assert.match(built.systemPrompt, /Choose a research helper when it adds value, not merely because the file is large/);
 	assert.match(built.systemPrompt, /Never repeat an unchanged refusal/);
-	assert.match(built.systemPrompt, /absence means the tier has not opened verification, not acceptance/);
+	assert.match(built.systemPrompt, /absence means verification is not open, not acceptance/);
+	assert.match(built.systemPrompt, /Below a wide scope or high risk, architecture and security-review assignments are refused without charging/);
+	assert.doesNotMatch(built.systemPrompt, /Trivial\/small refuses|feature\/project requires/);
 	assert.match(built.systemPrompt, /Inspect|Check every return for questions/);
 	assert.doesNotMatch(built.systemPrompt, /with the answer\./);
 	assert.match(built.systemPrompt, /risk high; scope small; open obligations: review/);

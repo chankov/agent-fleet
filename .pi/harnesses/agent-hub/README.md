@@ -159,8 +159,10 @@ These are independent runtime axes:
   Herdr panes. `--herdr` opens the Hub alone in a one-pane workspace. Peer groups (`peers.yaml`,
   `just fleet team …`, snapshots and resume) were removed in 2.3.0.
 
-Child deadlines, nested delegation, and Verification Contract rigor follow the **task tier**, not
-Work Mode. Dispatch and research counts are usage, never a per-turn allowance.
+Child deadlines still follow the **task tier**. Nested delegation is always available within its
+own caps, a specialist's session is recycled after 5 runs (or by context), and the heavy practices
+and the ledger tools follow the task's declared **scope and risk** (2026-11-30). Dispatch and
+research counts are usage, never a per-turn allowance.
 
 All Hub slash commands, including `/af-handoff`, are always registered. A command whose
 runtime capability is unavailable refuses with remediation rather than disappearing. `--no-coms`
@@ -1005,12 +1007,13 @@ can no longer hold its parent for hours.
 ### Task triage (complexity tiers)
 
 The dispatcher classifies the current TASK with the `set_task_tier` tool BEFORE its first
-dispatch — `trivial` / `small` / `feature` / `project` — to select resource and
-delegation policy. The tier shows in the `hub-tier` status chip
+dispatch — `trivial` / `small` / `feature` / `project` — with its risk and scope. Today the tier
+selects only the child deadline and the review finding cap; delegation, session recycling, the
+heavy practices and the ledger tools no longer read it. The tier shows in the `hub-tier` status chip
 (`Tier: small · …`), with a trailing `?` while it is only assumed.
 
-Skipping classification assumes **small**. This retains conservative delegation,
-role and child-deadline defaults, without limiting task duration or invocation counts.
+Skipping classification assumes **small** and leaves risk and scope `unknown`, which keeps the
+heavy practices closed, without limiting task duration or invocation counts.
 Planning and plan review remain available on request at every tier.
 
 The tier is **task-scoped and ratcheted**. It survives the user's next message, and it
@@ -1024,8 +1027,12 @@ The remaining policy separates admission, review and usage:
 
 - **Duplicate-dispatch guard** — refuses re-dispatching the same agent with a
   near-identical task inside one turn.
-- **Tier practice gate** — at trivial/small, an assignment with the `architecture` practice, or a
-  `reviewer` with `security`, is refused without charging; raise the tier with a reason first.
+- **Heavy practice gate** — unless the task's declared scope is `wide` or its risk `high`, an
+  assignment with the `architecture` practice, or a `reviewer` with `security`, is refused without
+  charging; widen the scope (or raise the risk) with `set_task_tier` and a reason first. The
+  dispatch-triage candidate filter uses the same check.
+- **Ledger tools** — the verification pack is active while a goal is held or prepared, on an
+  explicit verification request, or when the declared risk is `high` or the scope `wide`.
   Planning and plan review are optional and are never required to admit implementation.
 - **Review rounds** — counted without a hard quota. Review quality and current
   changed-scope evidence remain required where the process calls for them.

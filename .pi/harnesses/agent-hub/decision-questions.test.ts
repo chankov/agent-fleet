@@ -11,6 +11,7 @@ import { parseAfDebateArgs } from "./debate-command.ts";
 import { DEBATE_PANEL_PARAMETERS } from "./tools/debate-panel-core.ts";
 import { createDispatchExecutor, createResearchExecutor } from "./tools/dispatch-execution.ts";
 import { prepareDeps } from "./tools/dispatch-execution.test-support.ts";
+import { createProcessState } from "./process-obligations.ts";
 import { extractAskUserQuestions, extractNeedsResearch } from "./presentation.ts";
 
 const ctx = { cwd: process.cwd(), ui: { notify() {} } } as any;
@@ -162,7 +163,7 @@ test("walk: a factual gap goes to research, not to a Debate; a researcher's prop
 	};
 	(d.state as any).getTurnReport = () => ({ refusals: 0, research: 0 });
 	(d.state as any).getSessionTotals = () => ({ refusals: 0, research: 0 });
-	(d.state as any).getTaskTier = () => "feature"; // architecture is refused at trivial/small
+	(d.state as any).getProcessState = () => ({ ...createProcessState(), risk: "low", scope: "wide" }); // architecture needs a wide scope or a high risk
 	const research = createResearchExecutor(d as any);
 	const gap = await research("gap", { task: "Who owns the retry default?", practices: ["research", "architecture"] }, undefined, undefined, ctx);
 	assert.equal((gap.details as any).exitCode, 0, text(gap));

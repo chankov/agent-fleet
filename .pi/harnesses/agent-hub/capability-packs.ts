@@ -12,7 +12,8 @@ export interface PendingOperation {
 
 export interface CapabilityResolutionInput {
 	userText: string;
-	taskTier?: TaskTier;
+	/** The task's declared risk and scope. */
+	process?: { risk: string; scope: string };
 	taskPacks: readonly CapabilityPack[];
 	/** Provisional packs persist as provisional; they must never silently become active. */
 	provisionalPacks?: readonly CapabilityPack[];
@@ -32,7 +33,7 @@ export type CapabilityReason =
 	| "operator-default"
 	| "explicit-fleet"
 	| "explicit-verification"
-	| "tier-verification"
+	| "risk-scope-verification"
 	| "explicit-peer"
 	| "explicit-workspace"
 	| "explicit-compaction"
@@ -164,7 +165,7 @@ export function resolveCapabilityPacks(input: CapabilityResolutionInput): Capabi
 
 	if (intent.fleet) activate("fleet", "explicit-fleet");
 	if (intent.verification) activate("verification", "explicit-verification");
-	if (input.taskTier === "feature" || input.taskTier === "project") activate("verification", "tier-verification");
+	if (input.process?.risk === "high" || input.process?.scope === "wide") activate("verification", "risk-scope-verification");
 	// A goal keeps the ledger tools; a more specific reason, when present, is kept.
 	if (input.goal && !active.has("verification")) activate("verification", "goal-active");
 	if (intent.peer) activate("peer", "explicit-peer");

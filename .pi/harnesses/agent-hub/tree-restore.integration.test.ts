@@ -123,6 +123,7 @@ assert.ok(taskC && taskC !== taskB, "the confirmed goal started a new task");
 state = await prompt();
 assert.match(state, /process: risk unknown; scope unknown/);
 assert.match(state, /B-1/);
+assert.match(state, /You have these active packs: [^.]*verification/, "the goal's new task keeps the ledger tools");
 append("agent-hub-capability-packs", { ...capabilities(), confirmation: { workspace: "declined" } });
 const leafB = leaf;
 
@@ -210,6 +211,12 @@ status = await goalStatus();
 assert.match(status, /ship the exporter and its docs/);
 assert.match(status, /paused/);
 assert.doesNotMatch(status, /ship the exporter"/, "the previous goal stays with the previous task");
+// A new goal while another goal is held: its new task still opens with the ledger tools.
+ctx.hasUI = true; ctx.ui.select = async (_question, options) => options[0];
+await commands.get("af-goal").handler("--ledger ship the exporter with a demo", ctx);
+ctx.hasUI = false; ctx.ui.select = async () => undefined;
+assert.notEqual(ledgerTask(), recorded.newTaskId, "the replacing goal started its own task");
+assert.match(await prompt(), /You have these active packs: [^.]*verification/, "a goal that replaces a held goal keeps the ledger tools");
 // Pi closes the session; the Hub releases its endpoints and the process can exit.
 await emit("session_shutdown", { type: "session_shutdown" });
 console.log("TREE_RESTORE_OK");

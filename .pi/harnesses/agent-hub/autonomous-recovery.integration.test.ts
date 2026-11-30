@@ -10,12 +10,12 @@ import { createResearchExecutor, createDispatchExecutor } from "./tools/dispatch
 import { evaluateProcessObligations, applyProcessClassification, createProcessState, processPreEffectGate, readOnlyInspectionRoute } from "./process-obligations.ts";
 import { resolveWorkModeTools } from "./work-mode.ts";
 
-function researchDeps(tierRef: { current: string }) {
+function researchDeps(tierRef: { current: string }, scopeRef: { current: "small" | "wide" } = { current: "small" }) {
   const agents = new Map([["builder", { def: { name: "builder", tools: "read" }, runCount: 0, contextPct: 0, lastBackend: null }]]);
   const turnReport: any = { refusals: 0, dispatches: [], research: 0, tier: tierRef.current };
   const sessionTotals: any = { refusals: 0, dispatches: 0, research: 0, billed: 0, out: 0 };
   let turnResearch = 0, taskResearch = 0;
-  const processState = applyProcessClassification(createProcessState(), { risk: "low", scope: "small", reason: "fixture" }).state;
+  const processState = () => applyProcessClassification(createProcessState(), { risk: "low", scope: scopeRef.current, reason: "fixture" }).state;
   return {
     noProgress: createNoProgressGuard(),
     state: {
@@ -25,7 +25,7 @@ function researchDeps(tierRef: { current: string }) {
       getTaskResearchCount: () => taskResearch, setTaskResearchCount: (v: number) => { taskResearch = v; },
       getTaskReviewRounds: () => 0, setTaskReviewRounds() {},
       getTaskTier: () => tierRef.current,
-      getProcessState: () => processState, setProcessState() {}, persistProcessVerdict() {},
+      getProcessState: () => processState(), setProcessState() {}, persistProcessVerdict() {},
       getTurnReport: () => turnReport, getSessionTotals: () => sessionTotals,
       getTurnDispatchFingerprints: () => new Set<string>(),
       getExternalBlockers: () => [], getExternalBlockerAcknowledged: () => false,
@@ -59,15 +59,15 @@ function researchDeps(tierRef: { current: string }) {
   };
 }
 
-test("T1/T7: tier refusal is not_started with 0 launches and 0 indeterminate; feature correction launches once without reset/grant/reconcile", async t => {
+test("T1/T7: a heavy practice refused below a wide scope is not_started with 0 launches and 0 indeterminate; widening the scope launches once without reset/grant/reconcile", async t => {
   const cwd = mkdtempSync(join(tmpdir(), "autonomous-tier-")); t.after(() => rmSync(cwd, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q", cwd]);
-  const tierRef = { current: "small" };
-  const d: any = researchDeps(tierRef);
+  const tierRef = { current: "small" }, scopeRef: { current: "small" | "wide" } = { current: "small" };
+  const d: any = researchDeps(tierRef, scopeRef);
   let launches = 0;
   d.research.spawn = async () => { launches++; return { output: "safe findings", exitCode: 0, elapsed: 1, dispatchId: "research-launch-1", lifecycle: { launched: true, closeSeen: true } }; };
   const run = createResearchExecutor(d);
-  const refused: any = await run("one", { task: "trace paths", persona: "deep-researcher", read_scope: ["src"] } as any, undefined, undefined, { cwd } as any);
+  const refused: any = await run("one", { task: "trace paths", practices: ["architecture"], read_scope: ["src"] } as any, undefined, undefined, { cwd } as any);
   assert.equal(refused.details.recoveryCategory, "not_started");
   assert.equal(refused.details.started, false);
   assert.equal(launches, 0);
@@ -75,11 +75,12 @@ test("T1/T7: tier refusal is not_started with 0 launches and 0 indeterminate; fe
   const guard: any = d.noProgress;
   const ledgerOps = [guard.byDispatch("research-launch-1")].filter(Boolean);
   assert.equal(ledgerOps.length, 0);
-  assert.match(refused.content[0].text, /tier "small"/);
+  assert.match(refused.content[0].text, /needs a wide scope or a high risk; this task is declared scope small, risk low/);
+  assert.match(refused.content[0].text, /Snapshot: tier "small"/, "the refusal carries the authoritative snapshot");
   assert.match(refused.content[0].text, /Prompt prose did not change state/);
-  // Operator corrects the prerequisite (small -> feature) in the same task; no reset.
-  tierRef.current = "feature";
-  const launched: any = await run("two", { task: "trace paths", persona: "deep-researcher", read_scope: ["src"] } as any, undefined, undefined, { cwd } as any);
+  // Operator corrects the prerequisite (scope small -> wide, with a reason) in the same task; no reset. The tier no longer decides.
+  scopeRef.current = "wide";
+  const launched: any = await run("two", { task: "trace paths", practices: ["architecture"], read_scope: ["src"] } as any, undefined, undefined, { cwd } as any);
   assert.equal(launched.details.status, "done");
   assert.equal(launches, 1);
   assert.equal(launched.details.lifecycle?.launched, true);

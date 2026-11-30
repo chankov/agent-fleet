@@ -17,7 +17,7 @@ import { normalizeResearchContract, withNoProgress } from "../no-progress.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { checkTierPersonaGate, isReviewPersona, parallelInstanceName, reviewBudgetClause } from "../run-budget.js";
+import { checkScopePersonaGate, isReviewPersona, parallelInstanceName, reviewBudgetClause } from "../run-budget.js";
 import { checkDocsLane } from "../docs-lane.js";
 import { checkExternalBlockerGate, extractExternalBlockers } from "../external-blocker.js";
 import { checkScope, nestedRevisionScopes, revisionOf, revisionScopes, snapshotRevision, snapshotWorktree } from "../scope-gate.js";
@@ -60,7 +60,7 @@ export function preflightGate(d: DispatchExecutorDeps, persona: string, practice
 	const blockedProcess = s.processBlock?.();
 	if (blockedProcess) return blockedProcess;
 	const process = s.getProcessState?.();
-	return process && processAllowsPersona(process, persona) ? null : checkTierPersonaGate(s.getTaskTier(), persona, [...practices]);
+	return process && processAllowsPersona(process, persona) ? null : checkScopePersonaGate(process, persona, [...practices]);
 }
 
 function refusalCategoryFor(status: string, reason?: string): "not_started" | "operator_cancelled" | "unknown_tool" {

@@ -46,7 +46,7 @@ test("end-to-end deterministic capability matrix exposes only the intended profi
 	assert.ok(!greeting.tools.includes("filesystem"));
 	assert.ok(!greeting.tools.includes("dispatch_triage"));
 
-	const verification = surface({ userText: "Implement this feature with acceptance criteria.", taskTier: "feature" });
+	const verification = surface({ userText: "Implement this feature with acceptance criteria.", process: { risk: "low", scope: "wide" } });
 	assert.ok(VERIFICATION_TOOLS.every(tool => verification.tools.includes(tool)));
 	assert.ok(verification.tools.includes("set_task_tier"), "classification is available without dispatch");
 	assert.ok(absent(verification.tools, [...COMS_TOOLS, ...HERDR_TOOLS]));

@@ -8,7 +8,7 @@ function fixture(rosterSize = 1, _fallbackRosterSize = 0, pendingOperations: any
 	const policy = createWorkModePolicy({
 		getBaselineTools: () => ["read", "edit"], getRosterSize: () => rosterSize,
 		getComsReady: () => comsReady, getHerdrReady: () => false, getAskUserAvailable: () => true, getIdentityLabel: () => null,
-		getTaskTier: () => "feature", getPendingOperations: () => pendingOperations, getContextState: () => "normal",
+		getProcessClassification: () => ({ risk: "low", scope: "wide" }), getPendingOperations: () => pendingOperations, getContextState: () => "normal",
 		getActiveTools: () => activeTools, setActiveTools: tools => { activeTools = tools; }, recordToolCatalog: change => catalogChanges.push(change), persist: (type, data) => entries.push([type, data]),
 	});
 	const notices: [string, string][] = [];

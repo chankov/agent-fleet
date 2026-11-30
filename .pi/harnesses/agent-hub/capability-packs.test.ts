@@ -34,7 +34,8 @@ const explicitIntentCases: Array<{
 		{ name: "operator direct work still holds fleet tools", input: { userText: "Fix the parser and run its tests." }, active: ["core", "fleet"] },
 				{ name: "explicit delegation enables fleet", input: { userText: "Delegate this to a specialist." }, active: ["core", "fleet"] },
 		{ name: "explicit research enables fleet", input: { userText: "Spawn a research helper for this." }, active: ["core", "fleet"] },
-		{ name: "feature acceptance work enables verification", input: { userText: "Implement this feature.", taskTier: "feature" }, active: ["core", "fleet", "verification"] },
+		{ name: "a wide scope enables verification", input: { userText: "Implement this feature.", process: { risk: "low", scope: "wide" } }, active: ["core", "fleet", "verification"] },
+		{ name: "a high risk enables verification", input: { userText: "Implement this feature.", process: { risk: "high", scope: "small" } }, active: ["core", "fleet", "verification"] },
 		{ name: "explicit assertions enable verification", input: { userText: "Verify the acceptance criteria." }, active: ["core", "fleet", "verification"] },
 		{ name: "equivalent Bulgarian acceptance request enables verification", input: { userText: "Провери критериите за приемане." }, active: ["core", "fleet", "verification"] },
 		{ name: "explicit ready coms enables peer", input: { userText: "Send this through coms to the existing peer.", comsReady: true }, active: ["core", "fleet", "peer"] },
@@ -57,9 +58,9 @@ for (const row of explicitIntentCases) {
 	});
 }
 
-test("minimal changed-task verification does not require the heavy verification pack at low tiers", () => {
-	for (const taskTier of ["trivial", "small"] as const) {
-		assert.deepEqual(surface({ userText: "fully implement PLAN54", taskTier }), {
+test("minimal changed-task verification does not require the heavy verification pack below a wide scope or a high risk", () => {
+	for (const process of [{ risk: "unknown", scope: "unknown" }, { risk: "low", scope: "small" }, { risk: "low", scope: "read-only" }]) {
+		assert.deepEqual(surface({ userText: "fully implement PLAN54", process }), {
 			active: ["core", "fleet"], provisional: [], confirmationRequired: [],
 		});
 	}
@@ -171,7 +172,7 @@ test("explicit new-task reset safely drops stale packs but keeps the operator fl
 });
 
 test("persisted capability metadata is compact, restores only valid state, and excludes user text", () => {
-	const resolution = resolveCapabilityPacks(base({ userText: "Delegate this exact secret request", taskTier: "feature" }));
+	const resolution = resolveCapabilityPacks(base({ userText: "Delegate this exact secret request", process: { risk: "low", scope: "wide" } }));
 	const persisted = persistedCapabilityState(resolution);
 	assert.doesNotMatch(JSON.stringify(persisted), /secret request/);
 	assert.deepEqual(latestPersistedCapabilityState([

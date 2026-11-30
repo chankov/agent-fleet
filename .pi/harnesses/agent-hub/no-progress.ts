@@ -694,7 +694,8 @@ function canonical(value: unknown): string {
 /** Wording is intentionally absent: prose cannot manufacture changed execution conditions.
  * Scope mode is a real preflight prerequisite (existing vs authorized create),
  * but a changed fingerprint never overrides cancellation/unknown-effect fences.
- *  Tier and tool-catalog revision ARE included: a tier correction (small→feature) or catalog
+ *  Tier, the declared risk and scope, and the tool-catalog revision ARE included: a scope or risk
+ *  correction (the heavy-practice gate reads them, run-budget.js), a tier correction or a catalog
  *  change is a material prerequisite change that must unblock a not_started retry (T1). */
 export function withNoProgress<P extends DispatchAgentParams | SpawnResearchParams>(
 	d: Pick<DispatchExecutorDeps, "noProgress" | "artifacts"> & Partial<Pick<DispatchExecutorDeps, "budget" | "state" | "getToolCatalogVersion">>,
@@ -759,6 +760,7 @@ export function withNoProgress<P extends DispatchAgentParams | SpawnResearchPara
 			// Authoritative prerequisite snapshot: tier/catalog changes unblock not_started.
 			// Task identity is deliberately excluded so reset cannot bypass cancel/unknown-write fences.
 			tier: (d as any).state?.getTaskTier?.() ?? null,
+			process: (() => { const p = (d as any).state?.getProcessState?.(); return p ? { risk: p.risk, scope: p.scope } : null; })(),
 			catalogVersion: (d as any).getToolCatalogVersion?.() ?? null,
 		});
 		const executorKey = canonicalExecutor(cwd, question ? `${actor}#${question}` : actor);
