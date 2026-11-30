@@ -30,7 +30,7 @@ const debateCommandSource = readFileSync(new URL("./commands/debate.ts", import.
 const commandContextSource = readFileSync(new URL("./commands/context.ts", import.meta.url), "utf8");
 const dispatchAgentToolSource = readFileSync(new URL("./tools/dispatch-agent.ts", import.meta.url), "utf8");
 const spawnResearchToolSource = readFileSync(new URL("./tools/spawn-research.ts", import.meta.url), "utf8");
-const setTaskTierToolSource = readFileSync(new URL("./tools/set-task-tier.ts", import.meta.url), "utf8");
+const setRiskScopeToolSource = readFileSync(new URL("./tools/set-risk-scope.ts", import.meta.url), "utf8");
 const verificationContractToolSource = readFileSync(new URL("./tools/verification-contract.ts", import.meta.url), "utf8");
 const comsToolsSource = readFileSync(new URL("./tools/coms-tools.ts", import.meta.url), "utf8");
 const fleetToolsSource = readFileSync(new URL("./tools/fleet-tools.ts", import.meta.url), "utf8");
@@ -80,23 +80,24 @@ test("operator always holds fleet tools; transitions and S1 stages lease them wi
  const ordinary = tools([]);
  assert.deepEqual(ordinary.packs.active, ["core", "fleet"]);
  assert.equal(ordinary.packs.reasons.fleet, "operator-default");
- assert.ok(ordinary.active.includes("set_task_tier") && ordinary.active.includes("dispatch_agent") && ordinary.active.includes("spawn_research"));
+ assert.ok(ordinary.active.includes("set_risk_scope") && ordinary.active.includes("dispatch_agent") && ordinary.active.includes("spawn_research"));
  for (const stage of ["wide_change", "security_change"] as const) {
   const state = applyTaskTriageAdditions(createProcessState(), { status: "applied", reasons: [stage] }, bind);
   const pending = processOpenObligations(state).some(name => name === "plan" || name === "review") ? [{ pack: "fleet" as const, kind: "process-stage" }] : [];
   const { active, packs } = tools(pending);
   assert.equal(packs.reasons.fleet, "pending-operation");
-  assert.ok(active.includes("set_task_tier") && active.includes("dispatch_agent"), stage);
+  assert.ok(active.includes("set_risk_scope") && active.includes("dispatch_agent"), stage);
   assert.deepEqual(active.filter(name => baseline.includes(name)), baseline, "operator tools unchanged");
   assert.equal(processPreEffectGate(state, "write"), null);
  }
  const transition = tools([{ pack: "fleet", kind: "task-transition" }]);
- assert.ok(transition.active.includes("set_task_tier") && transition.active.includes("dispatch_agent"));
+ assert.ok(transition.active.includes("set_risk_scope") && transition.active.includes("dispatch_agent"));
  assert.deepEqual(tools([]), ordinary, "no lease when the assessment is unavailable");
  assert.match(indexSource, /pendingTaskTransition[\s\S]*?pack: "fleet", kind: "task-transition"/);
  assert.match(indexSource, /processOpenObligations\(processState, currentProcessRevision, privateProofUse\(\)\)[\s\S]*?pack: "fleet", kind: "process-stage"/);
- assert.match(indexSource, /adoptTaskTriageState\(\{ runtime: taskTriage, taskId: id, newTask,[\s\S]*?pendingTransition: pendingTaskTransition/);
- assert.match(triageObligationsSource, /if \(needsBinding\) persist\(options\.newTask \? options\.state : base\);[\s\S]*?await runtime!\.bindInput\(taskId\)[\s\S]*?if \(pendingTransition && runtime && !bound\) throw/);
+ assert.match(indexSource, /adoptTaskTriageState\(\{ runtime: taskTriage, taskId: id,[\s\S]*?pendingTransition: pendingTaskTransition/);
+ assert.match(triageObligationsSource, /if \(needsBinding\) persist\(base\);[\s\S]*?await runtime!\.bindInput\(taskId\)[\s\S]*?if \(pendingTransition && runtime && !bound\) throw/);
+ assert.doesNotMatch(triageObligationsSource, /newTask/, "triage never starts a new task");
  assert.match(indexSource, /onAcceptedInput: \(text, source, replayed\) => \{[\s\S]*?if \(\(source === "extension" && !replayed\) \|\| !text\.trim\(\)\) return;[\s\S]*?evaluatedTaskTriageInputChanged\(taskTriage\?\.current \?\? null, text\)[\s\S]*?pendingTaskTransition = true;[\s\S]*?taskTriage\?\.input\(text, "interactive"\)/);
  assert.match(pressureLifecycleSource, /ports\.onAcceptedInput\?\.\(text, event\.source, replaying\);[\s\S]*?ports\.resolveCapabilities\(text\); ports\.applyWorkMode\(\)/);
 });
@@ -187,7 +188,7 @@ test("wiring contract: extracted Hub tools use typed modules and one flat regist
 	const toolModules = [
 		[dispatchAgentToolSource, "registerDispatchAgent", 1],
 		[spawnResearchToolSource, "registerSpawnResearch", 1],
-		[setTaskTierToolSource, "registerSetTaskTier", 1],
+		[setRiskScopeToolSource, "registerSetRiskScope", 1],
 		[verificationContractToolSource, "registerVerificationContract", 3],
 		[comsToolsSource, "registerComsTools", 4],
 		[fleetToolsSource, "registerFleetTools", 5],
@@ -199,15 +200,15 @@ test("wiring contract: extracted Hub tools use typed modules and one flat regist
 		assert.match(source, new RegExp(`export function ${registrar}\\(pi: ExtensionAPI, ${secondParameter}\\)`));
 		assert.equal((source.match(/registerTool\(\{/g) ?? []).length, count, registrar);
 	}
-	const extractedNames = ["dispatch_agent", "spawn_research", "set_task_tier", "set_assertions", "update_assertion", "get_assertions", "coms_list", "coms_send", "coms_get", "coms_await", "herdr_spawn_peer", "herdr_spawn_pane", "herdr_read_pane", "herdr_close_pane", "herdr_notify", "filesystem"];
+	const extractedNames = ["dispatch_agent", "spawn_research", "set_risk_scope", "set_assertions", "update_assertion", "get_assertions", "coms_list", "coms_send", "coms_get", "coms_await", "herdr_spawn_peer", "herdr_spawn_pane", "herdr_read_pane", "herdr_close_pane", "herdr_notify", "filesystem"];
 	assert.equal(extractedNames.length, 16);
 	for (const name of extractedNames) assert.doesNotMatch(indexSource, new RegExp(`name: "${name}"`));
 	assert.equal((indexSource.match(/registerTool\(\{/g) ?? []).length, 0);
-	assert.match(indexSource, /registerDispatchAgent\(pi, toolCtx, \{[^\n]+\}\);\s*registerSpawnResearch\(pi, toolCtx\);\s*registerRunFlow\(pi, \{[\s\S]*?\}\);\s*registerSetTaskTier\(pi, toolCtx\);\s*registerVerificationContract\(pi, toolCtx\);\s*registerComsTools\(pi, toolCtx\);\s*registerFleetTools\(pi, toolCtx\);\s*registerFilesystemTool\(pi, \{/);
+	assert.match(indexSource, /registerDispatchAgent\(pi, toolCtx, \{[^\n]+\}\);\s*registerSpawnResearch\(pi, toolCtx\);\s*registerRunFlow\(pi, \{[\s\S]*?\}\);\s*registerSetRiskScope\(pi, toolCtx\);\s*registerVerificationContract\(pi, toolCtx\);\s*registerComsTools\(pi, toolCtx\);\s*registerFleetTools\(pi, toolCtx\);\s*registerFilesystemTool\(pi, \{/);
 	assert.equal(existsSync(new URL("./tools/ask-user.ts", import.meta.url)), false);
 	assert.match(toolContextSource, /export interface ToolContext/);
 	assert.doesNotMatch(toolContextSource, /executeTeamAdjust|TeamAdjustParams/);
-	for (const callback of ["executeDispatchAgent", "executeSpawnResearch", "executeSetTaskTier", "executeSetAssertions", "executeUpdateAssertion", "executeGetAssertions", "executeComsList", "executeComsSend", "executeComsGet", "executeComsAwait", "executeHerdrSpawnPeer", "executeHerdrSpawnPane", "executeHerdrReadPane", "executeHerdrClosePane", "executeHerdrNotify"]) {
+	for (const callback of ["executeDispatchAgent", "executeSpawnResearch", "executeSetRiskScope", "executeSetAssertions", "executeUpdateAssertion", "executeGetAssertions", "executeComsList", "executeComsSend", "executeComsGet", "executeComsAwait", "executeHerdrSpawnPeer", "executeHerdrSpawnPane", "executeHerdrReadPane", "executeHerdrClosePane", "executeHerdrNotify"]) {
 		assert.match(toolContextSource, new RegExp(`${callback}: ToolExecutor<`));
 	}
 	assert.match(toolContextSource, /getAssertionCount\(\): number/);
@@ -356,12 +357,12 @@ test("verification-only pack classifies risk without leasing fleet, and the oper
  assert.deepEqual(packs.active,["core","fleet","verification"]);
  const baseline=["read","bash","edit","write"];
  const verificationOnly=resolveWorkModeTools({workMode:"operator",baselineTools:baseline,comsReady:false,herdrReady:false,askUserAvailable:true,capabilityPacks:["core","verification"]});
- for(const name of ["set_task_tier","set_assertions","update_assertion","get_assertions"])assert.ok(verificationOnly.includes(name),name);
+ for(const name of ["set_risk_scope","set_assertions","update_assertion","get_assertions"])assert.ok(verificationOnly.includes(name),name);
  for(const name of ["dispatch_agent","spawn_research"])assert.ok(!verificationOnly.includes(name),name);
  const tools=resolveWorkModeTools({workMode:"operator",baselineTools:baseline,comsReady:false,herdrReady:false,askUserAvailable:true,capabilityPacks:packs.active});
  for(const name of ["dispatch_agent","spawn_research","set_assertions"])assert.ok(tools.includes(name),name);
  assert.deepEqual(tools.filter(name=>baseline.includes(name)),baseline);
  assert.match(processPreEffectGate(createProcessState(),"prove")!.message,/risk/);
  const both=resolveWorkModeTools({workMode:"operator",baselineTools:baseline,comsReady:false,herdrReady:false,askUserAvailable:true,capabilityPacks:["core","fleet","verification"]});
- assert.equal(both.filter(name=>name==="set_task_tier").length,1);
+ assert.equal(both.filter(name=>name==="set_risk_scope").length,1);
 });

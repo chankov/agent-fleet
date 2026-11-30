@@ -22,7 +22,7 @@
     "recover_task",
     "run_flow",
     "set_assertions",
-    "set_task_tier",
+    "set_risk_scope",
     "spawn_research",
     "update_assertion"
   ],

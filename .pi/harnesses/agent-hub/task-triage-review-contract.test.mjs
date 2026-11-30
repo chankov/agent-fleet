@@ -33,13 +33,13 @@ test("generated reviewer gate admits tier preparation without abort, but only on
     const result = hook({ toolName, input }, { abort: () => { aborts++; } });
     return { aborts, blocked: result?.block === true };
   };
-  assert.deepEqual(call("set_task_tier", { tier: "small", risk: "low", scope: "read-only", reason: "independent review" }), { aborts: 0, blocked: false });
-  assert.deepEqual(call("set_task_tier", { tier: "small", risk: "low", scope: "small", reason: "existing README review" }), { aborts: 0, blocked: false });
+  assert.deepEqual(call("set_risk_scope", { risk: "low", scope: "read-only", reason: "independent review" }), { aborts: 0, blocked: false });
+  assert.deepEqual(call("set_risk_scope", { risk: "low", scope: "small", reason: "existing README review" }), { aborts: 0, blocked: false });
   for (const input of [
-    { tier: "small", scope: "read-only", new_task: true, reason: "reset" },
-    { tier: "project", scope: "read-only" },
-    { tier: "small", scope: "wide" },
-  ]) assert.deepEqual(call("set_task_tier", input), { aborts: 1, blocked: true });
+    { risk: "low", scope: "wide", reason: "widen" },
+    { scope: "read-only" },
+    { risk: "extreme", scope: "small" },
+  ]) assert.deepEqual(call("set_risk_scope", input), { aborts: 1, blocked: true });
   assert.deepEqual(call("set_assertions", { assertions: [{ id: "A1", tag: "manual", text: "review", source: "fixture" }] }), { aborts: 0, blocked: false });
   for (const tool of ["spawn_research", "ask_user", "write", "bash"])
     assert.deepEqual(call(tool, {}), { aborts: 1, blocked: true });
@@ -50,7 +50,7 @@ test("generated reviewer gate admits tier preparation without abort, but only on
     assert.deepEqual(call("dispatch_agent", input), { aborts: 1, blocked: true });
   assert.deepEqual(call("dispatch_agent", { ...reviewer, artifacts: [] }), { aborts: 0, blocked: false });
   assert.deepEqual(call("dispatch_agent", reviewer), { aborts: 1, blocked: true });
-  assert.deepEqual(call("set_task_tier", { tier: "small", scope: "read-only" }), { aborts: 1, blocked: true });
+  assert.deepEqual(call("set_risk_scope", { risk: "low", scope: "read-only" }), { aborts: 1, blocked: true });
   assert.deepEqual(call("set_assertions", { assertions: [] }), { aborts: 1, blocked: true });
 });
 

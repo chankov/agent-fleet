@@ -1,11 +1,9 @@
 import type { PrivateProofUse } from '../private-config-review.ts';
 import { profilePeerGate } from '../policy/profile-runtime.ts';
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { consumeReservedTaskId, reserveActualTaskId } from "../budget-recovery.ts";
-import { DEFAULT_TASK_TIER, applyTierChange } from "../run-budget.js";
 import { validateAssertionBatch } from "../assertion-ledger.js";
 import { validateEvidence } from "../evidence-rules.js";
-import { applyProcessClassification, createProcessState, processOpenObligations, processPreEffectGate, type ProcessObligationState } from "../process-obligations.ts";
+import { applyProcessClassification, createProcessState, processPreEffectGate, type ProcessObligationState } from "../process-obligations.ts";
 import { safePathWithin } from "../helpers.ts";
 import { TIMEOUT_MS } from "../../lib/coms-core.ts";
 import type { Assertion, AssertionStatus, AssertionsArtifactsContext } from "../context/assertions-artifacts.ts";
@@ -13,7 +11,7 @@ import type { BudgetContext, TurnReport } from "../context/budgets.ts";
 import type { HubStateContext } from "../context/hub-state.ts";
 import type {
 	ComsAwaitParams, ComsGetParams, ComsListParams, ComsSendParams, SetAssertionsParams,
-	SetTaskTierParams, ToolExecutionResult, ToolExecutor, UpdateAssertionParams,
+	SetRiskScopeParams, ToolExecutionResult, ToolExecutor, UpdateAssertionParams,
 } from "./context.ts";
 
 type Refusal = ToolExecutionResult | null;
@@ -31,7 +29,7 @@ export interface ActionExecutorDeps {
 	setTaskTierAssumed(value: boolean): void;
 	getProcessState?(): ProcessObligationState | null;
 	processBlock?(): { reason: string; message: string } | null;
-	adoptTaskTriage?(taskId: string, newTask: boolean, expandedScope?: string): Promise<ProcessObligationState>;
+	adoptTaskTriage?(taskId: string, expandedScope?: string): Promise<ProcessObligationState>;
 	setProcessState?(value: ProcessObligationState): void;
 	persistProcessState?(value: ProcessObligationState): void;
 	getTaskDispatchCount(): number;
@@ -43,8 +41,6 @@ export interface ActionExecutorDeps {
 	persistLedger?(value: Assertion[]): void;
 	/** After a committed set_assertions; returns a notice for the model when the Hub goal reacted. */
 	onLedgerReplaced?(value: Assertion[]): string | null;
-	/** After set_task_tier opened a new task window. */
-	onNewTask?(): void;
 	/** Why the ledger could not be restored at session start, if it could not. */
 	ledgerRestoreDiagnostic?(): string | null;
 	currentTaskId(): string;
@@ -52,8 +48,6 @@ export interface ActionExecutorDeps {
 	/** The revision over a recorded stage basis; [] is the whole root repository (D8). */
 	revisionOf?(ctx: ExtensionContext, scopes: readonly string[]): string;
  privateProofUse?(ctx: ExtensionContext): PrivateProofUse;
-	confirmTaskSupersession?(input: { oldTaskId: string; newTaskId: string; reason: string }, ctx: ExtensionContext, signal?: AbortSignal): Promise<boolean>;
-	adoptReservedTaskId?(id: string, resetTaskWindow: () => void): void;
 	getIdentity(): unknown | null;
 	getComs(): any;
 	resolveTarget(target: string): { name: string; model?: string } | null;
@@ -62,7 +56,7 @@ export interface ActionExecutorDeps {
 }
 
 export interface ActionExecutors {
-	executeSetTaskTier: ToolExecutor<SetTaskTierParams>;
+	executeSetRiskScope: ToolExecutor<SetRiskScopeParams>;
 	executeSetAssertions: ToolExecutor<SetAssertionsParams>;
 	executeUpdateAssertion: ToolExecutor<UpdateAssertionParams>;
 	executeGetAssertions: ToolExecutor<Record<string, never>>;
@@ -77,77 +71,35 @@ export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
 	const getProcessState = () => d.getProcessState?.() ?? fallbackProcessState;
 	const setProcessState = (value: ProcessObligationState) => { fallbackProcessState = value; d.setProcessState?.(value); d.persistProcessState?.(value); };
 	// Consecutive no-op calls. A model that keeps re-binding is looping; say so instead of repeating one neutral line.
-	let unchangedTierCalls = 0;
-	const executeSetTaskTier: ToolExecutor<SetTaskTierParams> = async (_callId, params, signal, _onUpdate, ctx) => {
-		const { tier, risk, scope, reason, new_task } = params;
+	let unchangedCalls = 0;
+	const executeSetRiskScope: ToolExecutor<SetRiskScopeParams> = async (_callId, params, _signal, _onUpdate, ctx) => {
+		const { risk, scope, reason } = params;
 		// T7: single authoritative snapshot for setter/result/gate. Prompt prose never
 		// changes state — only this explicit tool call does, against one snapshot.
-		const snapshot = {
-			taskId: d.currentTaskId(),
-			tier: d.getTaskTier(),
-			tierAssumed: d.getTaskTierAssumed(),
-			revision: "unavailable",
-			process: getProcessState(),
-			acceptedUserInput: new_task ? d.getAcceptedUserInput?.() ?? "" : "",
-		};
-		if (new_task && !(typeof reason === "string" && reason.trim())) return { content: [{ type: "text", text: "A genuine new task requires a non-empty reason." }], details: { status: "error", reason: "new_task_reason_required" } };
-		if (!new_task) { const refusal = d.provisionalCapabilityRefusal("fleet"); if (refusal) return refusal; }
-		const currentTier = new_task ? null : (snapshot.tierAssumed ? null : snapshot.tier);
-		const change = applyTierChange(currentTier, tier, reason);
-		if (!change.ok) return { content: [{ type: "text", text: change.message }], details: { status: "error", reason: change.reason, tier: change.tier } };
+		const snapshot = { taskId: d.currentTaskId(), revision: "unavailable", process: getProcessState() };
+		const refusal = d.provisionalCapabilityRefusal("fleet"); if (refusal) return refusal;
 		if (d.processBlock?.()?.reason === "process_state_corrupt") return { content: [{ type: "text", text: d.processBlock()!.message }], details: { status: "refused", reason: "process_state_corrupt" } };
-		const processChange = applyProcessClassification(snapshot.process, { risk, scope, reason, newTask: !!new_task });
-		if (!processChange.ok) return { content: [{ type: "text", text: processChange.message }], details: { status: "error", reason: "process_classification", tier: change.tier, risk: processChange.state.risk, scope: processChange.state.scope } };
-        if(!new_task && !snapshot.tierAssumed && change.tier === snapshot.tier && processChange.state.risk === snapshot.process.risk && processChange.state.scope === snapshot.process.scope && !d.processBlock?.()) {
-            unchangedTierCalls++;
-            return {content:[{type:"text",text:`${unchangedTierCalls > 1 ? `Repeated set_task_tier (call ${unchangedTierCalls} in a row with no change) - this is a loop, stop it. ` : ""}Classification unchanged: tier ${snapshot.tier}, risk ${snapshot.process.risk}, scope ${snapshot.process.scope}. The input is already bound to the current task and no task transition is pending; any pending-transition notice in the system prompt is a start-of-turn snapshot that is already satisfied. Do not call set_task_tier again for this input - call the next work tool now.`}],details:{status:"ok",unchanged:true,repeated:unchangedTierCalls,tier:snapshot.tier,risk:snapshot.process.risk,scope:snapshot.process.scope,newTask:false}};
-        }
-        try { snapshot.revision=d.currentRevision(ctx); } catch { /* unchanged unavailable revision remains explicit */ }
-		let reservedNewTaskId: string | undefined;
-		if (new_task) reservedNewTaskId = reserveActualTaskId();
-		if (new_task && processOpenObligations(snapshot.process, d.revisionOf ? scopes => d.revisionOf!(ctx, scopes) : snapshot.revision, d.privateProofUse?.(ctx)).length) {
-			let consumed = false;
-			try {
-				const confirmed = !!d.confirmTaskSupersession && await d.confirmTaskSupersession({ oldTaskId: d.currentTaskId(), newTaskId: reservedNewTaskId!, reason: String(reason).trim() }, ctx, signal);
-				consumed = confirmed && consumeReservedTaskId(reservedNewTaskId!);
-				if (!consumed) return { content: [{ type: "text", text: "Open obligations were not superseded: operator confirmation was absent, denied, stale, duplicate, or for another task." }], details: { status: "refused", reason: "task_supersession_not_authorized" } };
-			} finally {
-				if (!consumed) consumeReservedTaskId(reservedNewTaskId!);
-			}
+		const processChange = applyProcessClassification(snapshot.process, { risk, scope, reason });
+		if (!processChange.ok) return { content: [{ type: "text", text: processChange.message }], details: { status: "error", reason: "process_classification", risk: processChange.state.risk, scope: processChange.state.scope } };
+		if (processChange.state.risk === snapshot.process.risk && processChange.state.scope === snapshot.process.scope && !d.processBlock?.()) {
+			unchangedCalls++;
+			return { content: [{ type: "text", text: `${unchangedCalls > 1 ? `Repeated set_risk_scope (call ${unchangedCalls} in a row with no change) - this is a loop, stop it. ` : ""}Classification unchanged: risk ${snapshot.process.risk}, scope ${snapshot.process.scope}. The input is already bound to the current task and no task transition is pending; any pending-transition notice in the system prompt is a start-of-turn snapshot that is already satisfied. Do not call set_risk_scope again for this input - call the next work tool now.` }], details: { status: "ok", unchanged: true, repeated: unchangedCalls, risk: snapshot.process.risk, scope: snapshot.process.scope } };
 		}
+		try { snapshot.revision = d.currentRevision(ctx); } catch { /* unchanged unavailable revision remains explicit */ }
 		let adopted = processChange.state;
 		try { if (d.adoptTaskTriage) {
-			const bound = await d.adoptTaskTriage(new_task ? reservedNewTaskId! : snapshot.taskId, !!new_task, !new_task && processChange.state.scope !== snapshot.process.scope ? processChange.state.scope : undefined);
-			adopted = applyProcessClassification(bound, { risk, scope, reason, newTask: false }).state;
+			// Binds a pending input to this same task; a scope expansion re-evaluates it for the wider scope.
+			const bound = await d.adoptTaskTriage(snapshot.taskId, processChange.state.scope !== snapshot.process.scope ? processChange.state.scope : undefined);
+			adopted = applyProcessClassification(bound, { risk, scope, reason }).state;
 		} } catch {
-			if (reservedNewTaskId) consumeReservedTaskId(reservedNewTaskId);
-			return { content: [{ type: "text", text: "Task-triage binding could not be persisted; task transition refused." }], details: { status: "refused", reason: "task_triage_persistence" } };
+			return { content: [{ type: "text", text: "Task-triage binding could not be persisted; the classification was not applied." }], details: { status: "refused", reason: "task_triage_persistence" } };
 		}
-		if (new_task) {
-			const resetAt = Date.now();
-			const prior = d.budget.taskResetSnapshot(resetAt);
-			const resetTaskWindow = () => d.budget.resetTaskWindow(null, resetAt, true, snapshot.acceptedUserInput);
-			if (reservedNewTaskId && d.adoptReservedTaskId) d.adoptReservedTaskId(reservedNewTaskId, resetTaskWindow);
-			else resetTaskWindow();
-			if (reservedNewTaskId) consumeReservedTaskId(reservedNewTaskId);
-			// The new task never inherits the prior ledger, even when the journal append fails:
-			// an older snapshot is bound to the prior task identity and is refused on restore.
-			let ledgerNotice = "";
-			try { d.persistLedger?.([]); } catch { ledgerNotice = " The cleared ledger could not be journaled; the prior task's saved ledger stays bound to the prior task and will not be restored into this one."; }
-			d.setAssertions([]);
-			d.artifacts.persistAssertions();
-			if (ledgerNotice) ctx.ui?.notify?.(ledgerNotice.trim(), "warning");
-			d.budget.appendTaskResetEntry("tool:set_task_tier", null, prior, ctx);
-			d.onNewTask?.();
-		}
-		unchangedTierCalls = 0;
-		// Tier first: setProcessState journals the verdict with the current tier, and resume restores the tier from it.
-		d.setTaskTier(change.tier); d.setTaskTierAssumed(false);
+		unchangedCalls = 0;
 		setProcessState(adopted);
-		d.getTurnReport().tier = change.tier; d.budget.updateModeStatus();
+		d.budget.updateModeStatus();
 		const postCommitBlock = d.processBlock?.();
 		if (postCommitBlock) return { content: [{ type: "text", text: postCommitBlock.message }], details: { status: "refused", reason: postCommitBlock.reason, classificationCommitted: true } };
-		return { content: [{ type: "text", text: `${change.message}${new_task ? " (new task window opened; prior assertion ledger cleared)" : ""}\n${processChange.message} The tier sizes the apparatus and child deadlines; it cannot erase correctness obligations.\nThis task so far: ${d.getTaskDispatchCount()} dispatches, ${d.getTaskResearchCount()} research (usage, not quotas).\nThe input is bound to this task; no task transition is pending. Do not call set_task_tier again unless tier, risk or scope really changes.` }], details: { status: "ok", tier: change.tier, risk: adopted.risk, scope: adopted.scope, process: adopted, escalated: change.escalated, newTask: !!new_task, snapshot: { taskId: snapshot.taskId, tier: snapshot.tier, revision: snapshot.revision }, ...(reservedNewTaskId ? { newTaskId: reservedNewTaskId } : {}) } };
+		return { content: [{ type: "text", text: `${processChange.message}\nThis task so far: ${d.getTaskDispatchCount()} dispatches, ${d.getTaskResearchCount()} research (usage, not quotas).\nThe input is bound to this task; no task transition is pending. Do not call set_risk_scope again unless the risk or the scope really changes.` }], details: { status: "ok", risk: adopted.risk, scope: adopted.scope, process: adopted, snapshot: { taskId: snapshot.taskId, revision: snapshot.revision } } };
 	};
 
 	// Persist before adopting: a failed journal append leaves the live ledger untouched.
@@ -229,5 +181,5 @@ export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
 		if (result.status === "error") { const unknown = result.error === "unknown msg_id"; return { content: [{ type: "text", text: unknown ? `coms_await: unknown msg_id ${params.msg_id}` : `coms_await: error — ${result.error}` }], details: unknown ? { error: "unknown msg_id" } : { status: "error", error: result.error } }; }
 		return { content: [{ type: "text", text: typeof result.response === "string" ? result.response : JSON.stringify(result.response, null, 2) }], details: { response: result.response } };
 	};
-	return { executeSetTaskTier, executeSetAssertions, executeUpdateAssertion, executeGetAssertions, executeComsList, executeComsSend, executeComsGet, executeComsAwait };
+	return { executeSetRiskScope, executeSetAssertions, executeUpdateAssertion, executeGetAssertions, executeComsList, executeComsSend, executeComsGet, executeComsAwait };
 }

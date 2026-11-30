@@ -83,7 +83,7 @@ let prompt='';process.stdin.on('data',b=>prompt+=b);process.stdin.on('end',async
  const registration=prepareDamageGuardNative(pi,{ownerId:'root-specialist',cwd:ctx.cwd,tools:['bash'],admit:()=>true});
  assert.equal(registration,null,'disabled optional D6 must not register physical launches');
  assert.ok(entries.some(row=>row.customType==='damage-guard-input'));
- const classified=await tools.get('set_task_tier').execute('tier',{tier:'feature',risk:'low',scope:'small',reason:'Synthetic fixture needs the existing nested-launch budget'},undefined,undefined,ctx);assert.notEqual(classified.isError,true,JSON.stringify(classified));
+ const classified=await tools.get('set_risk_scope').execute('classify',{risk:'low',scope:'small',reason:'Synthetic fixture needs the existing nested-launch budget'},undefined,undefined,ctx);assert.notEqual(classified.isError,true,JSON.stringify(classified));
  ctx.ui.select=async(_prompt,options)=>options.find(option=>option.startsWith('fake/primary'));await commands.get('af-agent-model').handler('editor',ctx);
  const dispatch=await tools.get('dispatch_agent').execute('specialist-call',{agent:'editor',task:'Inspect the synthetic launch contract',backend:'native'},undefined,undefined,ctx);
  assert.equal(dispatch.details.exitCode,0,JSON.stringify(dispatch));

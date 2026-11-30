@@ -79,7 +79,7 @@ the role's route names and refuses without native fallback. The default
 `backend: "auto"` follows `dispatch-policy.yaml` and preserves its configured
 fallback behavior. See [peers serving a role](#coms-peers-serving-a-role).
 
-Capability packs load automatically—do not run an activation command. Explicit task intent activates the matching ready surface; readiness alone never exposes coms or Herdr tools to the model. Ambiguous fleet/peer/workspace intent gets one confirmation before its first side effect, and active task packs persist until the explicit `set_task_tier(new_task: true)` reset.
+Capability packs load automatically—do not run an activation command. Explicit task intent activates the matching ready surface; readiness alone never exposes coms or Herdr tools to the model. Ambiguous fleet/peer/workspace intent gets one confirmation before its first side effect, and active task packs persist until a confirmed goal starts a new task.
 
 Capability flags and runtime gates fail closed:
 
@@ -224,7 +224,7 @@ labels without an LLM attempt ID cannot qualify. No gate is inferred from doctor
 ## Task triage (active experimental; off by default)
 
 Task triage is a separate Hub consumer, not `dispatch_triage` dispatch advice,
-watchdog calibration, or the spend classification performed by `set_task_tier`.
+watchdog calibration, or the risk/scope classification performed by `set_risk_scope`.
 It uses the shared TypeSafe `jev-1.13.0` service, even with watchdog off. After
 explicit configuration and remote-context consent, it assesses user input before
 the first Hub model turn and adds process requirements; it is **active but not
@@ -321,8 +321,8 @@ consumers from making requests. Restart Hub to adopt configuration changes.
   automatic tier/model/permission increase. A low score is not a safety clearance.
 - Additions retain task/evaluation/input provenance. Provider failure, low later
   scores, disable and resume do not erase them. Classification and budgets remain
-  separate. Pending input must be bound through `set_task_tier` before dependent
-  effects; genuine new-task supersession can require human authorization.
+  separate. Pending input must be bound to the current task through `set_risk_scope`
+  before dependent effects; only a human-confirmed goal starts a new task.
 - Stage producers are roles: an `editor` with the `planning` practice writes a
   plan, and an independent `reviewer` produces review evidence. Every installed
   role is always available; when a role definition is missing, the Hub refuses

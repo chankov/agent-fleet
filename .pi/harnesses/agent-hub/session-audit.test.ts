@@ -345,7 +345,7 @@ test("P12 audit includes separate proactive readonly aggregate, not evidence pay
 test("audit counts model-visible tool catalog changes without tool payloads", async t => {
 	const { projectToolCatalogChanges } = await import("./session-audit.ts");
 	const change = (added: string[], removed: string[], changed = true) => ({ type: "custom", customType: "agent-hub-tool-catalog-state", data: { snapshot: { tools: ["secret-tool-body"] }, delta: { added, removed, evidence: { changed } } } });
-	assert.deepEqual(projectToolCatalogChanges([change(["dispatch_agent", "set_task_tier"], []), change([], ["request_compaction"]), change([], [], false), { type: "custom", customType: "other" }]),
+	assert.deepEqual(projectToolCatalogChanges([change(["dispatch_agent", "set_risk_scope"], []), change([], ["request_compaction"]), change([], [], false), { type: "custom", customType: "other" }]),
 		{ changes: 2, toolsAdded: 2, toolsRemoved: 1 });
 	assert.doesNotMatch(JSON.stringify(buildSessionAudit({ entries: [change(["a"], [])], sessionDir: fixture(t) }).toolCatalog), /secret/);
 });

@@ -5,7 +5,7 @@
 // Task tiers — the dispatcher's complexity triage, child deadlines and delegation.
 // Unset/junk tier is treated as DEFAULT_TASK_TIER (`small`).
 export const TASK_TIERS = ["trivial", "small", "feature", "project"];
-// The tier ASSUMED when the dispatcher never called set_task_tier. It is
+// The tier ASSUMED for every task: no tool declares it any more (set_risk_scope declares risk and scope). It was
 // deliberately not the middle of the range: the tier is task-scoped, so a skipped
 // triage latches for the whole task, and skipped triage is exactly the case where
 // the dispatcher was not thinking about proportionality. Assuming `feature` there
@@ -105,7 +105,7 @@ export function budgetStatusLine(counters, tier = null, task = null) {
 //
 // The tier now survives the turn and moves by ratchet: DOWN is free (cheap and
 // self-limiting), UP costs an explicit reason that is recorded and shown. Only
-// an explicit new task (`set_task_tier` with `new_task: true`) clears it.
+// a new task, which a confirmed goal starts, clears it.
 
 export const TIER_RANK = { trivial: 0, small: 1, feature: 2, project: 3 };
 
@@ -270,7 +270,7 @@ export function checkScopePersonaGate(process, persona, practices = []) {
 			`Below that the apparatus is one specialist plus its own evidence: no planning pipeline, no plan review, ` +
 			`no separate audit pass. Each of those opens a document/finding loop whose output then has to be executed and re-reviewed.\n` +
 			`Either dispatch the assignment that does the actual work (an editor with implementation, testing or ` +
-			`documentation, or a reviewer with independent-review), or — if the work really is wide or risky — call set_task_tier ` +
+			`documentation, or a reviewer with independent-review), or — if the work really is wide or risky — call set_risk_scope ` +
 			`with scope "wide" (or risk "high") and a reason naming what it turned out to contain. Do not widen the scope merely to unlock a practice.`,
 	};
 }

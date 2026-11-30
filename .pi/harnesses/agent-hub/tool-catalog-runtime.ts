@@ -52,7 +52,7 @@ export function createToolCatalogRuntime(initial: ToolCatalogSnapshot) {
 		restore(snapshot: ToolCatalogSnapshot) { persistedSnapshot=null; currentCatalog = restoreToolCatalogAfterCompaction(snapshot); return currentCatalog; },
 		reconcile,
 		beginTurn() { activeTurnCatalog = currentCatalog; return activeTurnCatalog; },
-		// Tool changes made during a run (a capability refresh after set_task_tier) reach
+		// Tool changes made during a run (a capability refresh after set_risk_scope) reach
 		// the model with its next request, so each request latches the catalog again.
 		// Latching once per run judged the rest of the run against a stale catalog.
 		beginModelRequest() { activeTurnCatalog = currentCatalog; return activeTurnCatalog; },

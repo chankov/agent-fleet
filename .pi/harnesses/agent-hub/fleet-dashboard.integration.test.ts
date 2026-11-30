@@ -312,7 +312,7 @@ test("task lifecycle closes at agent_end and task-reset mutations are auditable"
 	assert.match(budgetSource, /setTaskClock\(resetTaskClock\(state\.getTaskClock\(\), now\)\)/);
 	assert.doesNotMatch(source + budgetSource, /appendEntry\("agent-hub-mode"/);
 	assert.match(budgetSource, /appendEntry\("agent-hub-task-reset", buildTaskResetAudit\(/);
-	assert.match(actionExecutorsSource, /appendTaskResetEntry\("tool:set_task_tier"/);
+	assert.doesNotMatch(actionExecutorsSource, /appendTaskResetEntry/, "a classification never resets the task window");
 	assert.doesNotMatch(source, /registerCommand\("af-new-task"/);
 	assert.doesNotMatch(source, /registerCommand\("af-hub-mode"/);
 });

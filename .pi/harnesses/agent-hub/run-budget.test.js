@@ -183,7 +183,7 @@ test("checkScopePersonaGate blocks heavy assignments below a wide scope or a hig
 			assert.equal(gate.reason, "scope_persona_gate");
 			assert.match(gate.message, /NOT counted against any budget/);
 			// The refusal says how to widen the scope, with a reason.
-			assert.match(gate.message, /call set_task_tier with scope "wide" \(or risk "high"\) and a reason naming what it turned out to contain/);
+			assert.match(gate.message, /call set_risk_scope with scope "wide" \(or risk "high"\) and a reason naming what it turned out to contain/);
 		}
 	}
 	assert.deepEqual(HEAVY_PRACTICES, ["architecture"]);
@@ -209,7 +209,7 @@ test("checkScopePersonaGate is case- and whitespace-insensitive", () => {
 
 test("the gate names the escape hatch instead of just refusing", () => {
 	const gate = checkScopePersonaGate({ risk: "low", scope: "small" }, "researcher", ["architecture"]);
-	assert.match(gate.message, /set_task_tier/);
+	assert.match(gate.message, /set_risk_scope/);
 	assert.match(gate.message, /reason/);
 	assert.match(gate.message, /Do not widen the scope merely to unlock a practice/);
 });

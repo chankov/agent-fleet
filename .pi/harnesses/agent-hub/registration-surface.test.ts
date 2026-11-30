@@ -67,10 +67,11 @@ test("agent-hub registration surface matches the checked-in fixture", async () =
 		const rendered = dispatch.renderResult!({ content: [], details: { agent: "builder", status: "completed_unverified", executionStatus: "completed", accepted: false, elapsed: 0 } }, { expanded: false } as any, { fg: (_color: string, text: string) => text, bold: (text: string) => text } as any).render(120).join("\n");
 		assert.match(rendered, /acceptance unproven/);
 		assert.doesNotMatch(rendered, /✓/, "exit-zero alone must not display acceptance");
-		assert.ok(extension.tools.has("set_task_tier"), "real loader registered set_task_tier");
+		assert.ok(extension.tools.has("set_risk_scope"), "real loader registered set_risk_scope");
+		assert.equal(extension.tools.has("set_task_tier"), false, "the tier tool is gone");
 		const ctx = { cwd: repoRoot, ui: { notify() {}, setStatus() {} } } as any;
-		const setTier = extension.tools.get("set_task_tier")!.definition;
-		const classified = await setTier.execute!("t11", { tier: "small", risk: "high", scope: "wide", reason: "production callback gate" }, new AbortController().signal, () => {}, ctx);
+		const setRiskScope = extension.tools.get("set_risk_scope")!.definition;
+		const classified = await setRiskScope.execute!("t11", { risk: "high", scope: "wide", reason: "production callback gate" }, new AbortController().signal, () => {}, ctx);
 		// Loader-only registration has no live Pi session for authoritative process persistence.
 		// Classification must fail closed; actual write gating is exercised in live-hook tests.
 		assert.deepEqual(classified.details, { status: "refused", reason: "task_triage_persistence" });

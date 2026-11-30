@@ -166,7 +166,7 @@ The operator cannot activate, resume, clear or complete a goal.
 - `/af-goal resume` makes a paused goal active and evaluates it at once, without waiting for a follow-up that never arrived. It refuses while a hold is still in place.
 - After a checklist change, `resume` works once the confirmed rows are back (rows added since are fine). Otherwise confirm the new checklist with `/af-goal --ledger`; without a condition of its own it keeps the goal's condition.
 - Your input resets the no-progress count.
-- `set_task_tier` with `new_task: true` supersedes the goal.
+- No model tool starts a new task: `set_risk_scope` classifies the current one, and only a new goal the human confirms starts another.
 
 ## Where it shows
 

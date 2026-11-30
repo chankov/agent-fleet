@@ -30,7 +30,7 @@ config or collects a key. Runtime dependencies and caller key readiness remain
 separate. See [exact config and setup](../../../docs/agent-fleet-setup.md#task-triage-active-experimental-off-by-default).
 
 An enabled consumer evaluates accepted user task input before the first model
-turn, including when the dispatcher skips `set_task_tier` or watchdog is off.
+turn, including when the dispatcher skips `set_risk_scope` or watchdog is off.
 Limits: 40 KiB aggregate user task/clarifications, 64 KiB state, 100 logical calls
 per saved session and 2,000 ms per evaluation. Identical input/scope is cached;
 new scope can require another call. Reset, compaction or resume
@@ -51,7 +51,7 @@ This does not require `/af-task-triage-recover`. A pending transition with missi
 input, cancelled assessment, or failed process write still refuses dependent work.
 For a status-only follow-up, `get_assertions` reads the ledger without binding. Writes and agent launches still require binding.
 
-If classification commits but a process block remains, `set_task_tier` reports
+If classification commits but a process block remains, `set_risk_scope` reports
 the block rather than success.
 
 A missing `reviewer` role definition requires the human to install it (`agent-fleet setup`);
@@ -172,7 +172,7 @@ disables only embedded coms; direct operator work and native dispatch remain ava
 
 Capability packs load **automatically** from the current request, task tier, pending work,
 and runtime state; there is no activation command. `core` is always present, and so is `fleet`:
-the operator always holds `dispatch_agent`, `spawn_research`, `poll_panel`, `debate_panel` and `set_task_tier`,
+the operator always holds `dispatch_agent`, `spawn_research`, `poll_panel`, `debate_panel` and `set_risk_scope`,
 because whether to delegate is its judgment rather than a keyword match on the
 request (reason `operator-default`, or a more specific one such as `explicit-fleet`). Acceptance
 work, an existing coms peer, a Herdr pane/watcher request, and explicit or imminent compaction
@@ -354,8 +354,8 @@ Ambiguous peer or workspace intent provisionally exposes the smallest relevant p
 and records its reason in the state capsule and `/af-context`. Before that pack's first side effect,
 the Hub asks one focused `ask_user` confirmation. Confirming promotes it for the task; reject or
 cancel removes it and leaves no message, child, or pane behind. Active task packs persist through
-follow-up turns so a workflow does not lose tools. They shrink only through
-`set_task_tier(new_task: true)` (apart from the operator's fleet and pending-operation leases), never
+follow-up turns so a workflow does not lose tools. They shrink only when a confirmed goal
+starts a new task (apart from the operator's fleet and pending-operation leases), never
 merely because the next message sounds different. Compaction is the transient exception:
 a task-triage assessment refresh preserves the current input's already-resolved explicit
 compaction intent without re-reading task text or promoting declined packs. The next
@@ -464,7 +464,7 @@ Every borrowed idea from another harness passes one test before it lands: *does 
   of on every turn. This reduces repeated history; it makes no provider-token or
   latency guarantee.
 - Plain `continue`/`resume` (including Bulgarian `продължи`, meaning “continue”) retains the accepted task input. An identical
-  `set_task_tier` declaration returns unchanged without another assessment or
+  `set_risk_scope` declaration returns unchanged without another assessment or
   process write. A changed request still requires the existing task binding.
 
 `agent-hub` is the supported home for the former standalone dispatcher features:
@@ -1018,25 +1018,19 @@ dispatched specialists and research helpers; a nested delegate is covered by its
 which also sees the delegate's events. A hung child can no longer hold its parent for hours,
 and a child that keeps working is never stopped for time.
 
-### Task triage (complexity tiers)
+### Risk and scope (`set_risk_scope`)
 
-The dispatcher classifies the current TASK with the `set_task_tier` tool BEFORE its first
-dispatch — `trivial` / `small` / `feature` / `project` — with its risk and scope. The tier no
-longer selects anything at runtime: specialists stop by the watchdog's silence rule, reviews close
-on the findings list, and delegation, session recycling, the heavy practices and the ledger tools
-read the declared risk and scope or the goal. The tier shows in the `hub-tier` status chip
-(`Tier: small · …`), with a trailing `?` while it is only assumed.
+The dispatcher classifies the current TASK with `set_risk_scope(risk, scope, reason)` BEFORE its
+first dispatch: risk `unknown` / `low` / `high`, scope `read-only` / `small` / `wide`. A risk change
+or a scope expansion needs a reason; an expansion also reassesses the risk. Lowering never clears
+acceptance, plan or review. The tool binds a pending task-triage input to the current task; it
+never starts a new task — only a human-confirmed goal does (docs/hub-goal.md).
 
-Skipping classification assumes **small** and leaves risk and scope `unknown`, which keeps the
-heavy practices closed, without limiting task duration or invocation counts.
-Planning and plan review remain available on request at every tier.
-
-The tier is **task-scoped and ratcheted**. It survives the user's next message, and it
-moves in one direction cheaply: **lowering it is always free, raising it requires a
-`reason`** naming what the ask turned out to contain (refused in code otherwise). A
-turn-scoped tier could not bind on a steered run — every correction reset it to null, the
-next dispatch re-assumed `feature`, and the effective tier drifted to the ceiling, because
-nobody ever re-declares `trivial` after a steering message.
+Specialists stop by the watchdog's silence rule, reviews close on the findings list, and
+delegation, session recycling, the heavy practices and the ledger tools read the declared risk and
+scope or the goal. Skipping classification leaves risk and scope `unknown`, which keeps the heavy
+practices closed, without limiting task duration or invocation counts. Planning and plan review
+remain available on request.
 
 The remaining policy separates admission, review and usage:
 
@@ -1044,7 +1038,7 @@ The remaining policy separates admission, review and usage:
   near-identical task inside one turn.
 - **Heavy practice gate** — unless the task's declared scope is `wide` or its risk `high`, an
   assignment with the `architecture` practice, or a `reviewer` with `security`, is refused without
-  charging; widen the scope (or raise the risk) with `set_task_tier` and a reason first. The
+  charging; widen the scope (or raise the risk) with `set_risk_scope` and a reason first. The
   dispatch-triage candidate filter uses the same check.
 - **Ledger tools** — the verification pack is active while a goal is held or prepared, on an
   explicit verification request, or when the declared risk is `high` or the scope `wide`.

@@ -82,7 +82,7 @@ export default function(pi: any) {
           const tc={type:"toolCall",id:"semantic-read-"+calls,name:"read",arguments:{path:calls===1?"large-a.md":"large-b.md",offset:1,limit:1000}};
           msg.content.push(tc);msg.stopReason="toolUse";stream.push({type:"toolcall_start",contentIndex:0,partial:msg});stream.push({type:"toolcall_end",contentIndex:0,toolCall:tc,partial:msg});
         } else if (taskReset && !summary && [1,3,4,5,6].includes(taskStep)) {
-          const tc = taskStep === 3 ? {type:"toolCall",id:"reset-task",name:"set_task_tier",arguments:{tier:"small",risk:"low",scope:"read-only",new_task:true,reason:"User switched from preliminary read to explicit compaction smoke test"}}
+          const tc = taskStep === 3 ? {type:"toolCall",id:"reset-task",name:"set_risk_scope",arguments:{risk:"low",scope:"read-only",reason:"User switched from preliminary read to explicit compaction smoke test"}}
             : taskStep === 5 ? {type:"toolCall",id:"reset-compact",name:"request_compaction",arguments:{reason:"Current user requested compact",continuationPrompt:"Read package.json then return D7_TASK_RESET_FINISHED. Do not repeat reads."}}
             : {type:"toolCall",id:"reset-read-"+taskStep,name:"read",arguments:{path:taskStep===6?"package.json":"README.md"}};
           msg.content.push(tc);msg.stopReason="toolUse";
@@ -246,7 +246,7 @@ test("local deterministic child recovery works with no parent context channel or
  assert.match(result.stdout,/D7_FINAL/);
 });
 
-test("two tasks in one Pi session: authorized new_task keeps current explicit compaction and resumes once", async t=>{
+test("two requests in one Pi session: a classification keeps the current explicit compaction and resumes once", async t=>{
  const dir=mkdtempSync(join(tmpdir(),"d7-task-reset-"));
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  mkdirSync(join(dir,"agent"));writeFileSync(join(dir,"package.json"),'{"type":"module"}');writeFileSync(join(dir,"README.md"),"Read-only test fixture.\n");writeFileSync(join(dir,"probe.ts"),fixture);
@@ -262,12 +262,12 @@ test("two tasks in one Pi session: authorized new_task keeps current explicit co
   child.stdin.write(JSON.stringify({type:"prompt",id:"task-a",message:"Read README.md only, then return D7_TASK_A_FINISHED."})+"\n");
   await wait(()=>messages.some(m=>m.type==="response" && m.id==="task-a") && events().filter(e=>e.event==="settled").length>=1);
   assert.equal(messages.find(m=>m.type==="response" && m.id==="task-a").success,true);
-  child.stdin.write(JSON.stringify({type:"prompt",id:"task-b",message:"This is a different specialist lifecycle test (do not dispatch). Classify it with set_task_tier new_task:true, tier small, risk low, scope read-only. Read README.md once, use request_compaction, continue by reading package.json once, and finish with D7_TASK_RESET_FINISHED. No writes or shell commands."})+"\n");
+  child.stdin.write(JSON.stringify({type:"prompt",id:"task-b",message:"This is a different specialist lifecycle test (do not dispatch). Classify it with set_risk_scope, risk low, scope read-only. Read README.md once, use request_compaction, continue by reading package.json once, and finish with D7_TASK_RESET_FINISHED. No writes or shell commands."})+"\n");
   await wait(()=>messages.some(m=>m.type==="response" && m.id==="task-b") && events().filter(e=>e.event==="settled").length>=3);
   assert.equal(messages.find(m=>m.type==="response" && m.id==="task-b").success,true);
   const records=events();
   assert.equal(records.find(e=>e.event==="provider" && e.call===4)?.compactionToolAvailable,true,JSON.stringify(records));
-  assert.equal(records.filter(e=>e.event==="tool_result" && e.name==="set_task_tier" && !e.error).length,1,JSON.stringify({records,messages:messages.filter(m=>m.type==="tool_execution_end")}));
+  assert.equal(records.filter(e=>e.event==="tool_result" && e.name==="set_risk_scope" && !e.error).length,1,JSON.stringify({records,messages:messages.filter(m=>m.type==="tool_execution_end")}));
   assert.equal(records.filter(e=>e.event==="tool_result" && e.name==="request_compaction" && !e.error).length,1);
   assert.equal(records.filter(e=>e.event==="restored").length,1);
   assert.equal(records.filter(e=>e.event==="provider" && e.continuation).length,2); // read and final output within one continuation

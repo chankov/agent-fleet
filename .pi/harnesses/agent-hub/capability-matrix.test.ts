@@ -48,7 +48,7 @@ test("end-to-end deterministic capability matrix exposes only the intended profi
 
 	const verification = surface({ userText: "Implement this feature with acceptance criteria.", process: { risk: "low", scope: "wide" } });
 	assert.ok(VERIFICATION_TOOLS.every(tool => verification.tools.includes(tool)));
-	assert.ok(verification.tools.includes("set_task_tier"), "classification is available without dispatch");
+	assert.ok(verification.tools.includes("set_risk_scope"), "classification is available without dispatch");
 	assert.ok(absent(verification.tools, [...COMS_TOOLS, ...HERDR_TOOLS]));
 
 	const peer = surface({ userText: "Send this through coms to the existing peer.", comsReady: true });

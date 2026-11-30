@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-const script = (indexUrl: string, goalUrl: string) => `
+const harness = (indexUrl: string, goalUrl: string) => `
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 const stub = "export const copyToClipboard=()=>{},getMarkdownTheme=()=>({}),getAgentDir=()=>process.env.HOME,isToolCallEventType=(name,event)=>event.toolName===name;export class CustomEditor{};export class DynamicBorder{};";
@@ -68,10 +68,11 @@ const moveTo = async target => {
 	} finally { navigating = false; }
 };
 
-// Branch A: task A, low risk, small scope, ledger A-1, no goal.
+`;
+const script = (indexUrl: string, goalUrl: string) => harness(indexUrl, goalUrl) + `// Branch A: task A, low risk, small scope, ledger A-1, no goal.
 await emit("session_start", { type: "session_start" });
 await emit("input", { text: "Build the CSV importer", source: "interactive" });
-await call("set_task_tier", { tier: "feature", risk: "low", scope: "small", reason: "synthetic task A" });
+await call("set_risk_scope", { risk: "low", scope: "small", reason: "synthetic task A" });
 await call("set_assertions", { assertions: [{ id: "A-1", tag: "test", text: "the importer parses CSV", source: "user request" }] });
 const taskA = ledgerTask();
 assert.ok(taskA, "task A is journaled");
@@ -86,11 +87,14 @@ assert.match(state, /A-1/);
 
 // The same branch goes on with a new task, its own ledger and a capability decision.
 await emit("input", { text: "Now build the PDF exporter instead", source: "interactive" });
-// Task A has open obligations, so the human confirms the supersession (first option).
+// Only a confirmed goal starts a new task: the human confirms one (first option), then clears it; task B stays.
 ctx.hasUI = true; ctx.ui.select = async (_question, options) => options[0];
-const superseded = await call("set_task_tier", { tier: "feature", risk: "high", scope: "wide", reason: "the human changed tasks", new_task: true });
+await commands.get("af-goal").handler("--ledger build the PDF exporter", ctx);
 ctx.hasUI = false; ctx.ui.select = async () => undefined;
-assert.notEqual(superseded.details?.status, "refused", JSON.stringify(superseded.content));
+await commands.get("af-goal").handler("clear", ctx);
+followUps.length = 0; // goal B's own follow-up belongs to the cleared goal
+const classifiedB = await call("set_risk_scope", { risk: "high", scope: "wide", reason: "the exporter touches every output path" });
+assert.equal(classifiedB.details?.status, "ok", JSON.stringify(classifiedB.content));
 await call("set_assertions", { assertions: [{ id: "B-1", tag: "test", text: "the exporter writes PDF", source: "user request" }] });
 const taskB = ledgerTask();
 assert.ok(taskB && taskB !== taskA, "a new task on this branch");
@@ -108,7 +112,7 @@ await commands.get("af-goal").handler("--ledger ship the exporter", ctx);
 ctx.hasUI = false; ctx.ui.select = async () => undefined;
 assert.match(notes.join("\\n"), /could not be saved to the session journal \\(disk full\\); nothing changed/);
 assert.equal(ledgerTask(), taskB);
-assert.match(await goalStatus(), /No Hub goal is set/);
+assert.match(await goalStatus(), /Hub goal · cleared/, "only the cleared goal of task B");
 assert.match(await prompt(), /process: risk high; scope wide/);
 
 // "No" changes nothing: the task, ledger and goal stay, after exactly one question.
@@ -120,7 +124,7 @@ ctx.hasUI = false; ctx.ui.select = async () => undefined;
 assert.equal(asked, 1, "one question");
 assert.match(notes.join("\\n"), /declined this goal; nothing changed/);
 assert.equal(ledgerTask(), taskB);
-assert.match(await goalStatus(), /No Hub goal is set/);
+assert.match(await goalStatus(), /Hub goal · cleared/, "only the cleared goal of task B");
 assert.match(await prompt(), /process: risk high; scope wide/);
 
 // The human confirms a goal through /af-goal --ledger. While the question waits, the Hub stays.
@@ -241,7 +245,7 @@ await emit("session_shutdown", { type: "session_shutdown" });
 console.log("TREE_RESTORE_OK");
 `;
 
-test("/tree rebuilds the Hub's task, process state, ledger and goal from the branch it moved to", { timeout: 60000 }, t => {
+function runHub(t: { after(fn: () => void): void }, source: (indexUrl: string, goalUrl: string) => string, marker: RegExp) {
 	const root = mkdtempSync(join(tmpdir(), "tree-restore-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	mkdirSync(join(root, ".ai"));
@@ -253,11 +257,36 @@ test("/tree rebuilds the Hub's task, process state, ledger and goal from the bra
 		const done = spawnSync("git", git, { cwd: root, encoding: "utf8" });
 		assert.equal(done.status, 0, `git ${git.join(" ")}: ${done.stderr}`);
 	}
-	const source = script(new URL("./index.ts", import.meta.url).href, new URL("./goal.ts", import.meta.url).href);
-	const result = spawnSync(process.execPath, ["--experimental-transform-types", "--input-type=module", "--eval", source], {
+	const result = spawnSync(process.execPath, ["--experimental-transform-types", "--input-type=module", "--eval", source(new URL("./index.ts", import.meta.url).href, new URL("./goal.ts", import.meta.url).href)], {
 		cwd: root, encoding: "utf8", timeout: 50000,
 		env: { PATH: process.env.PATH, HOME: root, TERM: "dumb", NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --experimental-transform-types` },
 	});
 	assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
-	assert.match(result.stdout, /TREE_RESTORE_OK/);
+	assert.match(result.stdout, marker);
+}
+
+test("/tree rebuilds the Hub's task, process state, ledger and goal from the branch it moved to", { timeout: 60000 }, t => {
+	runHub(t, script, /TREE_RESTORE_OK/);
+});
+
+// A session journaled before set_risk_scope replaced set_task_tier: its tool results, the task reset
+// the old tool wrote, a process record with a declared tier and a tool catalog naming the old tool.
+const oldSession = (indexUrl: string, goalUrl: string) => harness(indexUrl, goalUrl) + `
+append("agent-hub-tool-catalog", { snapshot: { schema: "agent-fleet.tool-catalog-state/v1", catalogVersion: "old", tools: ["read", "set_task_tier", "dispatch_agent"], mode: "operator" } });
+entries.push({ type: "message", id: "m" + (++seq), parentId: leaf, message: { role: "toolResult", toolName: "set_task_tier", toolCallId: "old-1", content: [{ type: "text", text: "Tier set" }], details: { status: "ok", tier: "feature", newTask: true, newTaskId: "old-task" } } }); leaf = "m" + seq;
+append("agent-hub-task-reset", { schema_version: 1, source: "tool:set_task_tier", label: null, prior: { tier: "feature" } });
+append("agent-hub-process-state", { schema: "agent-fleet.process-obligations/v1", risk: "low", scope: "small", budgetTier: "feature", obligations: {}, state: { risk: "low", scope: "small", changedFiles: [] } });
+await emit("session_start", { type: "session_start" });
+const state = await prompt();
+assert.match(state, /process: risk low; scope small/, "the old process record restores");
+assert.ok(tools.has("set_risk_scope") && !tools.has("set_task_tier"), "only the new tool is registered");
+const classified = await call("set_risk_scope", { risk: "low", scope: "small", reason: "continuing the old session" });
+assert.ok(["ok"].includes(classified.details?.status), JSON.stringify(classified.content));
+notes.length = 0;
+await commands.get("af-audit")?.handler("", ctx);
+console.log("OLD_SESSION_OK");
+`;
+
+test("a session journaled with set_task_tier restores without error and continues with set_risk_scope", { timeout: 60000 }, t => {
+	runHub(t, oldSession, /OLD_SESSION_OK/);
 });

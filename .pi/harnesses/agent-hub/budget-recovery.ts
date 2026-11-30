@@ -1,24 +1,11 @@
-// One-use human authorizations for operator recovery: a retry after cancellation,
-// a recover/abandon action and a task supersession. Continuation quotas were
-// removed, so nothing here renews a budget.
+// One-use human authorizations for operator recovery: a retry after cancellation
+// and a recover/abandon action. Continuation quotas were removed, so nothing here
+// renews a budget. A task changes only through a human-confirmed goal.
 import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import type { RuntimeQuestion } from "../ask-user-remote/runtime-ask.ts";
 
-export type RecoveryOperation = "retry" | "supersede";
-const reservedActualTaskIds = new Set<string>();
-
-/** Stable future task UUID reserved before the one-use supersession question. */
-export function reserveActualTaskId(): string {
-	const id = randomUUID();
-	reservedActualTaskIds.add(id);
-	return id;
-}
-
-/** Consume a reserved id exactly once; refused if missing or already used. */
-export function consumeReservedTaskId(id: string): boolean {
-	return reservedActualTaskIds.delete(id);
-}
+export type RecoveryOperation = "retry";
 export interface BudgetCorrelation { taskId: string; tranche: number; requestId: string; operation: RecoveryOperation; }
 
 /** Keeps the approved identity scoped to one synchronous task-window reset. */
@@ -127,25 +114,4 @@ export async function confirmRecoverAction(input: { taskId: string; operationId:
   return ports.taskId() === input.taskId && ports.valid() && isAffirmative(answer, question, correlation) && ports.consume(nonce);
  } catch { return false; }
  finally { ports.endWait(nonce, ports.taskId() === input.taskId); pendingRecovery.delete(key); }
-}
-
-export interface TaskSupersessionPorts {
- language(): string;
- ask(id: string, params: RuntimeQuestion, ctx: ExtensionContext, signal: AbortSignal): Promise<unknown>;
- startWait(id: string): void;
- endWait(id: string, sameTask: boolean): void;
- currentTaskId(): string;
-}
-
-/** One-use operator decision bound to old/new task identities; callers mutate state only after true. */
-export async function confirmTaskSupersession(input: { oldTaskId: string; newTaskId: string; reason: string }, ctx: ExtensionContext, ports: TaskSupersessionPorts, signal?: AbortSignal): Promise<boolean> {
- const requestId = randomUUID(), controller = new AbortController(), abort = () => controller.abort();
- if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
- const bg = /bulgarian|българ/i.test(ports.language());
- const question: RuntimeQuestion = { question: bg ? "Да изоставя ли еднократно отворените задължения на старата задача?" : "Authorize one-time abandonment of the old task's open obligations?", context: `${input.oldTaskId} → ${input.newTaskId}\n${input.reason}\noperation:supersede\n${requestId}`, options: bg ? ["Да — замени задачата", "Не — запази старата"] : ["Yes — supersede once", "No — keep old task"], allowMultiple: false, allowFreeform: false, allowComment: false };
- ports.startWait(requestId); let result: unknown;
- try { result = await ports.ask(requestId, question, ctx, controller.signal); } catch { return false; }
- finally { ports.endWait(requestId, ports.currentTaskId() === input.oldTaskId); signal?.removeEventListener("abort", abort); }
- const correlation: BudgetCorrelation = { taskId: input.oldTaskId, tranche: 0, requestId, operation: "supersede" };
- return !controller.signal.aborted && ports.currentTaskId() === input.oldTaskId && isAffirmative(result, question, correlation);
 }

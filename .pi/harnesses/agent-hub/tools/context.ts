@@ -40,14 +40,12 @@ export interface SpawnResearchParams {
 	expected_result?: string;
 }
 
-export interface SetTaskTierParams {
-	tier: string;
-	/** Explicit correctness risk; omitted legacy calls remain unknown, never low. */
-	risk?: "unknown" | "low" | "high";
+export interface SetRiskScopeParams {
+	/** Explicit correctness risk. */
+	risk: "unknown" | "low" | "high";
 	/** Explicit process scope, separate from dispatch path globs. */
-	scope?: "read-only" | "small" | "wide";
+	scope: "read-only" | "small" | "wide";
 	reason?: string;
-	new_task?: boolean;
 }
 
 export interface SetAssertionsParams {
@@ -136,7 +134,7 @@ export interface ToolContext {
 	executeSpawnResearch: ToolExecutor<SpawnResearchParams>;
 	/** Read-only recovery analysis without the research no-progress fence. */
 	executeRecoveryResearch: ToolExecutor<SpawnResearchParams>;
-	executeSetTaskTier: ToolExecutor<SetTaskTierParams>;
+	executeSetRiskScope: ToolExecutor<SetRiskScopeParams>;
 	executeSetAssertions: ToolExecutor<SetAssertionsParams>;
 	executeUpdateAssertion: ToolExecutor<UpdateAssertionParams>;
 	executeGetAssertions: ToolExecutor<Record<string, never>>;

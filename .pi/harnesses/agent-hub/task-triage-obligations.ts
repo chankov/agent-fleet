@@ -34,44 +34,25 @@ export function recoverTaskTriageProcessState(options: {
  return restored;
 }
 
-/** Persist the transition before changing a runtime scope or reserving a scoped evaluation. */
+/** Persist the transition before changing a runtime scope or reserving a scoped evaluation. Binds a
+ * pending input to the SAME task: a new task starts only through a confirmed goal (index.ts beginGoalTask). */
 export async function adoptTaskTriageState(options: {
- runtime: ReturnType<typeof createTaskTriageRuntime> | null; taskId: string; newTask: boolean;
+ runtime: ReturnType<typeof createTaskTriageRuntime> | null; taskId: string;
  expandedScope?: string; pendingTransition: boolean; state: ProcessObligationState;
  persist(state: ProcessObligationState): void; onPostCommitFailure(): void;
 }): Promise<ProcessObligationState> {
  const { runtime, taskId, expandedScope, pendingTransition, persist } = options;
- const base = options.newTask ? createProcessState() : options.state;
- if (options.newTask) {
-  // Consumed predecessor input is not successor input. Keep its ownership and
-  // journal intact until the fresh candidate is durably appended.
-  let bound = null;
-  if (pendingTransition && runtime) {
-   persist(options.state);
-   bound = await runtime.bindInput(taskId, true);
-   if (!bound) throw new Error("pending input was not evaluated");
-  }
-  const next = bound ? applyTaskTriageAdditions(base, bound.assessment, { taskId, evaluationId: bound.evaluationId, inputRevision: bound.revision }) : base;
-  try { persist(next); } catch (error) {
-   if (bound) options.onPostCommitFailure();
-   throw error;
-  }
-  runtime?.retirePredecessor(bound);
-  return next;
- }
- // Before binding, persist only the *current* obligations. A refused new-task
- // transition must leave the journal safe to restore even if binding is cancelled.
+ const base = options.state;
+ // Before binding, persist only the *current* obligations, so the journal stays safe
+ // to restore even if binding is cancelled.
  const needsBinding = !!(pendingTransition && runtime && !runtime.current);
- if (needsBinding) persist(options.newTask ? options.state : base);
+ if (needsBinding) persist(base);
  const bound = needsBinding ? await runtime!.bindInput(taskId) : runtime?.current;
  if (pendingTransition && runtime && !bound) throw new Error("pending input was not evaluated");
  const next = bound ? applyTaskTriageAdditions(base, bound.assessment, { taskId, evaluationId: bound.evaluationId, inputRevision: bound.revision }) : base;
  if (needsBinding) {
   try { persist(next); } catch {
    options.onPostCommitFailure();
-   // The old task is still in memory and in the preflight journal entry. Do
-   // not reset task identity/assertions on a failed new-task process append.
-   if (options.newTask) throw new Error("new-task process state could not be persisted");
    return base;
   }
  } else persist(next);

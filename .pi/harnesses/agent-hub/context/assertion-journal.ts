@@ -75,7 +75,7 @@ interface Transaction { id: string; name: string; args: any; result?: { details:
 /**
  * One-time migration for sessions written before ledger snapshots existed.
  * Reads only typed assistant toolCall / toolResult pairs on the current branch:
- * the last successful set_assertions after the last committed new_task becomes
+ * the last successful set_assertions after the last committed new_task (a retired set_task_tier option, read from old sessions) becomes
  * open declarations without proof. Ambiguity fails closed with a diagnostic.
  */
 export function bootstrapLegacyAssertionLedger(branch: readonly unknown[]): AssertionLedgerRestore<AssertionBootstrapStatus> {

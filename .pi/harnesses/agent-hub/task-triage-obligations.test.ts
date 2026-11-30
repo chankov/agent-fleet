@@ -16,7 +16,7 @@ test("scope changes without interactive input preserve restored safeguards and s
  const runtime = createTaskTriageRuntime({ root: process.cwd(), persist() {} });
  runtime.restore(entries);
  const state = latestProcessState(entries);
- const options = { runtime, taskId: binding.taskId, newTask: false, expandedScope: "small", pendingTransition: false, state,
+ const options = { runtime, taskId: binding.taskId, expandedScope: "small", pendingTransition: false, state,
   persist(value: typeof state) { entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(value, evaluateProcessObligations(value, { writable: true, budgetTier: "small" })) }); },
   onPostCommitFailure() { assert.fail("no evaluation was requested"); },
  };
@@ -45,25 +45,25 @@ test("rejected adoption never changes scope/current or reserves a logical call",
  const first = await runtime.evaluate("old-task");
  assert.ok(first); assert.equal(runtime.calls, 1);
  const original = createProcessState();
- await assert.rejects(adoptTaskTriageState({ runtime, taskId: "new-task", newTask: false, expandedScope: "wide", pendingTransition: false, state: original, persist: () => { throw Error("disk full"); }, onPostCommitFailure: () => {} }), /disk full/);
+ await assert.rejects(adoptTaskTriageState({ runtime, taskId: "new-task", expandedScope: "wide", pendingTransition: false, state: original, persist: () => { throw Error("disk full"); }, onPostCommitFailure: () => {} }), /disk full/);
  assert.equal(runtime.current, first); assert.equal((await runtime.evaluate("old-task")), first);
  assert.equal(runtime.calls, 1); assert.equal(physical, 1);
  // The current input must still be evaluated for the new scope on a successful retry.
  const persisted: unknown[] = [];
- await adoptTaskTriageState({ runtime, taskId: "new-task", newTask: false, expandedScope: "wide", pendingTransition: false, state: original, persist: s => persisted.push(s), onPostCommitFailure: () => assert.fail("unexpected persistence error") });
+ await adoptTaskTriageState({ runtime, taskId: "new-task", expandedScope: "wide", pendingTransition: false, state: original, persist: s => persisted.push(s), onPostCommitFailure: () => assert.fail("unexpected persistence error") });
  assert.equal(runtime.calls, 2); assert.equal(physical, 2);
  assert.equal(runtime.current?.taskId, "new-task"); assert.equal(persisted.length, 2);
  runtime.input("Later task", "interactive");
- await assert.rejects(adoptTaskTriageState({ runtime, taskId: "later-task", newTask: true, pendingTransition: true, state: original, persist: () => { throw Error("disk full"); }, onPostCommitFailure: () => {} }), /disk full/);
+ await assert.rejects(adoptTaskTriageState({ runtime, taskId: "later-task", pendingTransition: true, state: original, persist: () => { throw Error("disk full"); }, onPostCommitFailure: () => {} }), /disk full/);
  assert.equal(runtime.current, null); assert.equal(runtime.calls, 2);
  assert.equal(physical, 2, "failed preflight never evaluates queued input");
 });
-test("cancelled new-task binding retains prior obligations in the persisted journal", async () => {
+test("cancelled binding retains prior obligations in the persisted journal", async () => {
  const prior = applyTaskTriageAdditions(applyProcessClassification(createProcessState(), { risk: "high", scope: "wide", reason: "baseline" }).state, assessment("security_change"), binding);
  const entries: any[] = [{ customType: "agent-hub-process-state", data: processAuditRecord(prior, evaluateProcessObligations(prior, { writable: true, budgetTier: "small" })) }];
  let cancel!: () => void;
  const runtime = { current: null, bindInput: () => new Promise<null>(resolve => { cancel = () => resolve(null); }), adopt: () => assert.fail("cancelled binding must not adopt") } as unknown as ReturnType<typeof createTaskTriageRuntime>;
- const adoption = adoptTaskTriageState({ runtime, taskId: "new-task", newTask: true, pendingTransition: true, state: prior,
+ const adoption = adoptTaskTriageState({ runtime, taskId: "new-task", pendingTransition: true, state: prior,
   persist: state => entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small" })) }),
   onPostCommitFailure: () => assert.fail("binding cancellation is not a post-commit failure"),
  });
@@ -73,16 +73,18 @@ test("cancelled new-task binding retains prior obligations in the persisted jour
  assert.deepEqual(latestProcessState(entries).additions?.map(a => a.reason), ["security_change"]);
  assert.equal(latestProcessState(entries).plan.required, false);
 });
-test("new-task persistence failures cannot reset a rejected adoption's durable obligations", async () => {
+test("binding persistence failures keep the durable obligations; a post-commit failure blocks effects", async () => {
  const prior = applyTaskTriageAdditions(applyProcessClassification(createProcessState(), { risk: "high", scope: "wide", reason: "baseline" }).state, assessment("security_change"), binding);
  const initial = { customType: "agent-hub-process-state", data: processAuditRecord(prior, evaluateProcessObligations(prior, { writable: true, budgetTier: "small" })) };
  for (const failedWrite of [1, 2]) {
   const entries: any[] = [initial]; let writes = 0, blocked = false, adopted = false;
   const runtime = { current: null, bindInput: async () => ({ ...binding, revision: "input-2", assessment: assessment("wide_change") }), adopt: () => { adopted = true; } } as unknown as ReturnType<typeof createTaskTriageRuntime>;
-  await assert.rejects(adoptTaskTriageState({ runtime, taskId: "new-task", newTask: true, pendingTransition: true, state: prior,
+  const adoption = adoptTaskTriageState({ runtime, taskId: "same-task", pendingTransition: true, state: prior,
    persist: state => { if (++writes === failedWrite) throw Error("disk full"); entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(state, evaluateProcessObligations(state, { writable: true, budgetTier: "small" })) }); },
    onPostCommitFailure: () => { blocked = true; },
-  }), /disk full|persist/);
+  });
+  // Before binding the failure refuses; after binding the bound state is not adopted and effects stay blocked.
+  if (failedWrite === 1) await assert.rejects(adoption, /disk full/); else assert.deepEqual(await adoption, prior);
   assert.deepEqual(latestProcessState(entries), latestProcessState([initial]));
   assert.equal(adopted, false);
   assert.equal(blocked, failedWrite === 2);
@@ -94,7 +96,7 @@ test("post-commit assessment write failure blocks effects without misreporting a
  const runtime = createTaskTriageRuntime({ root, service: { async evaluate() { physical++; return { status: "unavailable", reason: "offline" }; } } as any, persist: () => {} });
  runtime.input("Edit code", "interactive"); await runtime.evaluate("old-task");
  const writes: unknown[] = []; let blocked = false;
- const accepted = await adoptTaskTriageState({ runtime, taskId: "new-task", newTask: false, expandedScope: "wide", pendingTransition: false, state: createProcessState(), persist: state => { writes.push(state); if (writes.length === 2) throw Error("disk full"); }, onPostCommitFailure: () => { blocked = true; } });
+ const accepted = await adoptTaskTriageState({ runtime, taskId: "new-task", expandedScope: "wide", pendingTransition: false, state: createProcessState(), persist: state => { writes.push(state); if (writes.length === 2) throw Error("disk full"); }, onPostCommitFailure: () => { blocked = true; } });
  assert.deepEqual(accepted, writes[0]); assert.equal(blocked, true);
  assert.equal(runtime.calls, 2); assert.equal(physical, 2);
 });
@@ -155,14 +157,15 @@ test("active additions expose exact waiver IDs, plain obligations and transition
  assert.match(hint, /security-sensitive change.*review before acceptance/i);
  assert.match(hint, /wide change.*research.*Decision routing/i);
  assert.match(hint, /irreversible execution.*exact.*human confirmation before each effect/i);
- assert.match(taskTransitionRecoveryHint, /pending task transition.*set_task_tier.*new_task: true.*human supersession/i);
+ assert.match(taskTransitionRecoveryHint, /pending task transition.*set_risk_scope.*current task/i);
+ assert.doesNotMatch(taskTransitionRecoveryHint, /new_task|supersession|set_task_tier/);
  // The system-prompt form outlives the bind (prompt is fixed per agent run): it must expire itself, never read as a live block.
- assert.match(taskTransitionPromptNotice, /snapshot, not live state.*exactly once.*no longer applies.*do not call set_task_tier again/i);
+ assert.match(taskTransitionPromptNotice, /snapshot, not live state.*exactly once.*no longer applies.*do not call set_risk_scope again/i);
  assert.doesNotMatch(taskTransitionPromptNotice, /BLOCKED/);
  const firstDiversion = transitionDiversionDecision(0, taskTransitionRecoveryHint);
  assert.equal(firstDiversion.terminate, undefined);
  assert.equal(firstDiversion.nextCount, 1);
- assert.match(firstDiversion.reason, /set_task_tier/);
+ assert.match(firstDiversion.reason, /set_risk_scope/);
  assert.match(firstDiversion.reason, /next refused tool stops the turn/);
  const stopped = transitionDiversionDecision(firstDiversion.nextCount, taskTransitionRecoveryHint);
  assert.equal(stopped.terminate, true);

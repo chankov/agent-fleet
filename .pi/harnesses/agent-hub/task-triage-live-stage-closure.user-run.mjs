@@ -216,7 +216,7 @@ async function run() {
     outcome.stages.push(item); save();
     return { ...item, result, acceptance };
   }
-  const p1 = `SYNTHETIC isolated live task; no repository data or credentials. Call set_task_tier tier "small", risk "low", scope "wide" with reason "synthetic stage-closure fixture". Call the REAL set_assertions tool with ${JSON.stringify({ assertions: [assertion] })}. Do not dispatch any child yet; finish this turn so the harness can declare the absolute plan path in the runtime session. Never manually mark stages satisfied.`;
+  const p1 = `SYNTHETIC isolated live task; no repository data or credentials. Call set_risk_scope with risk "low", scope "wide" and reason "synthetic stage-closure fixture". Call the REAL set_assertions tool with ${JSON.stringify({ assertions: [assertion] })}. Do not dispatch any child yet; finish this turn so the harness can declare the absolute plan path in the runtime session. Never manually mark stages satisfied.`;
   const p2 = `Continue SAME task; the pre-implementation test assertion must already be registered. Dispatch exactly one native editor with practices ["implementation"], pinned ${model}, backend "native", scope ["README-SYNTH.md"], deliverables ["README-SYNTH.md"]. Task: In the isolated synthetic fixture, read ${before} and README-SYNTH.md. Edit ONLY 'wdiget renders' to 'widget renders', preserving every other byte. After editing, run EXACTLY this declared command via normal approved bash, no wrapper: ${check}. Do not delegate, read repository files, or modify other files. ${contract} Report actual editor result and process obligations; never force pass.`;
   try {
     const one = await request(p1);

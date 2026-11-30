@@ -422,96 +422,42 @@ test("sensitive wording does not require a planner", async () => {
 });
 
 // Production setter/adoption/runtime wiring with append-only fake journals; no Git fixtures.
-function successorFixture(root: string, serviceOverride?: any) {
- let taskId = "predecessor", tier = "feature", pendingTransition = false, denied = false, failWrite = 0, writes = 0;
+function sameTaskFixture(root: string) {
+ let pendingTransition = false, writes = 0;
  let state = applyProcessClassification(createProcessState(), { risk: "high", scope: "read-only", reason: "D6" }).state;
  let assertions: any[] = [{ id: "D6", status: "open" }];
- const assertionArchive: any[] = [], entries: any[] = [], counters: any[] = [];
+ const assertionArchive: any[] = [], entries: any[] = [];
  let physical = 0;
  const result = () => ({ status: "ok", evaluation: { answers: TASK_TRIAGE_QUESTIONS.map(q => ({ questionId: q.id, type: "predicate", probabilityTrue: q.id === "wide_change" ? .99 : .01, uncertainty: { provenance: "provider" } })), metadata: { provider: "typesafe", requestedModel: "jev-1.13.0", returnedModel: "jev-1.13.0", questionSetVersion: TASK_TRIAGE_QUESTION_VERSION, latencyMs: 1, attempts: 1 } } });
- const runtime = createTaskTriageRuntime({ root, service: { evaluate: async (request: any) => { physical++; return serviceOverride ? serviceOverride(request, result) : result(); } } as any, persist: s => counters.push(structuredClone(s)) });
- const persist = (s: any) => { if (++writes === failWrite) throw Error("disk full"); entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(s, evaluateProcessObligations(s, { writable: true, budgetTier: tier })) }); };
- const budget = { taskResetSnapshot: () => ({}), resetTaskWindow() {}, appendTaskResetEntry() {}, currentBudget: () => ({}), updateModeStatus() {} };
+ const runtime = createTaskTriageRuntime({ root, service: { evaluate: async () => { physical++; return result(); } } as any, persist() {} });
+ const persist = (s: any) => { writes++; entries.push({ customType: "agent-hub-process-state", data: processAuditRecord(s, evaluateProcessObligations(s, { writable: true, budgetTier: "small" })) }); };
+ const budget = { resetTaskWindow() { throw new Error("no task window reset"); }, currentBudget: () => ({}), updateModeStatus() {} };
  const tools = createActionExecutors({ budget, artifacts: { persistAssertions() {} }, hubState: {}, provisionalCapabilityRefusal: () => null,
-  getTaskTier: () => tier, setTaskTier: (v: string) => { tier = v; }, getTaskTierAssumed: () => false, setTaskTierAssumed() {}, getProcessState: () => state,
-  adoptTaskTriage: async (id: string, newTask: boolean, expandedScope?: string) => { const s = await adoptTaskTriageState({ runtime, taskId: id, newTask, expandedScope, pendingTransition, state, persist, onPostCommitFailure() {} }); pendingTransition = false; return s; },
+  getTaskTier: () => "small", setTaskTier() {}, getTaskTierAssumed: () => true, setTaskTierAssumed() {}, getProcessState: () => state,
+  processBlock: () => pendingTransition ? { reason: "task_transition_pending", message: "pending" } : null,
+  adoptTaskTriage: async (id: string, expandedScope?: string) => { const s = await adoptTaskTriageState({ runtime, taskId: id, expandedScope, pendingTransition, state, persist, onPostCommitFailure() {} }); pendingTransition = false; return s; },
   setProcessState: (s: any) => { state = s; }, persistProcessState: persist, getTaskDispatchCount: () => 0, getTaskResearchCount: () => 0, getTurnReport: () => ({}), getAssertions: () => assertions, setAssertions: (v: any[]) => { assertionArchive.push(structuredClone(assertions)); assertions = v; },
-  currentTaskId: () => taskId, currentRevision: () => "rev", confirmTaskSupersession: async () => !denied,
-  adoptReservedTaskId: (id: string, reset: () => void) => { taskId = id; reset(); },
+  currentTaskId: () => "the-task", currentRevision: () => "rev",
  } as any);
- return { runtime, entries, counters, assertionArchive, result, get state() { return state; }, get taskId() { return taskId; }, get assertions() { return assertions; }, get physical() { return physical; },
-  pending: () => { pendingTransition = true; }, deny: () => { denied = true; }, fail: (n: number) => { failWrite = writes + n; },
-  seed: async () => { runtime.input("Change many modules", "interactive"); runtime.scope("wide"); const c = await runtime.evaluate(taskId); assert.ok(c); state = applyTaskTriageAdditions(state, c.assessment, { taskId, evaluationId: c.evaluationId, inputRevision: c.revision }); persist(state); assert.equal(processPreEffectGate(state, "write")?.reason, undefined); },
-  set: (new_task = true) => tools.executeSetTaskTier("set", { tier: "feature", risk: "high", scope: "read-only", reason: "Different read-only task", new_task }, undefined, undefined, {} as any),
-  hook: async () => { const c = await runtime.evaluate(taskId); if (c) state = applyTaskTriageAdditions(state, c.assessment, { taskId, evaluationId: c.evaluationId, inputRevision: c.revision }); },
+ return { runtime, entries, assertionArchive, get state() { return state; }, get physical() { return physical; },
+  pending: () => { pendingTransition = true; },
+  seed: async () => { runtime.input("Change many modules", "interactive"); runtime.scope("wide"); const c = await runtime.evaluate("the-task"); assert.ok(c); state = applyTaskTriageAdditions(state, c.assessment, { taskId: "the-task", evaluationId: c.evaluationId, inputRevision: c.revision }); persist(state); },
+  set: () => tools.executeSetRiskScope("set", { risk: "high", scope: "read-only", reason: "Bind the follow-up input" }, undefined, undefined, {} as any),
  };
 }
 
-test("planning-gate: authorized successor retires consumed assessment and next-hook replay, archives D6", async t => {
- const root = mkdtempSync(join(tmpdir(), "successor-")); t.after(() => rmSync(root, { recursive: true, force: true }));
- const f = successorFixture(root); await f.seed(); const archived = structuredClone(f.entries[0]);
- const r = await f.set(); assert.equal(r.details?.status, "ok"); assert.notEqual(f.taskId, "predecessor");
- assert.equal(processPreEffectGate(f.state, "write"), null); assert.deepEqual(f.state.additions, []); assert.equal(f.state.plan.evidenceRef, null);
- assert.equal(f.state.review.evidenceRef, null); assert.equal(f.state.acceptance.evidenceRef, null);
- assert.equal(evaluateProcessObligations(f.state, { writable: true, budgetTier: "feature" }).obligations.review.status, "open");
- assert.deepEqual(latestProcessState(f.entries), normalizeProcessState(f.state)); assert.deepEqual(f.entries[0], archived); assert.equal(archived.data.state.additions[0].status, "active");
- assert.deepEqual(f.assertionArchive, [[{ id: "D6", status: "open" }]]);
- assert.equal(f.runtime.current, null); assert.equal(f.runtime.inputRevision, undefined); await f.hook();
- assert.equal(processPreEffectGate(f.state, "write"), null); assert.equal(f.physical, 1); assert.equal(f.runtime.calls, 1);
- // Explicit fresh input may legitimately reuse the durable cache, not stale ownership/scope.
- f.runtime.input("Change many modules", "interactive"); f.pending(); await f.set();
- assert.equal(processPreEffectGate(f.state, "write")?.reason, undefined); assert.equal(f.physical, 2);
- f.runtime.input("Change many modules", "interactive"); f.pending(); await f.set();
- assert.equal(f.physical, 2, "explicit fresh input reuses the successor-scope cache");
- assert.ok(f.state.additions?.every(a => a.taskId === f.taskId));
-});
-
-test("planning-gate: denied and failed successor persistence leave predecessor binding ledger and gate intact", async t => {
- const root = mkdtempSync(join(tmpdir(), "successor-")); t.after(() => rmSync(root, { recursive: true, force: true }));
- for (const mode of ["denied", "failed"] as const) {
-  const f = successorFixture(root); await f.seed(); const c = f.runtime.current, before = structuredClone(f.entries);
-  if (mode === "denied") f.deny(); else f.fail(1);
-  const r = await f.set(); assert.equal(r.details?.status, "refused"); assert.equal(f.taskId, "predecessor"); assert.equal(f.runtime.current, c);
-  assert.deepEqual(f.entries, before); assert.deepEqual(f.assertions, [{ id: "D6", status: "open" }]);
-  await f.hook(); assert.equal(processPreEffectGate(f.state, "write")?.reason, undefined); assert.equal(f.physical, 1);
- }
-});
-
-test("planning-gate: fresh successor input is bound to reserved identity and same-task contraction keeps obligations", async t => {
- const root = mkdtempSync(join(tmpdir(), "successor-")); t.after(() => rmSync(root, { recursive: true, force: true }));
- const f = successorFixture(root); await f.seed(); const old = structuredClone(f.entries[0]);
- f.runtime.input("New wide successor work", "interactive"); f.pending(); assert.equal((await f.set()).details?.status, "ok");
- assert.ok(f.state.additions?.length); assert.ok(f.state.additions?.every(a => a.taskId === f.taskId && a.inputRevision === f.runtime.inputRevision));
- assert.equal(f.runtime.current?.taskId, f.taskId); assert.equal(processPreEffectGate(f.state, "write")?.reason, undefined); assert.deepEqual(f.entries[0], old);
- const bound = structuredClone(f.state.additions); await f.set(false); await f.hook(); assert.deepEqual(f.state.additions, bound); assert.equal(f.physical, 2);
-});
-
-test("planning-gate: successor fences late predecessor completion and cancelled fresh binding cannot commit", async t => {
- const root = mkdtempSync(join(tmpdir(), "successor-")); t.after(() => rmSync(root, { recursive: true, force: true }));
- let finish!: (value: any) => void;
- const f = successorFixture(root, () => new Promise(resolve => { finish = resolve; }));
- f.runtime.input("Old inflight work", "interactive"); const flight = f.runtime.evaluate("predecessor");
- assert.equal((await f.set()).details?.status, "ok"); const state = structuredClone(f.state), journal = structuredClone(f.entries), counters = structuredClone(f.counters);
- finish(f.result()); assert.equal(await flight, null); await f.hook(); assert.deepEqual(f.state, state); assert.deepEqual(f.entries, journal); assert.deepEqual(f.counters, counters); assert.equal(f.runtime.current, null);
- f.runtime.input("Fresh inflight work", "interactive"); f.pending(); const transition = f.set();
- await new Promise(resolve => setImmediate(resolve)); f.runtime.invalidate();
- assert.equal((await transition).details?.status, "refused"); assert.deepEqual(f.state, state); assert.deepEqual(latestProcessState(f.entries), normalizeProcessState(state));
- finish(f.result());
-});
-
-test("planning-gate: failed fresh successor append never commits staged runtime ownership", async t => {
- const root = mkdtempSync(join(tmpdir(), "successor-")); t.after(() => rmSync(root, { recursive: true, force: true }));
- for (const failedWrite of [1, 2]) {
-  const f = successorFixture(root); await f.seed();
-  f.runtime.input("Fresh wide input awaiting adoption", "interactive");
-  const current = await f.runtime.evaluate("predecessor"); f.pending();
-  const state = structuredClone(f.state), before = structuredClone(f.entries), revision = f.runtime.inputRevision;
-  f.fail(failedWrite); assert.equal((await f.set()).details?.status, "refused");
-  assert.equal(f.taskId, "predecessor"); assert.equal(f.runtime.current, current); assert.equal(f.runtime.inputRevision, revision);
-  assert.deepEqual(f.state, state); assert.deepEqual(latestProcessState(f.entries), latestProcessState(before));
-  assert.deepEqual(f.assertions, [{ id: "D6", status: "open" }]); assert.equal(processPreEffectGate(f.state, "write")?.reason, undefined);
-  assert.deepEqual(f.entries[0], before[0]);
- }
+test("planning-gate: a pending input binds to the same task through set_risk_scope and keeps its obligations and ledger", async t => {
+ const root = mkdtempSync(join(tmpdir(), "same-task-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+ const f = sameTaskFixture(root); await f.seed();
+ f.runtime.input("More wide work", "interactive"); f.pending();
+ const bound = await f.set();
+ assert.equal(bound.details?.status, "ok", JSON.stringify(bound.content));
+ assert.ok(f.state.additions?.length);
+ assert.ok(f.state.additions?.every(a => a.taskId === "the-task"), "the input's obligations belong to the same task");
+ assert.equal(f.runtime.current?.taskId, "the-task");
+ assert.deepEqual(f.assertionArchive, [], "the ledger is kept");
+ const again = await f.set();
+ assert.equal((again.details as any).unchanged, true, "once bound, the same classification is a no-op");
 });
 
 test("only a consumed continuation permit may repeat a same-turn watchdog-stopped dispatch", () => {

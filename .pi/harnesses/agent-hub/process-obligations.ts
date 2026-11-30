@@ -48,7 +48,7 @@ export interface ProcessObligationState {
  /** Registered task file → who changed it (review-closure.ts identities), for review independence. Absent in older states. */
  changeAuthors?: Record<string, string[]>;
 }
-export interface ProcessClassificationInput { risk?: string; scope?: string; reason?: string; newTask?: boolean; }
+export interface ProcessClassificationInput { risk?: string; scope?: string; reason?: string; }
 export interface ProcessVerdict {
  accepted: boolean; path: "read-only" | "changed-task" | "operator-current-state" | "private-config-current-state"; risk: TaskRisk; scope: TaskScope; budgetTier: string;
  obligations: Record<"risk" | "acceptance" | "review" | "plan", { status: ObligationStatus; evidenceRef?: string }> & { confirmation?: { status: ObligationStatus } };
@@ -109,11 +109,11 @@ export function recordChangeAuthors(state: ProcessObligationState, paths: readon
 }
 function rules(risk: TaskRisk, scope: TaskScope): string[] { return [...new Set([risk === "unknown" ? "risk-unknown-fail-closed" : risk === "high" ? "risk-high-independent-review" : "risk-low-minimal-acceptance", scope === "wide" ? "scope-wide-independent-review" : scope === "read-only" ? "scope-read-only-lightweight" : "scope-changed-task", "budget-tier-spend-only"])]; }
 export function applyProcessClassification(current: ProcessObligationState, input: ProcessClassificationInput): { ok: true; state: ProcessObligationState; message: string } | { ok: false; state: ProcessObligationState; message: string } {
- const reason = cleanReason(input.reason); if (input.newTask && !reason) return { ok: false, state: normalizeProcessState(current), message: "A genuine new task requires a non-empty reason." };
- const base = input.newTask ? createProcessState() : normalizeProcessState(current), risk = input.risk === undefined ? base.risk : String(input.risk).trim().toLowerCase() as TaskRisk, scope = input.scope === undefined ? base.scope : String(input.scope).trim().toLowerCase() as TaskScope;
+ const reason = cleanReason(input.reason);
+ const base = normalizeProcessState(current), risk = input.risk === undefined ? base.risk : String(input.risk).trim().toLowerCase() as TaskRisk, scope = input.scope === undefined ? base.scope : String(input.scope).trim().toLowerCase() as TaskScope;
  if (!RISKS.has(risk)) return { ok: false, state: base, message: `risk must be one of unknown | low | high (got "${input.risk}").` }; if (!SCOPES.has(scope)) return { ok: false, state: base, message: `scope must be one of read-only | small | wide (got "${input.scope}").` };
  const riskWasExplicit = input.risk !== undefined, riskChanged = risk !== base.risk, scopeExpanded = scopeRank[scope] > scopeRank[base.scope];
- if ((riskChanged || scopeExpanded) && !reason) return { ok: false, state: base, message: `${riskChanged ? "Risk change" : "Scope expansion"} requires a non-empty reason.` }; if (scopeExpanded && base.scope !== "unknown" && !riskWasExplicit) return { ok: false, state: base, message: "Scope expansion requires explicit risk reassessment in the same set_task_tier call." };
+ if ((riskChanged || scopeExpanded) && !reason) return { ok: false, state: base, message: `${riskChanged ? "Risk change" : "Scope expansion"} requires a non-empty reason.` }; if (scopeExpanded && base.scope !== "unknown" && !riskWasExplicit) return { ok: false, state: base, message: "Scope expansion requires explicit risk reassessment in the same set_risk_scope call." };
  const next = normalizeProcessState(base); next.risk = risk; next.scope = scope; next.lastReason = reason ?? next.lastReason; next.appliedRuleIds = rules(risk, scope);
  if (riskWasExplicit && (riskChanged || scopeExpanded || !!reason) || scopeExpanded) next.reassessments++;
  if (risk === "high" || scope === "wide") next.review.required = true;
@@ -132,11 +132,11 @@ export function missingProcessRoleRecoveryHints(state: ProcessObligationState, r
  ].filter(Boolean).join(" ");
 }
 
-export const taskTransitionRecoveryHint = "Pending task transition: before dependent effects, call set_task_tier with the current tier and explicit risk/scope to bind this input to the same task; for a genuinely different task use new_task: true with a reason and obtain human supersession authorization if prior obligations are open. For ledger status alone, use get_assertions without binding. Do not waive while pending; bind first, then use only active addition IDs for the bound task. When the human asked for a new goal, call propose_goal instead: its confirmation starts the goal's task and binds this input there.";
+export const taskTransitionRecoveryHint = "Pending task transition: before dependent effects, call set_risk_scope with explicit risk and scope to bind this input to the current task. For ledger status alone, use get_assertions without binding. Do not waive while pending; bind first, then use only active addition IDs for the bound task. When the human asked for a new goal, call propose_goal instead: its confirmation starts the goal's task and binds this input there.";
 /** System-prompt form of the transition hint. Pi fixes the system prompt for the whole agent run, so this
- * text is still visible after set_task_tier has bound the input: it must describe a start-of-turn snapshot
- * that expires on the first set_task_tier result, never a live BLOCKED state (that caused re-bind loops). */
-export const taskTransitionPromptNotice = "Start-of-turn notice (a snapshot, not live state): this user input opened a task transition. For a status inquiry, call get_assertions without binding. Before dependent effects, call set_task_tier exactly once - the current tier with explicit risk/scope binds the input to the same task; use new_task: true with a reason only for a genuinely different task. As soon as a set_task_tier result in this turn reports a tier or \"Classification unchanged\", the transition is bound and this notice no longer applies: do not call set_task_tier again, continue the work. When the human asked for a new goal, call propose_goal instead of set_task_tier: its confirmation starts the goal's task and binds this input there.";
+ * text is still visible after set_risk_scope has bound the input: it must describe a start-of-turn snapshot
+ * that expires on the first set_risk_scope result, never a live BLOCKED state (that caused re-bind loops). */
+export const taskTransitionPromptNotice = "Start-of-turn notice (a snapshot, not live state): this user input opened a task transition. For a status inquiry, call get_assertions without binding. Before dependent effects, call set_risk_scope exactly once with explicit risk and scope: it binds the input to the current task. As soon as a set_risk_scope result in this turn reports a classification or \"Classification unchanged\", the transition is bound and this notice no longer applies: do not call set_risk_scope again, continue the work. When the human asked for a new goal, call propose_goal instead: its confirmation starts the goal's task and binds this input there.";
 export const TASK_TRANSITION_ENTRY_TYPE = "agent-hub-task-transition";
 export const TRANSITION_DIVERSION_STOP = 2;
 
@@ -158,7 +158,7 @@ export function transitionDiversionDecision(count: number, hint: string): { next
 }
 
 /** One assistant step may emit several tools at once. That step is a single refusal, not a stop:
- *  aborting it prevents the model from calling set_task_tier. A later step that still does not bind stops. */
+ *  aborting it prevents the model from calling set_risk_scope. A later step that still does not bind stops. */
 export function transitionToolDecision(hintDelivered: boolean, count: number, hint: string): { nextCount: number; terminate?: true; reason: string } {
  if (!hintDelivered) return { nextCount: 1, reason: `${hint} This tool was refused, not executed. A later step attempting a fenced tool stops the turn.` };
  return transitionDiversionDecision(Math.max(count, 1), hint);
@@ -238,7 +238,7 @@ export function evaluateProcessObligations(state: ProcessObligationState, input:
  if (effectiveProcessStage(s, "confirmation") || waivedOnly("confirmation")) obligations.confirmation = { status: effectiveProcessStage(s, "confirmation") ? "open" : "waived" };
  // Confirmation is checked for each exact effect before execution, not a task-level acceptance stage.
  const open = Object.entries(obligations).filter(([name, x]) => name !== "confirmation" && (x.status !== "satisfied" && x.status !== "waived")).map(([x]) => x), accepted = open.length === 0; const currentStage: ProcessStage = open.includes("risk") ? "classify-risk" : open.includes("acceptance") ? "acceptance" : open.includes("review") ? "review" : "complete";
- const next = currentStage === "classify-risk" ? "set_task_tier with explicit risk and reason" : currentStage === "acceptance" ? "execute and verify the changed task" : currentStage === "review" ? "dispatch an independent reviewer over the current changed scope" : "report completion";
+ const next = currentStage === "classify-risk" ? "set_risk_scope with explicit risk and reason" : currentStage === "acceptance" ? "execute and verify the changed task" : currentStage === "review" ? "dispatch an independent reviewer over the current changed scope" : "report completion";
  return { accepted, path: privateCurrent ? 'private-config-current-state' : s.workOrigin ?? "changed-task", risk: s.risk, scope: s.scope, budgetTier: input.budgetTier, obligations, additions, appliedRuleIds: s.appliedRuleIds.length ? s.appliedRuleIds : rules(s.risk,s.scope), currentStage, admissibleNextAction: next, auditScope: s.changedFiles, explanation: `Risk ${s.risk} and scope ${s.scope} determine correctness obligations; budget tier ${input.budgetTier} controls per-run resources only.${open.length ? ` Open: ${open.join(", ")}.` : " All task-level obligations satisfied; source waivers remain waived, not satisfied."}${Object.values(obligations).some(value => value.status === "unverified") ? " Recorded evidence is unverified for the current revision." : ""}${obligations.confirmation?.status === "open" ? " Each future effect still requires exact one-use human confirmation." : ""}` };
 }
 export function processAllowsPersona(state: ProcessObligationState, persona: string): boolean { const s=normalizeProcessState(state); return effectiveProcessStage(s, "review") && isReviewPersona(persona); }

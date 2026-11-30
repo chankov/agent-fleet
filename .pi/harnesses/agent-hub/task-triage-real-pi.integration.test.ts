@@ -381,7 +381,7 @@ test("extracted tarball real Pi off to consented gates to disabled saved-session
   assert.equal(JSON.parse(readFileSync(join(dir, ".ai/agent-fleet.json"), "utf8")).features["system1-task-triage"], true);
   const humanConfig = readFileSync(join(dir, ".ai/system1.json"), "utf8");
   const active = await startSession(t, dir, { fake: "security", script: [{ tool: "write", args: { path: "README.md", content: "synthetic" } },
-    { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", reason: "synthetic installed classification" } }, { text: "done" }],
+    { tool: "set_risk_scope", args: { risk: "low", scope: "small", reason: "synthetic installed classification" } }, { text: "done" }],
     hubEntry: installedHub, offlineGuardPath: fixtureGuard, persistSession: true });
   await active.request("Synthetic installer trust-boundary change and verify acceptance criteria");
   assert.equal(active.loadedHubEntry, installedHub);
@@ -416,7 +416,7 @@ for (const unavailable of ['root-off', 'migration-required', 'invalid-task-secti
   const dir = setupWorkspace(t);
   const input = 'Synthetic installer trust-boundary change and verify acceptance criteria';
   const active = await startSession(t, dir, { fake: 'security', persistSession: true, script: [
-    { tool: 'set_task_tier', args: { tier: 'small', risk: 'low', scope: 'small', reason: 'synthetic persisted classification' } }, { text: 'seeded' }] });
+    { tool: 'set_risk_scope', args: { risk: 'low', scope: 'small', reason: 'synthetic persisted classification' } }, { text: 'seeded' }] });
   await active.request(input);
   const saved = (await active.rpc({ type: 'get_state' })).data.sessionFile;
   const entries = (await active.rpc({ type: 'get_entries' })).data.entries;
@@ -573,12 +573,12 @@ test("real Pi first turn skips classification but retains S1 review on late bind
   const authored = join(dir, "unclassified-security-write.txt");
   const session = await startSession(t, dir, { fake: "security", script: [
     { tool: "write", args: { path: authored, content: "synthetic change" } },
-    { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", reason: "bind after first-turn authoring" } },
+    { tool: "set_risk_scope", args: { risk: "low", scope: "small", reason: "bind after first-turn authoring" } },
     { text: "first turn complete" },
   ] });
   assert.equal((await session.request("change the synthetic installer trust boundary and write the result")).success, true);
   const first = session.contexts()[0];
-  assert.equal(first.step.tool, "write", "the first model turn skips set_task_tier");
+  assert.equal(first.step.tool, "write", "the first model turn skips set_risk_scope");
   assert.equal(session.triageStates().find(s => s.phase === "assessment")?.status, "applied", "production pre-model hook evaluated the input");
   assert.equal(session.triageStates().find(s => s.phase === "assessment")?.calls, 1, "the first guarded evaluation precedes the first model turn");
   assert.equal(first.promptSignals.securityChange, true, "the first system prompt carries the source-specific addition");
@@ -598,14 +598,14 @@ test("real Pi operator/empty-roster: production hooks evaluate, adoption binds, 
   writeFileSync(fencedPath, "original");
   const boundPath = join(dir, "bound-write.txt");
   const session = await startSession(t, dir, { fake: "security", script: [
-    { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", reason: "real-pi adoption bind" } },
+    { tool: "set_risk_scope", args: { risk: "low", scope: "small", reason: "real-pi adoption bind" } },
     { text: "first turn complete" },
     { tool: "get_assertions", args: {} },
     { tool: "dispatch_agent", args: { agent: "editor", practices: ["planning"], task: "Before binding" } },
     { tool: "get_assertions", args: {} },
     { text: "status only" },
     { tool: "edit", args: { path: fencedPath, oldText: "original", newText: "changed" } },
-    { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", reason: "bind follow-up to same task" } },
+    { tool: "set_risk_scope", args: { risk: "low", scope: "small", reason: "bind follow-up to same task" } },
     { tool: "write", args: { path: boundPath, content: "bound effect succeeded" } },
     { tool: "dispatch_agent", args: { agent: "editor", practices: ["planning"], task: "Attempt after binding" } },
     { tool: "set_assertions", args: { assertions: [{ id: "A1", tag: "test", text: "Security change is independently reviewed", source: "real-Pi fixture", test_command: "node --test fixture" }] } },
@@ -638,7 +638,7 @@ test("real Pi operator/empty-roster: production hooks evaluate, adoption binds, 
 
   // Operator surface: the real model turn saw direct tools plus the triage tool.
   const firstCall = session.contexts()[0];
-  assert.ok(firstCall.tools.includes("set_task_tier"), "operator turn exposes set_task_tier");
+  assert.ok(firstCall.tools.includes("set_risk_scope"), "operator turn exposes set_risk_scope");
   assert.ok(firstCall.tools.includes("bash") && firstCall.tools.includes("dispatch_agent"), "operator turn keeps direct + dispatch tools");
 
   // Empty roster: after binding, dispatch through the real hub refuses with an actionable recovery hint.
@@ -651,15 +651,15 @@ test("real Pi operator/empty-roster: production hooks evaluate, adoption binds, 
 
   // Input transition: a changed follow-up fences direct effects; its fleet lease permits binding.
   const followUp = session.contexts().slice(6);
-  assert.ok(followUp[0].tools.includes("edit") && followUp[0].tools.includes("dispatch_agent") && followUp[1].tools.includes("set_task_tier"), "pending transition retains both direct tools and the fleet adoption lease");
-  assert.match(toolResult(session, 7)?.text ?? "", /Pending task transition: before dependent effects, call set_task_tier/, "follow-up direct effect is refused at the transition fence before adoption");
+  assert.ok(followUp[0].tools.includes("edit") && followUp[0].tools.includes("dispatch_agent") && followUp[1].tools.includes("set_risk_scope"), "pending transition retains both direct tools and the fleet adoption lease");
+  assert.match(toolResult(session, 7)?.text ?? "", /Pending task transition: before dependent effects, call set_risk_scope/, "follow-up direct effect is refused at the transition fence before adoption");
   assert.equal(readFileSync(fencedPath, "utf8"), "original", "refused transition effect did not edit");
   // A successful post-adoption direct effect, not roster validation, proves the fence cleared.
   const afterBind = session.contexts()[8].inbound.replaceAll('\\"', '"');
-  assert.match(afterBind, /"status":"ok"/, "follow-up set_task_tier returned a successful adoption result");
+  assert.match(afterBind, /"status":"ok"/, "follow-up set_risk_scope returned a successful adoption result");
   assert.equal(readFileSync(boundPath, "utf8"), "bound effect succeeded", "post-adoption direct write reaches the filesystem");
   assert.match(inbound, /security_change/, "the fake high-risk signal is visible in the real Hub model input");
-  assert.match(afterBind, /"tier":"small"/, "adoption did not inflate the budget tier");
+  assert.doesNotMatch(afterBind, /"tier":/, "the classification result carries no tier");
   const registeredProof = () => JSON.stringify({
     exposed: session.contexts()[11]?.tools.includes("update_assertion"),
     ledger: toolResult(session, 11), proof: toolResult(session, 12),
@@ -677,7 +677,7 @@ test("real Pi T4 wide-small empty-roster operator: direct effects proceed withou
   const change = join(dir, "wide-plan-gated.txt");
   writeFileSync(join(dir, "README.md"), "inspection is allowed\n");
   const session = await startSession(t, dir, { fake: "wide", script: [
-    { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", reason: "retain small spend" } },
+    { tool: "set_risk_scope", args: { risk: "low", scope: "small", reason: "retain small spend" } },
     { tool: "write", args: { path: change, content: "must not land before plan" } },
     { tool: "read", args: { path: join(dir, "README.md") } },
     { tool: "dispatch_agent", args: { agent: "editor", practices: ["planning"], task: "Produce a plan for the wide change" } },
@@ -692,7 +692,7 @@ test("real Pi T4 wide-small empty-roster operator: direct effects proceed withou
   const calls = session.contexts();
   assert.ok(calls.length >= 7);
   const after = (i: number) => String(calls[i].inbound).replaceAll('\\"', '"');
-  assert.match(after(1), /"tier":"small"/, "declaration returned the same spend tier");
+  assert.match(after(1), /"risk":"low"/, "the declaration returned the classification");
   const firstWrite = toolResult(session, 2);
   assert.notEqual(firstWrite?.isError, true, "Pi executes the authorized direct write");
   assert.match(after(3), /inspection is allowed/, "read-only tool remained usable while plan was open");
@@ -768,7 +768,7 @@ test("real Pi refuses unsafe or oversized exact-action presentation before askin
 test("real Pi populated-roster, recover command, session switch and shutdown", { timeout: 180_000 }, async t => {
   const dir = setupWorkspace(t, { personas: ["editor"] });
   const script: ScriptStep[] = [
-    { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", reason: "orchestrator bind" } },
+    { tool: "set_risk_scope", args: { risk: "low", scope: "small", reason: "orchestrator bind" } },
     { tool: "dispatch_agent", args: { agent: "reviewer", task: "Review the typo fix" } },
     { text: "done" },
   ];
@@ -813,7 +813,7 @@ test("real Pi T4 spent orchestrator floor: fourth dispatch proceeds without budg
   for (const name of ["fixture-a.txt", "fixture-b.txt"]) writeFileSync(join(dir, name), `synthetic ${name}\n`);
   const session = await startSession(t, dir, { fake: "security", decisions: ["No — stop"],
     fleetArgs: ["--solo"], script: [
-      { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", reason: "retain the small spend cap" } },
+      { tool: "set_risk_scope", args: { risk: "low", scope: "small", reason: "retain the small spend cap" } },
       { tool: "set_assertions", args: { assertions: [{ id: "A1", tag: "test", text: "Security change is independently reviewed", source: "real-Pi fixture", test_command: "node --test fixture" }] } },
       { tool: "update_assertion", args: { id: "A1", status: "proven", evidence: "fixture evidence" } },
       { tool: "dispatch_agent", args: { agent: "editor", backend: "native", scope: ["fixture-a.txt"], task: "Inspect synthetic fixture A for the security change" } },
@@ -843,7 +843,7 @@ test("real Pi T4 spent orchestrator floor: fourth dispatch proceeds without budg
     assert.equal(calls[id - 1]?.step?.tool, tool, `scripted call e2e-${id} requested ${tool}; ${observed()}`);
     assert.equal(observedResults.find(e => e.id === `e2e-${id}`)?.tool, tool, `registered executor returned e2e-${id}; ${observed()}`);
   }
-  assert.equal(toolResult(session, 1)?.details?.tier, "small", "risk adoption did not raise the spend tier");
+  assert.equal(toolResult(session, 1)?.details?.tier, undefined, "a classification carries no tier");
   const registeredProof = () => JSON.stringify({
     exposed: calls[2]?.tools.includes("update_assertion"),
     ledger: toolResult(session, 2), proof: toolResult(session, 3),
@@ -872,7 +872,7 @@ test("real Pi roster G3.1 irreversible refuses fixture-producer dispatch as unsu
     // A prior refused attempt is no-progress history for this actor; it must not
     // stand in for an independent action-gate observation on the other backend.
     const session = await startSession(t, dir, { fake: "irreversible", script: [
-      { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", reason: "orchestrator irreversible bind" } },
+      { tool: "set_risk_scope", args: { risk: "low", scope: "small", reason: "orchestrator irreversible bind" } },
       { tool: "dispatch_agent", args: { agent: "editor", task: `Produce the fixture through ${backend}`, backend } },
       { text: "done" },
     ], fleetArgs: ["--solo"] });
@@ -895,41 +895,27 @@ test("real Pi roster G3.1 irreversible refuses fixture-producer dispatch as unsu
   }
 });
 
-test("real Pi new-task reset denies without human grant and binds the approved successor", { timeout: 180_000 }, async t => {
+test("real Pi: the model cannot start a new task; a separate request binds to the same task without a question", { timeout: 180_000 }, async t => {
   const dir = setupWorkspace(t);
-  const refusedEffect = join(dir, "refused-transition-write.txt");
-  const session = await startSession(t, dir, { fake: "security", decisions: ["No — keep old task", "Yes — supersede once"], script: [
-    { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", reason: "bind initial security task" } },
+  const session = await startSession(t, dir, { fake: "security", decisions: [], script: [
+    { tool: "set_risk_scope", args: { risk: "low", scope: "small", reason: "bind initial security task" } },
     { text: "old task remains open" },
-    { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", new_task: true, reason: "replace old task with a separate README request" } },
-    { tool: "write", args: { path: refusedEffect, content: "must not be written" } },
-    { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", new_task: true, reason: "replace old task with a separate README request" } },
-    { text: "new task remains independently reviewed" },
+    // A retired option is not a way to a new task: the Hub ignores it and binds the input to the current task.
+    { tool: "set_risk_scope", args: { risk: "low", scope: "small", new_task: true, reason: "a separate README request" } },
+    { text: "same task, both inputs bound" },
   ] });
   assert.equal((await session.request("review the synthetic installer trust boundary change")).success, true);
   const first = toolResult(session, 1);
   assert.equal(first?.details?.status, "ok", "initial task binding succeeded");
   const original = first.details.process.additions.find((a: any) => a.source === "system1" && a.status === "active");
   assert.ok(original?.taskId, "first real Pi task has an active task-bound review addition");
-  const originalCalls = session.fakeCalls().length;
   assert.equal((await session.request("instead review a separate synthetic README security change")).success, true);
-  const denied = toolResult(session, 3), blocked = toolResult(session, 4), approved = toolResult(session, 5);
-  assert.deepEqual(session.decisions().map(d => d.value), ["No — keep old task", "Yes — supersede once"], "only the human chooses task supersession");
-  assert.equal(denied?.details?.reason, "task_supersession_not_authorized", "first refusal does not reset the old task");
-  assert.equal(existsSync(refusedEffect), false, "denied supersession cannot write before the later approval");
-  assert.equal(blocked?.isError, true, "production pre-effect hook refuses the write after denial");
-  assert.match(blocked?.text ?? "", /Pending task transition: before dependent effects/, "refusal explicitly requires binding before the effect");
-  assert.equal(approved?.details?.status, "ok", "second, explicitly approved transition succeeds");
-  assert.equal(approved.details.newTask, true);
-  assert.ok(approved.details.newTaskId && approved.details.newTaskId !== original.taskId, "approved successor gets a distinct actual task identity");
-  const successor = approved.details.process.additions.filter((a: any) => a.source === "system1" && a.status === "active");
-  assert.ok(successor.length && successor.every((a: any) => a.taskId === approved.details.newTaskId),
-    `new obligations bind only to the successor, never the abandoned task; ${JSON.stringify({ priorId: original.taskId, newId: approved.details.newTaskId,
-      additions: approved.details.process.additions.map((a: any) => ({ source: a.source, taskId: a.taskId, reason: a.reason, status: a.status })),
-      assessments: session.triageStates().filter(s => s.phase === "assessment").map(s => ({ taskId: s.taskId, status: s.status, calls: s.calls, pendingTaskTransition: s.pendingTaskTransition })),
-      fakeCallCount: session.fakeCalls().length, originalCalls })}`);
-  assert.ok(session.fakeCalls().length > originalCalls, "successor input is assessed by the registered fake provider rather than inheriting stale advice");
-  assert.equal(approved.details.tier, "small", "task reset never silently raises the spend tier");
+  const second = toolResult(session, 3);
+  assert.equal(second?.details?.status, "ok", JSON.stringify(second));
+  assert.equal("newTask" in second.details, false);
+  assert.deepEqual(session.decisions(), [], "no task-supersession question exists");
+  const bound = second.details.process.additions.filter((a: any) => a.source === "system1" && a.status === "active");
+  assert.ok(bound.length && bound.every((a: any) => a.taskId === original.taskId), "the separate request's obligations bind to the same task");
 });
 
 test("real Pi provider deadline preserves baseline tools without inventing S1 obligations", { timeout: 180_000 }, async t => {
@@ -954,7 +940,7 @@ test("real Pi required wide plan closes through a runnable offline native planni
   const dir = setupWorkspace(t, { personas: ["editor", "reviewer"], childProvider: true, readOnlyEditor: true });
   writeFileSync(join(dir, "README.md"), "The wdiget renders a greeting.\n");
   const session = await startSession(t, dir, { fake: "wide", childProvider: true, script: [
-    { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "wide", reason: "synthetic wide task requires a plan" } },
+    { tool: "set_risk_scope", args: { risk: "low", scope: "wide", reason: "synthetic wide task requires a plan" } },
     { tool: "dispatch_agent", args: { agent: "editor", practices: ["planning"], backend: "native", task: "Read README.md and plan ONLY the wdiget to widget correction." } },
     { text: "plan stage observed" },
   ], fleetArgs: ["--solo"] });
@@ -980,9 +966,9 @@ test("real Pi offline native planning editor, verified editor and read-only revi
   const assertion = { id: "A1", tag: "test", text: "Synthetic README has exactly the widget typo correction", source: "isolated C2 fixture", test_command: README_CHECK };
   const session = await startSession(t, dir, { fake: "wide", childProvider: true,
     fleetArgs: ["--solo"], script: [
-      { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "wide", reason: "synthetic wide task requires a plan and review" } },
+      { tool: "set_risk_scope", args: { risk: "low", scope: "wide", reason: "synthetic wide task requires a plan and review" } },
       { text: "initial classification complete" },
-      { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "wide", reason: "bind clarified verification to same task" } },
+      { tool: "set_risk_scope", args: { risk: "low", scope: "wide", reason: "bind clarified verification to same task" } },
       { tool: "set_assertions", args: { assertions: [assertion] } },
       { text: "assertion prepared" },
       { tool: "dispatch_agent", args: { agent: "editor", practices: ["planning"], backend: "native", task: "PLAN FIXTURE: Read README.md and plan the exact typo-only correction." } },
@@ -1029,7 +1015,7 @@ test("real Pi roster G3.2 wide work admits fixture without planning and preserve
   // existing scope keeps it a distinct no-progress contract (practices are not part of it).
   writeFileSync(join(dir, "README.md"), "synthetic wide fixture\n");
   const session = await startSession(t, dir, { fake: "wide", script: [
-    { tool: "set_task_tier", args: { tier: "small", risk: "low", scope: "small", reason: "orchestrator wide bind" } },
+    { tool: "set_risk_scope", args: { risk: "low", scope: "small", reason: "orchestrator wide bind" } },
     { tool: "dispatch_agent", args: { agent: "editor", task: "Produce the fixture before planning" } },
     { tool: "dispatch_agent", args: { agent: "editor", practices: ["planning"], scope: ["README.md"], task: "Plan the wide fixture change" } },
     { tool: "dispatch_agent", args: { agent: "editor", task: "Produce the fixture after a failed plan" } },
@@ -1073,7 +1059,7 @@ test("real Pi direct operator leaves a watchdog audit without a continuation app
 test("real Pi model question never answers the exact-action confirmation that consumes the delete", {timeout:90_000},async t=>{
  const dir=setupWorkspace(t);mkdirSync(join(dir,"docs"));const target=join(dir,"docs/empty.txt");writeFileSync(target,"");
  const session=await startSession(t,dir,{fake:"irreversible",persistSession:true,decisions:["Yes","Yes — authorize once"],script:[
-  {tool:"set_task_tier",args:{tier:"small",risk:"low",scope:"small",reason:"exact user-authorized file deletion"}},
+  {tool:"set_risk_scope",args:{risk:"low",scope:"small",reason:"exact user-authorized file deletion"}},
   {tool:"ask_user",args:{question:'Delete "docs/empty.txt"?',options:["Yes","No"]}},
   {tool:"bash",args:{command:"rm -- docs/empty.txt"}},
   {text:"done"},
@@ -1086,9 +1072,9 @@ test("real Pi model question never answers the exact-action confirmation that co
 });
 
 test("real Pi continuation retains accepted input without repeated triage or process declarations", {timeout:90_000},async t=>{
- const dir=setupWorkspace(t);const args={tier:"small",risk:"low",scope:"small",reason:"same authorized task"};
+ const dir=setupWorkspace(t);const args={risk:"low",scope:"small",reason:"same authorized task"};
  const session=await startSession(t,dir,{fake:"security",persistSession:true,script:[
-  {tool:"set_task_tier",args},{text:"first done"},{tool:"set_task_tier",args},{text:"continued"},
+  {tool:"set_risk_scope",args},{text:"first done"},{tool:"set_risk_scope",args},{text:"continued"},
  ]});
  await session.request("Fix the synthetic workspace typo");const calls=session.fakeCalls().length;
  const before=(await session.rpc({type:"get_entries"})).data.entries.filter((e:any)=>e.customType==="agent-hub-process-state").length;
@@ -1109,7 +1095,7 @@ test("real Pi projects historical coordination for the model while preserving it
  // Projections apply in batches of at least 32 KiB, so older inspection pages provide the batch.
  for(const name of ["one","two","three"])writeFileSync(join(dir,`${name}.txt`),`${name} page ${"x".repeat(24)}\n`.repeat(1400));
  const session=await startSession(t,dir,{fake:"wide",persistSession:true,script:[
-  {tool:"set_task_tier",args:{tier:"feature",risk:"high",scope:"wide",reason:"declared broad verification"}},
+  {tool:"set_risk_scope",args:{risk:"high",scope:"wide",reason:"declared broad verification"}},
   ...["one","two","three"].map(name=>({tool:"read",args:{path:`${name}.txt`}})),
   {tool:"set_assertions",args:{assertions:[{id:"A1",tag:"test",text:"Synthetic check",source:"user",test_command:"node --test fixture"}]}},
   {text:"done"},
@@ -1124,7 +1110,7 @@ test("real Pi projects historical coordination for the model while preserving it
 
 test("real Pi new session does not inherit an exact-action approval", {timeout:90_000},async t=>{
  const dir=setupWorkspace(t);mkdirSync(join(dir,"docs"));const target=join(dir,"docs/empty.txt");writeFileSync(target,"");
- const steps=[{tool:"set_task_tier",args:{tier:"small",risk:"low",scope:"small",reason:"exact file deletion"}},{tool:"ask_user",args:{question:'Delete "docs/empty.txt"?',options:["Yes","No"]}},{tool:"bash",args:{command:"rm -- docs/empty.txt"}},{text:"done"}];
+ const steps=[{tool:"set_risk_scope",args:{risk:"low",scope:"small",reason:"exact file deletion"}},{tool:"ask_user",args:{question:'Delete "docs/empty.txt"?',options:["Yes","No"]}},{tool:"bash",args:{command:"rm -- docs/empty.txt"}},{text:"done"}];
  const session=await startSession(t,dir,{fake:"irreversible",decisions:["Yes","Yes — authorize once","Yes","No — deny"],script:[...steps,...steps]});
  await session.request('Delete exactly "docs/empty.txt", with confirmation.');assert.equal(existsSync(target),false);
  const reset=await session.rpc({type:"new_session"});assert.equal(reset.success,true,JSON.stringify(reset));writeFileSync(target,"");
@@ -1137,7 +1123,7 @@ test("real Pi execution trace correlates a model question, process policy and ac
  const {projectExecutionTrace}=await import('./execution-trace.ts');
  const dir=setupWorkspace(t);mkdirSync(join(dir,'docs'));const target=join(dir,'docs/trace-target.txt');writeFileSync(target,'');
  const session=await startSession(t,dir,{fake:'irreversible',persistSession:true,decisions:['Yes','Yes — authorize once'],script:[
-  {tool:'set_task_tier',args:{tier:'small',risk:'low',scope:'small',reason:'exact confirmed deletion'}},
+  {tool:'set_risk_scope',args:{risk:'low',scope:'small',reason:'exact confirmed deletion'}},
   {tool:'ask_user',args:{question:'Delete "docs/trace-target.txt"?',options:['Yes','No']}},
   {tool:'bash',args:{command:'rm -- docs/trace-target.txt'}},{text:'done'},
  ]});

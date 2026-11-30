@@ -5,18 +5,15 @@ import { basename, isAbsolute, join, relative } from "node:path";
 import { reviewClosureUnmet } from "./task-triage-review-contract.mjs";
 
 // Executed as a fresh Pi extension in the isolated reviewer-only workspace.
-// Tier declaration is preparation, not authorization: the Hub still applies its
+// Risk/scope declaration is preparation, not authorization: the Hub still applies its
 // own classification, process and budget gates, and no other tool can run here.
 export const reviewGateSource = `let used = false;
 export default function (pi) {
   pi.on("tool_call", (event, ctx) => {
-    if (event.toolName === "set_task_tier") {
+    if (event.toolName === "set_risk_scope") {
       const input = event.input;
-      if (!used && input && (input.tier === "trivial" || input.tier === "small") &&
-        (input.scope === undefined || input.scope === "read-only" || input.scope === "small") &&
-        (input.risk === undefined || ["unknown", "low", "high"].includes(input.risk)) &&
-        (input.new_task === undefined || input.new_task === false)) return;
-      ctx.abort(); return { block: true, reason: "Reviewer-only tier preparation refused: no new task or post-dispatch reclassification." };
+      if (!used && input && ["read-only", "small"].includes(input.scope) && ["unknown", "low", "high"].includes(input.risk)) return;
+      ctx.abort(); return { block: true, reason: "Reviewer-only classification refused: no wide scope or post-dispatch reclassification." };
     }
     if (event.toolName === "set_assertions") {
       // Assertion declaration is preparation, not proof or authorization. The Hub

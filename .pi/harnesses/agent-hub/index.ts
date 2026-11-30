@@ -127,7 +127,7 @@ import { registerSpawnResearch } from "./tools/spawn-research.ts";
 import { registerRunFlow } from "./tools/run-flow.ts";
 import { resolvePersona as resolveFlowPersona } from "../../agent-fleet/scripts/workflows/lib/personas.ts";
 import { assertProfileModel as assertFlowProfileModel } from "../../agent-fleet/scripts/workflows/lib/model-profile.ts";
-import { registerSetTaskTier } from "./tools/set-task-tier.ts";
+import { registerSetRiskScope } from "./tools/set-risk-scope.ts";
 import { registerVerificationContract } from "./tools/verification-contract.ts";
 import { registerComsTools } from "./tools/coms-tools.ts";
 import { registerFleetTools } from "./tools/fleet-tools.ts";
@@ -136,7 +136,7 @@ import { createToolExecutionOrchestration } from "./tools/execution-orchestratio
 import { latestPersistedCapabilityState, type ContextState, type PendingOperation } from "./capability-packs.ts";
 import { contextPressureDiagnostic, createContextPressureState, pressureCapabilityState, transitionContextPressure, type ContextPressureState } from "./context-pressure.ts";
 import { confirmationOutcome, capabilityConfirmationPack, capabilityConfirmationQuestion, type ConfirmableCapabilityPack } from "./capability-confirmation.ts";
-import { confirmRecoverAction, confirmTaskContinuation, confirmTaskSupersession, createReservedTaskIdentityReset } from "./budget-recovery.ts";
+import { confirmRecoverAction, confirmTaskContinuation, createReservedTaskIdentityReset } from "./budget-recovery.ts";
 import { requestRuntimeAsk } from "../ask-user-remote/runtime-ask.ts";
 import { observeAskUserResults } from "../ask-user-remote/index.ts";
 import {PermissionRelay,registerPermissionRelay,handlePermissionEnvelope} from './permission-relay.ts';
@@ -201,7 +201,7 @@ import { createAgentStateFactory } from "./context/agent-state.ts";
 import { createBudgetContext, createSessionTotals, freshTurnReport, type TurnReport } from "./context/budgets.ts";
 import { createAssertionsArtifactsContext, type Assertion, type InputArtifactPreview } from "./context/assertions-artifacts.ts";
 import { ASSERTION_LEDGER_ENTRY, assertionLedgerSnapshot, bootstrapLegacyAssertionLedger, restoreAssertionLedger } from "./context/assertion-journal.ts";
-import { createGoalController, createGoalLoop, createGoalStore, goalAfterLedgerChange, goalAfterTaskChange, goalProposalSource, isLiveGoal, operatorPause, type GoalLoopState, type GoalTaskBegin, type GoalTaskBegun } from "./goal-runtime.ts";
+import { createGoalController, createGoalLoop, createGoalStore, goalAfterLedgerChange, goalProposalSource, isLiveGoal, operatorPause, type GoalLoopState, type GoalTaskBegin, type GoalTaskBegun } from "./goal-runtime.ts";
 import { GOAL_TRANSITION_ENTRY, GOAL_TRANSITION_SCHEMA, projectTaskTransition, type GoalTransition } from "./goal-transition.ts";
 import { registerGoalTools } from "./tools/goal.ts";
 import { goalRequestText, registerGoalCommand } from "./commands/goal.ts";
@@ -481,8 +481,8 @@ export default function (pi: ExtensionAPI) {
 	// Dispatch/research counts and active time are visible accounting, never
 	// continuation quotas. Overrides bound only the child deadline and recycling.
 	// Turn counters reset in before_agent_start; task counters span the whole TASK
-	// and are cleared only by an explicit new task (`set_task_tier` with
-	// `new_task: true`), never by an ordinary user message.
+	// and are cleared only when a confirmed goal starts a new task, never by an
+	// ordinary user message.
 	let budgetOverrides: AgentTeamOverrides["budgetOverrides"] = {};
 	let turnDispatchCount = 0;
 	let turnResearchCount = 0;
@@ -500,7 +500,7 @@ export default function (pi: ExtensionAPI) {
 	let taskClock = createTaskClock();
 	// Review dispatches spent on this task (review-round cap).
 	let taskReviewRounds = 0;
-	// Task tier (complexity triage): declared by the dispatcher via set_task_tier.
+	// Task tier: a legacy label, no longer declared by any tool (set_risk_scope declares risk and scope).
 	// TASK-scoped, not turn-scoped, and it moves by ratchet — down freely, up only
 	// with a stated reason (applyTierChange). Null until declared; the first
 	// dispatch assumes DEFAULT_TASK_TIER. Caps come from the tier envelope.
@@ -1233,9 +1233,9 @@ export default function (pi: ExtensionAPI) {
 			getTaskTier: () => taskTier, setTaskTier: value => { taskTier = value; },
 			getTaskTierAssumed: () => taskTierAssumed, setTaskTierAssumed: value => { taskTierAssumed = value; },
 			getProcessState: () => processState, setProcessState: value => { processState = value; },
-			processBlock, adoptTaskTriage: async (id, newTask, expandedScope) => {
+			processBlock, adoptTaskTriage: async (id, expandedScope) => {
 				if (processPersistenceBlocked) throw new Error("corrupt process state");
-				const next = await adoptTaskTriageState({ runtime: taskTriage, taskId: id, newTask,
+				const next = await adoptTaskTriageState({ runtime: taskTriage, taskId: id,
 					expandedScope, pendingTransition: pendingTaskTransition, state: processState,
 					persist: state => pi.appendEntry("agent-hub-process-state", processAuditRecord(state, evaluateProcessObligations(state, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER }))),
 					onPostCommitFailure: () => { processPersistenceBlocked = true; },
@@ -1257,12 +1257,9 @@ export default function (pi: ExtensionAPI) {
 				goalStore.commit(next, { adoptOnFailure: true });
 				return "The Hub goal is paused: a confirmed checklist row was removed or edited. The human must confirm the new checklist: call propose_goal with the same condition, or the human runs /af-goal --ledger.";
 			},
-			onNewTask: () => { const next = goalAfterTaskChange(goalStore.current(), noProgress.taskId(), Date.now()); if (next) goalStore.commit(next, { adoptOnFailure: true }); },
 			currentTaskId: () => noProgress.taskId(), currentRevision: ctx => { const cwd = ctx.cwd || process.cwd(); return revisionOf(cwd, revisionScopes(cwd, processState.changedFiles)); },
 			revisionOf: (ctx, scopes) => revisionOf(ctx.cwd || process.cwd(), [...scopes]),
    privateProofUse: ctx => privateProofUse(ctx.cwd || process.cwd()),
-			adoptReservedTaskId: (id, resetTaskWindow) => { taskIdentityReset.run(id, resetTaskWindow); bindSemanticScope(id, hubTaskText ? createHash("sha256").update(hubTaskText).digest("hex") : ""); },
-			confirmTaskSupersession: (input, ctx, signal) => confirmTaskSupersession(input, ctx, { language: () => userLanguage, currentTaskId: () => noProgress.taskId(), ask: (id, params, askCtx, askSignal) => requestRuntimeAsk(pi.events, id, params, askCtx, askSignal), startWait: id => executionHistory.startAskUser(id), endWait: (id, sameTask) => { const wait = executionHistory.endAskUser(id, Date.now()); if (sameTask && wait > 0) taskClock = addTaskClockWait(taskClock, wait); } }, signal),
 			getIdentity: () => identity, getComs: () => coms, resolveTarget,
 			appendMachineHandoffSections, markPeerAddressed,
 		},
@@ -1465,7 +1462,7 @@ export default function (pi: ExtensionAPI) {
 		if (goalSwitchFailure) return { reason: "goal_switch_incomplete", detail: `The Hub recorded the new goal's task but did not finish switching to it (${goalSwitchFailure}); resume the session or move in the tree, then /af-goal resume.` };
 		if (ledgerPersistenceFence) return { reason: "task_identity_unestablished", detail: `The task identity is not established (${ledgerPersistenceFence}); repair the session recovery entries, then /af-goal resume.` };
 		if (processPersistenceBlocked) return { reason: "process_state_corrupt", detail: "Process persistence is blocked; run /af-task-triage-recover, then /af-goal resume." };
-		if (pendingTaskTransition) return { reason: "task_transition_pending", detail: "A task transition is pending: the operator must bind it with set_task_tier first. Then /af-goal resume." };
+		if (pendingTaskTransition) return { reason: "task_transition_pending", detail: "A task transition is pending: the operator must bind it with set_risk_scope first. Then /af-goal resume." };
 		if (externalBlockers.length && !externalBlockerAcknowledged) return { reason: "external_blocker", detail: `A specialist reported ${externalBlockers.length} external blocker${externalBlockers.length === 1 ? "" : "s"} that need your confirmation; then /af-goal resume.` };
 		// An operation the goal already granted its one retry is not waiting for a human (goal-retry.ts).
 		const recovery = recoveryHold(noProgress);
@@ -1532,7 +1529,7 @@ export default function (pi: ExtensionAPI) {
 		},
 		pause: reason => operatorPause(goalStore, noProgress.taskId(), reason, Date.now()),
 	});
-	registerSetTaskTier(pi, toolCtx);
+	registerSetRiskScope(pi, toolCtx);
 	registerVerificationContract(pi, toolCtx);
 	registerComsTools(pi, toolCtx);
 	registerFleetTools(pi, toolCtx);
@@ -2098,14 +2095,14 @@ export default function (pi: ExtensionAPI) {
 		const gate = ["bash", "edit", "write"].includes(toolName) ? processPreEffectGate(processState, "write") : null;
 		const finishPolicy = beginRuntimeTrace(pi.events, { kind: "policy", id: `process:${event.toolCallId}`, parentId: String(event.toolCallId), source: "process", tool: toolName, rule: block?.reason ?? gate?.reason ?? "no_process_hold", reason: block?.reason ?? gate?.reason });
 		try {
-		// set_task_tier binds the fence. ask_user is the human supersession path. Only the typed ledger read can inspect normal pending state without binding.
+		// set_risk_scope binds the fence in the same task. ask_user reaches the human. Only the typed ledger read can inspect normal pending state without binding.
 		// The first assistant step may emit several tools together. Refuse that whole step without aborting,
-		// so the model can still call set_task_tier. Abort only a later step that ignores the hint; terminate
+		// so the model can still call set_risk_scope. Abort only a later step that ignores the hint; terminate
 		// alone cannot stop siblings whose calls already returned.
 		const statusRead = block?.reason === "task_transition_pending" && event.toolName === "get_assertions";
 		// A new goal resolves a pending transition itself: the human's one confirmation binds the input to the goal's new task.
 		const goalProposal = block?.reason === "task_transition_pending" && toolName === "propose_goal";
-		if (block && !statusRead && !goalProposal && toolName !== "set_task_tier" && toolName !== "ask_user") {
+		if (block && !statusRead && !goalProposal && toolName !== "set_risk_scope" && toolName !== "ask_user") {
 			const decision = transitionToolDecision(transitionHintDelivered, transitionDiversions, block.message);
 			transitionDiversions = decision.nextCount;
 			transitionBatchRefused = true;
@@ -2763,7 +2760,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// Ledger and process tools change the goal rows; file edits show at turn end.
-	const GOAL_REFRESH_TOOLS = new Set(["set_assertions", "update_assertion", "set_task_tier", "dispatch_agent", "recover_task"]);
+	const GOAL_REFRESH_TOOLS = new Set(["set_assertions", "update_assertion", "set_risk_scope", "dispatch_agent", "recover_task"]);
 	pi.on("tool_execution_end", event => { goalStateMemo = null; if (goalViewCache && GOAL_REFRESH_TOOLS.has(String((event as { toolName?: unknown }).toolName))) refreshGoalView(); });
 	pi.on("agent_end", async (_event, ctx) => {
 		if (goalViewCache) refreshGoalView();

@@ -334,7 +334,7 @@ test("the live goal's condition re-confirms in the same task; a checklist for it
 test("the Hub lets propose_goal through a pending task transition, and only that hold", () => {
 	const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 	assert.match(index, /const goalProposal = block\?\.reason === "task_transition_pending" && toolName === "propose_goal";/);
-	assert.match(index, /if \(block && !statusRead && !goalProposal && toolName !== "set_task_tier" && toolName !== "ask_user"\)/);
+	assert.match(index, /if \(block && !statusRead && !goalProposal && toolName !== "set_risk_scope" && toolName !== "ask_user"\)/);
 	assert.match(index, /transitionBlocked: \(\) => ledgerPersistenceFence \? .* : treeRestoreFailure \|\| goalSwitchFailure \|\| processPersistenceBlocked \? processBlock\(\) : null,/);
 });
 

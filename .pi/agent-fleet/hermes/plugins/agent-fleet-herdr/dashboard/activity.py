@@ -86,6 +86,7 @@ _TOOL_DETAIL = {
     "herdr_spawn_peer": ("name",),
     "herdr_close_pane": ("pane_id",),
     "ask_user": ("question",),
+    "set_risk_scope": ("risk", "scope"),
     "set_task_tier": ("tier",),
     "request_compaction": ("reason",),
 }

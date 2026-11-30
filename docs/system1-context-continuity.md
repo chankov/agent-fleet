@@ -29,7 +29,7 @@ existing model-work gates suppress synthetic continuation.
 Its public tool parameters remain compatible. Pressure-only capability refreshes
 preserve the current explicit compaction request even at low context usage; a
 subsequent unrelated user request clears it. It is not a permanent task pack.
-When `set_task_tier(new_task:true)` is authorized, old packs and confirmations
+When a confirmed goal starts a new task, old packs and confirmations
 are cleared first, then capabilities are re-derived from a snapshot of the current
 accepted user input. The model's reason is not used as user intent, raw input is
 not persisted in capability state, and session startup/resume does not rebind it.

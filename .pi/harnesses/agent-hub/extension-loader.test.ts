@@ -593,7 +593,7 @@ function streamPressure(model, context, options) {
       // Admission checks a batch before executing any calls. Bind in the preceding
       // model step; do not bypass the pending-input gate for this fixture.
       const calls = [providerCalls===2
-        ? { type: "toolCall", id: "pressure-bind", name: "set_task_tier", arguments: { tier: "small", risk: "low", scope: "read-only", reason: "Synthetic pressure fixture" } }
+        ? { type: "toolCall", id: "pressure-bind", name: "set_risk_scope", arguments: { risk: "low", scope: "read-only", reason: "Synthetic pressure fixture" } }
         : { type: "toolCall", id: "pressure-call", name: "pressure_probe", arguments: {} }];
       for (const toolCall of calls) {
         const contentIndex=output.content.length;output.content.push(toolCall);
@@ -680,7 +680,7 @@ export default function (pi) {
 			await new Promise(resolve => setTimeout(resolve, 20));
 		}
 		const events = readFileSync(eventPath, "utf8").trim().split("\n").map(line => JSON.parse(line));
-		const binding=events.find(event=>event.type==='probe_result'&&event.tool==='set_task_tier');
+		const binding=events.find(event=>event.type==='probe_result'&&event.tool==='set_risk_scope');
 		assert.ok(binding&&!binding.isError,`binding must succeed: ${JSON.stringify(events)}`);
 		assert.ok(events.indexOf(binding)<events.findIndex(event=>event.type==='probe_executed'),'binding must finish before effects');
 		assert.equal(events.filter(event => event.type === "probe_executed" && event.chars === 140000).length, 1);
@@ -827,7 +827,7 @@ export default function (pi) {
 		// proves the same normal prompt updates its tool surface without a classifier.
 		await rpc.request({ type: "prompt", message: "Delegate this to a specialist." });
 		const delegated = await rpc.activeTools();
-		for (const tool of ["dispatch_agent", "spawn_research", "set_task_tier"]) assert.ok(delegated.includes(tool), `${tool} should activate from the incoming prompt`);
+		for (const tool of ["dispatch_agent", "spawn_research", "set_risk_scope"]) assert.ok(delegated.includes(tool), `${tool} should activate from the incoming prompt`);
 		assert.ok(!delegated.includes("team_adjust"), "the roster tool is gone (D7)");
 
 	} finally {
