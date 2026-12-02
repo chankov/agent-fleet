@@ -79,9 +79,9 @@ async function run(dir: string, key: string): Promise<void> {
 			if (cancelled()) throw Error("Durable request cancelled");
 			return text;
 		}) : undefined;
-		const dispatch = live && command.fleetTask ? createDurableDispatchExtension(async args => {
+		const dispatch = live && command.fleetTask ? createDurableDispatchExtension(async (args, tool) => {
 			if (cancelled()) throw Error("Durable request cancelled");
-			const text = await requestSubmissionDispatch(key, args, { task: command.fleetTask ?? null, worktreeIdentity: command.worktreeIdentity, ownerPid: process.pid });
+			const text = await requestSubmissionDispatch(key, args, { task: command.fleetTask ?? null, worktreeIdentity: command.worktreeIdentity, ownerPid: process.pid }, tool);
 			if (cancelled()) throw Error("Durable request cancelled");
 			return text;
 		}) : undefined;

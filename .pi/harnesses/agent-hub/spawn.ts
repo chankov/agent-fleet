@@ -18,7 +18,6 @@ import { sessionRootsFromEnv,sessionGitEnv } from '../lib/workspace-context.ts';
 import { readDamagePolicy } from '../lib/damage-policy.ts';
 import { resourceClosureGaps } from '../lib/resource-closure.js';
 import { damageAssignmentEnv, type DamagePhysicalLease, type DamageSpawnRegistration, type DurableDamageAttempt } from './damage-guard-owners.ts';
-import { matchesIssuedDurableDamageLease } from './damage-guard-hub.ts';
 import { admitDurableRoleExtensions } from './safety-routing.ts';
 import { validateBoundAssertionIds } from './return-contract.js';
 import { SYSTEM1_API_KEY_ENV } from "../lib/system1/config.js";
@@ -373,7 +372,10 @@ async function spawnPiAgentUnchecked(
   }
   try {
    if (!damageLease || typeof damageLease.revoke !== 'function' || typeof damageLease.validate !== 'function' || !damageLease.identity?.signal || !damageLease.identity.attempt || !damageLease.identity.owner || damageLease.identity.cwd !== cwd || damageLease.identity.tools.length !== damageTools.length || damageTools.some(t=>!damageLease!.identity.tools.includes(t))) throw Error();
-   if (durable && (!durableAttempt || durableAttempt.role !== durableRole || !matchesIssuedDurableDamageLease(damageLease,durableAttempt))) throw Error();
+   if (durable) {
+    const { matchesIssuedDurableDamageLease } = await import('./damage-guard-hub.ts');
+    if (!durableAttempt || durableAttempt.role !== durableRole || !matchesIssuedDurableDamageLease(damageLease,durableAttempt)) throw Error();
+   }
    damageEnv = damageAssignmentEnv(damageLease.assignment);
   } catch { throw Error('damage_physical_lease_invalid'); }
   checkDamage();

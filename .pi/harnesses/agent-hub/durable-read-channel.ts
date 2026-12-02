@@ -3,12 +3,16 @@ import type {ChildProcess} from 'node:child_process';
 
 // An inherited IPC channel, not a named socket or persisted token. One child
 // per submission: knowing the request id cannot create another connection.
-const researchKeys = ['task','practices','persona','model','artifacts','read_scope','goal','expected_result'] as const;
+const researchKeys = ['parallel','task','practices','persona','model','artifacts','read_scope','goal','expected_result'] as const;
 function researchArguments(value: unknown): Record<string, unknown> | undefined {
  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
  const source = value as Record<string, unknown>;
  if (Object.keys(source).some(key => !researchKeys.includes(key as typeof researchKeys[number])) || typeof source.task !== 'string' || !source.task) return;
  const args: Record<string, unknown> = { task: source.task };
+ if (source.parallel !== undefined) {
+  if (typeof source.parallel !== 'boolean') return;
+  args.parallel = source.parallel;
+ }
  for (const key of ['persona','model','goal','expected_result'] as const) if (source[key] !== undefined) {
   if (typeof source[key] !== 'string') return; args[key] = source[key];
  }
@@ -17,6 +21,7 @@ function researchArguments(value: unknown): Record<string, unknown> | undefined 
  }
  return args;
 }
+export type SubmissionDispatchTool = 'dispatch_agent' | 'set_task_tier';
 export interface ResearchRequestOwner { task: unknown; worktreeIdentity: string; ownerPid: number }
 // Fleet may run a primary model and one fallback, each with its own deadline.
 // Leave time for startup and cleanup before expiring this transport lease.
@@ -24,9 +29,12 @@ function researchLeaseMs(fleetRunMs: number): number {
  if (!Number.isSafeInteger(fleetRunMs) || fleetRunMs <= 0 || 2 * fleetRunMs + 60_000 > 0x7fff_ffff) throw Error('Invalid Fleet research deadline');
  return 2 * fleetRunMs + 60_000;
 }
-export function serveSubmissionRead(child: ChildProcess, request: string, read: (path:string, expiresAt:number)=>Promise<string>, lifetime: AbortSignal, research?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal)=>Promise<string>, fleetRunMs?: number, dispatch?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal)=>Promise<string>) {
+export function serveSubmissionRead(child: ChildProcess, request: string, read: (path:string, expiresAt:number)=>Promise<string>, lifetime: AbortSignal, research?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal)=>Promise<string>, fleetRunMs?: number, dispatch?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal, tool:SubmissionDispatchTool)=>Promise<string>) {
  const researchCap = research && fleetRunMs !== undefined ? researchLeaseMs(fleetRunMs) : undefined;
  let queue = Promise.resolve();
+ // Only dispatches explicitly opted into Fleet's parallel admission may overlap.
+ // Ordinary calls remain barriers (including guarded reads and human decisions).
+ const parallel = new Set<Promise<void>>();
  // The connection is unique to one live submission. Never re-execute an ID,
  // including a lost receipt or a duplicate with conflicting arguments.
  const researchIds = new Set<string>();
@@ -38,7 +46,8 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
  const receive = async (m:any) => {
   if (!m || m.request !== request || typeof m.id !== 'string' || (m.expiresAt !== undefined && !Number.isSafeInteger(m.expiresAt)) || active.aborted) return;
   const researchCall = m.type === 'spawn_research';
-  const dispatchCall = m.type === 'dispatch_agent';
+  const classify = m.type === 'set_task_tier';
+  const dispatchCall = m.type === 'dispatch_agent' || classify;
   const args = researchCall ? researchArguments(m.arguments) : dispatchCall && m.arguments && typeof m.arguments === 'object' && !Array.isArray(m.arguments) ? m.arguments as Record<string, unknown> : undefined;
   if (m.type !== 'read' && !researchCall && !dispatchCall) return;
   if (m.type === 'read' && (typeof m.path !== 'string' || m.expiresAt === undefined)) return;
@@ -51,7 +60,9 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
   }
   const requestedExpiry = m.expiresAt ?? Infinity;
   const receivedAt = Date.now();
-  queue = queue.then(async () => {
+  const concurrent = (researchCall || m.type === 'dispatch_agent') && args?.parallel === true && !args.after;
+  const previous = !concurrent && parallel.size ? Promise.all([queue, ...parallel]) : queue;
+  const completed = previous.then(async () => {
    if (!child.connected || active.aborted) return;
    // A previous queued tool cannot spend this run's Fleet allowance. An
    // explicit earlier expiry still applies while queued as well as running.
@@ -62,7 +73,8 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
     if (remaining > 0) {
      if (researchCall || dispatchCall) {
       const signal = AbortSignal.any([active, AbortSignal.timeout(remaining)]);
-      text = await (dispatchCall ? dispatch! : research!)(args!, expiresAt, meta, signal);
+      if (classify && Object.keys(args!).some(key => !['tier', 'risk', 'reason'].includes(key))) throw Error('Durable classification cannot change task or scope');
+      text = dispatchCall ? await dispatch!(args!, expiresAt, meta, signal, m.type) : await research!(args!, expiresAt, meta, signal);
       if (signal.aborted || Date.now() >= expiresAt) text = undefined;
      } else text = await read(path, expiresAt);
     }
@@ -80,6 +92,10 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
     });
    }
   }).catch(() => {});
+  if (concurrent) {
+   parallel.add(completed);
+   void completed.then(() => parallel.delete(completed));
+  } else queue = completed;
  };
  child.on('message', receive);
  child.once('disconnect', disconnected);
@@ -110,7 +126,7 @@ export function requestSubmissionResearch(request:string, args:Record<string, un
   process.send({type:'spawn_research',id,request,arguments:args,...meta},(error: Error | null)=>{if(error) gone();});
  });
 }
-export function requestSubmissionDispatch(request:string, args:Record<string, unknown>, meta:{task:unknown, worktreeIdentity:string, ownerPid:number}):Promise<string> {
+export function requestSubmissionDispatch(request:string, args:Record<string, unknown>, meta:{task:unknown, worktreeIdentity:string, ownerPid:number}, tool:SubmissionDispatchTool = 'dispatch_agent'):Promise<string> {
  return new Promise((resolve,reject)=>{
   if (!process.connected || !process.send) return reject(Error('No attached dispatch authority'));
   const id=randomUUID();
@@ -118,6 +134,6 @@ export function requestSubmissionDispatch(request:string, args:Record<string, un
   const receive=(m:any)=>{if(m?.type==='receipt' && m.id===id && m.request===request) end(m.text);};
   const gone=()=>end();
   process.on('message',receive);process.once('disconnect',gone);
-  process.send({type:'dispatch_agent',id,request,arguments:args,...meta},(error: Error | null)=>{if(error) gone();});
+  process.send({type:tool,id,request,arguments:args,...meta},(error: Error | null)=>{if(error) gone();});
  });
 }

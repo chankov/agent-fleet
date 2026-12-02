@@ -32,6 +32,7 @@ import { contextOverflowDiagnostic, shouldRecycleSession } from "./run-budget.js
 import { estimatePromptTokens, resolveContextWindow, shouldRecycleBeforeSpawn } from "./context-window.js";
 import { quarantineIfUnusable } from "./session-health.js";
 import { requireSafetyHarness, isDurableEditorExtensionSet } from "./safety-routing.ts";
+import { isEditorRole } from "./config/roles.ts";
 import { currentDurableLocalRole } from "./durable-local-role-context.ts";
 import { currentRecoveryAttempt } from "./no-progress.ts";
 import { selectDurableInspectionReviewer } from "./dispatch-native-spawn.ts";
@@ -67,7 +68,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
  const isolatedReview = activeCheck && base.access?.reviewMode === "run-checks";
  const operatorReview = activeCheck && base.access?.reviewMode === "operator-current-state";
  const operatorCargoIsolation = operatorReview && process.platform === "linux" && !!process.env[REVIEW_TEST_IMAGE_ENV]?.trim();
- const durableEditor = !!currentDurableLocalRole() && personaKey === 'editor' && base.access?.writable === true;
+ const durableEditor = !!currentDurableLocalRole() && isEditorRole(personaKey) && base.access?.writable === true;
  const allowedTools = base.access?.tools ?? state.def.tools;
  const requestedPermissions = requestedContract?.permissions ?? allowedTools;
  const requestedTools = typeof requestedPermissions === 'string' ? requestedPermissions.split(',') : requestedPermissions;
@@ -279,7 +280,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 			}
 		} else {
 			const selected = selectDurableInspectionReviewer({
-				role: personaKey, inspection, linked: linkedReview, queued: false,
+				role: personaKey, inspection, linked: linkedReview,
 				tools: effectiveTools.split(',').filter(Boolean), extensions,
 				boundedOutput: Boolean(boundedOutput), filesystem: Boolean(deterministicTools), delegated: delegationActive,
 			});

@@ -31,6 +31,7 @@ export interface DispatchAgentParams {
 }
 
 export interface SpawnResearchParams {
+	parallel?: boolean;
 	task: string;
 	/** Practice ids for the researcher role; empty takes the role default (research). */
 	practices?: string[];

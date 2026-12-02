@@ -86,7 +86,7 @@ export function closeReview(input: ReviewClosureInput): ReviewClosure {
 		return { status: "invalidated", revision: input.revision, scope };
 	}
 	const refs = input.structuredReturn?.evidenceRefs ?? [];
-	const declared = input.origin === "declared" && input.structuredReturn?.verdict === "PASS" && refs.length > 0;
+	const declared = input.origin === "declared" && (input.evidenceRevision === undefined || input.evidenceRevision === input.revision) && input.structuredReturn?.verdict === "PASS" && refs.length > 0;
 	const extracted = input.origin === "extracted" && input.structuredReturn?.verdict === "PASS" && input.evidenceComplete === true && input.evidenceRevision === input.revision && refs.length > 0;
 	return { status: declared || extracted ? "closed" : "unproven", revision: input.revision, scope };
 }

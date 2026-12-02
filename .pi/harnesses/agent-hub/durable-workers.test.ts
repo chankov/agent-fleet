@@ -50,19 +50,19 @@ test('inspection reviewer admission accepts only the exact prepared extension se
 	const guard = durablePilotGuard();
 	const extensions = [guard, fileURLToPath(new URL('./task-triage-stage-guard.ts', import.meta.url)), fileURLToPath(new URL('./specialist-result.ts', import.meta.url))];
 	assert.equal(selectDurableInspectionReviewer({
-		role: 'reviewer', inspection: true, linked: false, queued: false,
+		role: 'reviewer', inspection: true, linked: false,
 		tools: ['read', 'grep', 'find', 'ls', 'submit_result'], extensions,
 		boundedOutput: false, filesystem: false, delegated: false,
 	}), 'durable');
 	const dropped = selectDurableInspectionReviewer({
-		role: 'reviewer', inspection: true, linked: false, queued: false,
+		role: 'reviewer', inspection: true, linked: false,
 		tools: ['read', 'grep', 'find', 'ls', 'submit_result'], extensions: [guard, extensions[2]],
 		boundedOutput: false, filesystem: false, delegated: false,
 	});
 	assert.equal('fence' in dropped, true);
 	if ('fence' in dropped) assert.match(dropped.fence, /exact guard, stage guard and specialist-result/);
 	const editor = selectDurableInspectionReviewer({
-		role: 'editor', inspection: false, linked: false, queued: false,
+		role: 'editor', inspection: false, linked: false,
 		tools: ['read'], extensions: [guard], boundedOutput: false, filesystem: false, delegated: false,
 	});
 	assert.equal('fence' in editor, true);

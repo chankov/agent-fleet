@@ -19,7 +19,7 @@ export function createDurableResearchExtension(researchThroughSession: (args: Re
 		name: "spawn_research",
 		description: "Run the attached Fleet session's registered read-only researcher. Do not claim the result before this tool returns.",
 		parameters: obj({
-			task: str(), practices: opt(arr(str())), persona: opt(str()), model: opt(str()),
+			parallel: opt(bool()), task: str(), practices: opt(arr(str())), persona: opt(str()), model: opt(str()),
 			artifacts: opt(arr(str())), read_scope: opt(arr(str())), goal: opt(str()), expected_result: opt(str()),
 		}),
 		execute: async (args) => ({ output: [{ type: "text", text: await researchThroughSession(args) }] }),
@@ -28,7 +28,7 @@ export function createDurableResearchExtension(researchThroughSession: (args: Re
 }
 
 /** Forwards one dispatch_agent call. The registered Fleet tool owns schema checks and effects. */
-export function createDurableDispatchExtension(dispatchThroughSession: (args: Record<string, unknown>) => Promise<string>) {
+export function createDurableDispatchExtension(dispatchThroughSession: (args: Record<string, unknown>, tool: "dispatch_agent" | "set_task_tier") => Promise<string>) {
 	const dispatch = defineTool({
 		name: "dispatch_agent",
 		description: "Forward one call to the attached Fleet session's registered dispatch_agent tool. Do not claim a worker started before this tool returns.",
@@ -39,7 +39,13 @@ export function createDurableDispatchExtension(dispatchThroughSession: (args: Re
 			review_head: opt(str()), review_base: opt(str()), review_mode: opt(str()), parallel: opt(bool()),
 			after: opt(arr(str())), backend: opt(str()), triage_id: opt(str()), triage_reason: opt(str()),
 		}),
-		execute: async (args) => ({ output: [{ type: "text", text: await dispatchThroughSession(args) }] }),
+		execute: async (args) => ({ output: [{ type: "text", text: await dispatchThroughSession(args, "dispatch_agent") }] }),
 	});
-	return defineExtension({ name: "fleet-dispatch-agent", tools: [dispatch] });
+	const classify = defineTool({
+		name: "set_task_tier",
+		description: "Classify the current Fleet task's spend and risk while retaining its authorized scope.",
+		parameters: obj({ tier: str(), risk: opt(str()), reason: opt(str()) }),
+		execute: async args => ({ output: [{ type: "text", text: await dispatchThroughSession(args, "set_task_tier") }] }),
+	});
+	return defineExtension({ name: "fleet-dispatch-agent", tools: [dispatch, classify] });
 }

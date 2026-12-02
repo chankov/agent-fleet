@@ -171,6 +171,56 @@ test('research IPC never re-executes an ID, even with conflicting arguments or a
  } finally { lifetime.abort(); }
 });
 
+test('parallel Durable dispatch receipts follow physical completion; the next ordinary call waits for both', { timeout: 5000 }, async () => {
+ const peer = new SubmissionPeer(), lifetime = new AbortController();
+ const started: string[] = [], receipts: { id: string; text: string }[] = [];
+ const release = Promise.withResolvers<void>();
+ const second = Promise.withResolvers<void>();
+ peer.on('receipt', value => receipts.push(value));
+ serveSubmissionRead(peer as unknown as ChildProcess, 'submission', async () => '',
+  lifetime.signal, async () => '', 10_000, async args => {
+   const task = String(args.task);
+   started.push(task);
+   if (task === 'first') await release.promise;
+   if (task === 'second') second.resolve();
+   return task;
+  });
+ try {
+  const calls = ['first', 'second', 'dependent'].map((task,i) => ({
+   ...researchCall(Date.now() + 3000, task), type: 'dispatch_agent', arguments: { task, parallel: i < 2 },
+  }));
+  const firstReceipt = once(peer,'receipt');
+  for (const call of calls) peer.emit('message',call);
+  peer.emit('message',calls[1]); // duplicate while both own running calls
+  await second.promise;
+  assert.equal((await firstReceipt)[0].id, calls[1].id);
+  assert.deepEqual(started, ['first','second']);
+  const allDone = new Promise<void>(resolve => peer.on('receipt', row => { if (row.id === calls[2].id) resolve(); }));
+  release.resolve();
+  await allDone;
+  assert.deepEqual(receipts.map(row => [row.id, row.text]), [calls[1],calls[0],calls[2]].map(call => [call.id,call.arguments.task]));
+ } finally { release.resolve(); lifetime.abort(); }
+});
+
+test('Durable classification uses the attached task and refuses resets and scope changes', async () => {
+ const peer = new SubmissionPeer(), lifetime = new AbortController();
+ const admitted: string[] = [];
+ serveSubmissionRead(peer as unknown as ChildProcess, 'submission', async () => '',
+  lifetime.signal, async () => '', 10_000, async (_args, _expiresAt, _meta, _signal, tool) => {
+   admitted.push(tool);
+   return 'classified';
+  });
+ try {
+  for (const extra of [{new_task:true}, {scope:'wide'}, {}]) {
+   const call = { ...researchCall(Date.now() + 3000), type: 'set_task_tier', arguments: { tier:'small', risk:'low', reason:'same task', ...extra } };
+   const reply = once(peer,'receipt');
+   peer.emit('message', call);
+   assert.equal((await reply)[0].text, Object.keys(extra).length ? undefined : 'classified');
+  }
+  assert.deepEqual(admitted, ['set_task_tier']);
+ } finally { lifetime.abort(); }
+});
+
 test('a failed research receipt closes the channel without replaying the settled call', { timeout: 5000 }, async () => {
  class BrokenPeer extends SubmissionPeer {
   override send(_receipt: unknown, ack: (error?: Error) => void) { setImmediate(() => ack(Error('receipt lost'))); }

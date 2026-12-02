@@ -16,7 +16,7 @@ import { createDriftMonitor, hubOwnedScopeGlobs, resolveWatchdogActive } from ".
 import { forceQuarantineSession, isCorruptSessionExit } from "./session-health.js";
 import type { NativeSpawnOutcome, PiRunControl, PreparedNativeRun, SpawnPiAgentCallbacks, SpawnPiAgentOptions } from "./dispatch-native-types.ts";
 import { bumpMessageCount } from "./ui/activity-dots.ts";
-import { isResearcherRole } from "./config/roles.ts";
+import { isEditorRole, isResearcherRole, isReviewerRole } from "./config/roles.ts";
 import { durablePilotGuard } from "./safety-routing.ts";
 import { currentDurableLocalRole, type DurableLocalRoleCall } from "./durable-local-role-context.ts";
 import { currentRecoveryAttempt } from "./no-progress.ts";
@@ -31,16 +31,14 @@ export function selectDurableInspectionReviewer(input: {
 	role: string;
 	inspection: boolean;
 	linked: boolean;
-	queued: boolean;
 	tools: readonly string[];
 	extensions: readonly string[];
 	boundedOutput: boolean;
 	filesystem: boolean;
 	delegated: boolean;
 }): 'durable' | { fence: string } {
-	if (input.queued) return { fence: 'durable_reviewer_queue_unsupported: deferred after queue is fail-closed pending parity. Nothing started.' };
 	if (input.linked) return { fence: 'durable_reviewer_linked_root_unsupported: a linked checkout is fail-closed pending parity. Nothing started.' };
-	if (input.role !== 'reviewer' || !input.inspection) return { fence: 'durable_reviewer_mode_unsupported: only an exact read-only inspection reviewer is a candidate; editor and other modes stay fail-closed pending parity. Nothing started.' };
+	if (!isReviewerRole(input.role) || !input.inspection) return { fence: 'durable_reviewer_mode_unsupported: only an exact read-only inspection reviewer is a candidate; editor and other modes stay fail-closed pending parity. Nothing started.' };
 	if (input.boundedOutput || input.filesystem || input.delegated) return { fence: 'durable_reviewer_preparation_unsupported: bounded-output, filesystem or delegate is not part of the supervised worker. Nothing started.' };
 	const expected = ['read', 'grep', 'find', 'ls', 'submit_result'];
 	if (input.tools.length !== expected.length || expected.some((name, index) => input.tools[index] !== name)) {
@@ -190,7 +188,7 @@ const ROLE_THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'
 /** Runs the catalog admitted at preparation under the original Fleet attempt. */
 async function launchDurableRole(run: PreparedNativeRun, owner: DurableLocalRoleCall): Promise<NativeSpawnOutcome['res']> {
 	const fence = (reason: string): SpawnPiAgentResult => ({ output: '', stderr: reason, exitCode: 1, spawnError: reason, modelUsed: run.model, toolCallsStarted: 0, lifecycle: { launched: false, closeSeen: false } });
-	const editor = run.durableEditor === true && run.personaKey === 'editor' && run.access?.writable === true;
+	const editor = run.durableEditor === true && isEditorRole(run.personaKey) && run.access?.writable === true;
 	if (!editor && run.durableInspection !== true) return fence('durable_reviewer_preparation_unsupported: this run was not admitted as the exact inspection reviewer. Nothing started.');
 	const recovery = currentRecoveryAttempt();
 	if (!recovery || recovery.taskId !== owner.taskId || recovery.toolCallId !== owner.toolCallId || !recovery.bindDispatch(run.dispatchId)) {

@@ -10,7 +10,7 @@ import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { cancelPath, durableHubStoreAddress, durableState, fleetBinding, findFleetBinding, readFleetPhase, writeFleetPhase, processInstance, reserveCommand, admissionPath, type DurableState, type FleetPhase, type HostAdmission, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
-import { serveSubmissionRead } from "./durable-read-channel.ts";
+import { serveSubmissionRead, type SubmissionDispatchTool } from "./durable-read-channel.ts";
 import { withDurableLocalRole, type DurableLocalRoleCall, type DurableLocalRoleContext } from './durable-local-role-context.ts';
 import type { createSubmissionRoleResult, ResearchBudgetStop } from "./durable-session-read.ts";
 
@@ -22,7 +22,7 @@ function panelDirectory(kind: "decision" | "durable"): string | undefined {
 	catch { return undefined; }
 }
 
-export type SubmissionRead = ((path: string) => Promise<string>) & { research?: (args: Record<string, unknown>, owner: DurableLocalRoleCall) => Promise<{ text: string; budgetStop?: ResearchBudgetStop }>; dispatch?: (args: Record<string, unknown>, owner: DurableLocalRoleCall) => Promise<string> };
+export type SubmissionRead = ((path: string) => Promise<string>) & { research?: (args: Record<string, unknown>, owner: DurableLocalRoleCall) => Promise<{ text: string; budgetStop?: ResearchBudgetStop }>; dispatch?: (args: Record<string, unknown>, owner: DurableLocalRoleCall, tool: SubmissionDispatchTool) => Promise<string> };
 type SubmissionBudgetStop = ResearchBudgetStop & Pick<HubDurableCommand, 'requestId' | 'worktreeIdentity'> & NonNullable<HubDurableCommand['fleetTask']>;
 export type SubmissionReadFactory = (signal: AbortSignal) => SubmissionRead & { dispatchResult?: ReturnType<typeof createSubmissionRoleResult>; researchResult?: ReturnType<typeof createSubmissionRoleResult> };
 export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Promise<string>, grant?: SubmissionReadFactory, hostScript = fileURLToPath(new URL("./durable-entry-host.ts", import.meta.url)), getFleetTask?: () => HubDurableCommand["fleetTask"], persistBinding?: (binding:unknown)=>void, getFleetPhase?: () => FleetPhase, getFleetRunMs?: () => number, getEvidenceSessionDir?: () => string) {
@@ -396,7 +396,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
       if (budgetStop) publishRecord(join(directory, `${key}.research-budget.${budgetStop.dispatchId}.json`), { ...budgetStop, ...task, requestId: command.requestId, worktreeIdentity: command.worktreeIdentity } satisfies SubmissionBudgetStop);
       return text;
      } finally { clearInterval(watch); }
-    }), getFleetRunMs?.(), read.dispatch && command.fleetTask && (async (args,expiresAt,meta,callSignal) => {
+    }), getFleetRunMs?.(), read.dispatch && command.fleetTask && (async (args,expiresAt,meta,callSignal,tool) => {
      const task = command.fleetTask!;
      const journal = command.fleetJournalFile;
      let lastValidJournalVersion: string | undefined;
@@ -423,7 +423,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
      const watch = setInterval(refresh, 50);
      try {
       const signal = AbortSignal.any([callSignal, binding.signal]);
-      const text = await withDurableLocalRole({ ...session, ...task, requestId, cwd: attached.cwd, signal, admit }, { evidenceSessionDir, journalFile: journal }, owner => read.dispatch!(args, owner));
+      const text = await withDurableLocalRole({ ...session, ...task, requestId, cwd: attached.cwd, signal, admit }, { evidenceSessionDir, journalFile: journal }, owner => read.dispatch!(args, owner, tool));
       if (signal.aborted || !valid() || !journalCurrent(true)) throw Error('dispatch binding rejected');
       return text;
      } finally { clearInterval(watch); }

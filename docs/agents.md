@@ -49,6 +49,26 @@ The local editor requires Linux descriptor support and enforced native write iso
 
 A stored result can be observed after restart. Running another tool requires a current attachment and a newly admitted attempt. The public recovery command checks whether the interrupted worker had already claimed execution before it permits a replacement.
 
+For a local Durable group, put the agreed interface in each assignment brief.
+Send each concurrent editor with `parallel: true` and its own exact file paths.
+The Hub records the checkout, starting revision, assignment instance and
+dependencies before the worker starts. Use the returned instance names in
+`after` on the final reviewer. For example, two editors that own
+`src/server.ts` and `src/client.ts` can be reviewed together:
+
+```js
+dispatch_agent({
+  agent: "reviewer", practices: ["independent-review"],
+  after: ["editor", "editor--p2"], scope: ["src/server.ts", "src/client.ts"],
+  task: "Read both implementations and check that they use the agreed response format."
+})
+```
+
+The reviewer must read the integrated files and include them in its structured
+result. A missing assignment result, a changed revision or an incomplete
+readback keeps the review open. Reattaching can display a stored result without
+running a worker again.
+
 ## Practices
 
 A practice supplies method and expected evidence and points the worker at existing

@@ -883,7 +883,7 @@ test('registered tool schemas retain runtime optional fields and provider compat
  }
  assert.equal(fields.watchdog.type, 'boolean');
  for (const name of ['agent','task','review_reason','triage_id']) assert.equal(fields[name].type, 'string');
- assert.deepEqual(Object.keys(tools[1].parameters.properties).sort(), ['task','practices','persona','model','artifacts','read_scope','goal','expected_result'].sort());
+ assert.deepEqual(Object.keys(tools[1].parameters.properties).sort(), ['task','practices','persona','model','artifacts','parallel','read_scope','goal','expected_result'].sort());
  assert.doesNotMatch(JSON.stringify(tools.map(t => t.parameters)), /\(\?[=!<]/);
  for (const tool of tools) {
   const kind = tool.name === 'dispatch_agent' ? 'dispatch' : 'research';

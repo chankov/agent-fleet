@@ -92,6 +92,7 @@ export interface DispatchExecutorDeps {
 }
 
 export interface PreparedDispatch {
+	integratedDigest?: string;
 	/** Role and practices resolved at admission (config/roles.ts). */
 	assignment?: ResolvedAssignment;
 	access: DispatchAccess;

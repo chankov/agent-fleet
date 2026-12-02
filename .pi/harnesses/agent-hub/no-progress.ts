@@ -122,7 +122,7 @@ function invocationDiagnostics(value: NonNullable<GuardHistory['invocation']>): 
  if (!value || !['dispatch_agent', 'spawn_research'].includes(value.tool)) return [{ field: 'tool', expected: 'dispatch_agent | spawn_research', actual: type(value?.tool) }];
  if (!value.params || typeof value.params !== 'object' || Array.isArray(value.params)) return [{ field: 'params', expected: 'object', actual: type(value.params) }];
  const params = value.params as unknown as Record<string, unknown>;
- const keys = value.tool === 'dispatch_agent' ? ['agent','practices','task','artifacts','scope','scope_mode','deliverables','watchdog','review_reason','worktree','review_head','review_base','review_mode','private_config_files','verifier_sources','backend','parallel','after','triage_id','triage_reason'] : ['task','practices','persona','model','artifacts','read_scope','goal','expected_result'];
+ const keys = value.tool === 'dispatch_agent' ? ['agent','practices','task','artifacts','scope','scope_mode','deliverables','watchdog','review_reason','worktree','review_head','review_base','review_mode','private_config_files','verifier_sources','backend','parallel','after','triage_id','triage_reason'] : ['task','parallel','practices','persona','model','artifacts','read_scope','goal','expected_result'];
  const diagnostics: InvocationDiagnostic[] = [];
  const add = (field: string, expected: string, item: unknown, reason?: string) => { if (diagnostics.length < 16) diagnostics.push({ field, expected, actual: type(item), ...(reason ? { reason } : {}) }); };
  for (const key of ['task', ...(value.tool === 'dispatch_agent' ? ['agent'] : [])]) {

@@ -2,13 +2,8 @@ import { randomBytes, createHash } from "node:crypto";
 import type { ChildProcess } from 'node:child_process';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime as PiModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
-import { AssistantEntry, Harness, createRegistry } from "@earendil-works/pi-durable";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { obj, str } from "@earendil-works/pi-schema";
 import { durableHubStoreAddress, privateDirectory, publishRecord, worktreeIdentity } from './durable-entry-store.ts';
 import { admittedPilotRole, admittedRoleCatalog, canonicalToolArguments, leasedRoleTools, PILOT_SUBMIT_RESULT_TOOL, pilotResultAssertionIds, REFUSED_SEARCH_TOOLS, RESEARCH_SDK_CATALOG, sameIdentity, verifyRoleToolFrame, type AdmittedRoleTool, type DurableRoleToolChannel, type RoleAttemptIdentity, type RoleToolFrame } from "./durable-role-protocol.ts";
 import { bindPilotEvidenceResult, PILOT_SPECIALIST_RESULT_DESCRIPTION, specialistResultSchema, type PilotAdmittedEvidence, type SpecialistResult } from "./specialist-result.ts";
@@ -513,6 +508,15 @@ function correlatedPilotResult(frames: readonly RoleToolFrame[], boundIds: reado
 
 async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttemptIdentity, profile: ActiveModelProfile | undefined,
 	admitted: () => boolean, damageRegistration: DamageSpawnRegistration | undefined, pilotIds: readonly string[] | undefined, onClaim: () => void): Promise<ResearcherReadResult> {
+	// Legacy and passive recovery can load the Hub without a Durable runtime.
+	// Resolve the worker SDK before claiming this execution attempt.
+	const [{ BACKGROUND_CONTEXT: context }, { ModelRuntime, createFindToolDefinition,
+		createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition },
+		{ AssistantEntry, Harness, createRegistry, defineExtension, defineTool }, { openNodeSqliteStorage }, { obj, str }] = await Promise.all([
+		import('@earendil-works/chord/context'), import('@earendil-works/pi-coding-agent'),
+		import('@earendil-works/pi-durable'), import('@earendil-works/pi-durable/storage/sqlite/node'),
+		import('@earendil-works/pi-schema'),
+	]);
 	const parentPid = process.pid;
 	try { bindRoleAttempt(input.storeDir, identity); }
 	catch (error) {
@@ -723,7 +727,7 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 	const guardedModels = new Proxy(models, {
 		get(target, key) {
 			if (key === 'getModel') return target.getModel.bind(target);
-			if (key === 'streamSimple' || key === 'completeSimple') return (...args: Parameters<ModelRuntime['streamSimple']>) => {
+			if (key === 'streamSimple' || key === 'completeSimple') return (...args: Parameters<PiModelRuntime['streamSimple']>) => {
 				const [model, context, options] = args;
 				if (childSignal.aborted || !admitted() || model.provider !== input.model.provider || model.id !== input.model.modelId) {
 					throw Error('Live role admission changed before provider request');

@@ -15,13 +15,13 @@ Wait for an explicit human answer before dependent work. Silence is not approval
 export function dispatchFragment(fleetActive: boolean): string {
 	if (!fleetActive) return "";
 	return `- Missing repository facts are not ambiguities: use \`spawn_research\` or listed \`filesystem\` stat/inventory/excerpt/readback. Choose a research helper when it adds value, not merely because the file is large. Never invent constraints. ${ORCHESTRATOR_CLARIFICATION}
-- For a routing or integration criterion, probe the real entry point first. Record the selected worker and observable result. After a focused fix or preliminary review, return to that probe. A failing probe calls for implementation; an unchanged blocker calls for a concise handoff. Once functional checks pass, request one independent review covering the integrated changed scope.
-- Reuse completed independent review of unchanged scope and requirements. A new review focus needs an explicit review_reason; rewording alone is not a reason for another auditor. Older results become references to exact originals; retrieve them when details matter. Requirements stay in the current task capsule.
-- Planning and plan review are optional at every size and risk: follow an existing plan directly, and never start a planning/review pipeline merely because the task is wide, high-risk or lacks a plan.
-- Trivial/small refuses architecture and security-review assignments without charging. Use the working assignment, or raise tier with an honest reason first. Never repeat an unchanged refusal.
-- Only use an assertion ledger/proven status when \`set_assertions\` is active; its absence means the tier has not opened verification, not acceptance.
-- Use \`dispatch_agent\` for one focused task; clarification/research and file-deliverable protocols are added automatically. Pass optional \`artifacts\` paths, never full plan/review/inventory bodies.
-- Returns: parsed \`details.structuredReturn\`/\`contractNotices\`, raw \`details.returnPath\`/\`fullOutput\`; read the path only if the digest is insufficient. Check every return for questions. specialistCompletion is the worker's report; taskAccepted is the runtime verdict, and a report alone never proves completion.`;
+- Probe routing and integration through the real entry point. Record the worker and result. Return to that probe after a fix or preliminary review. Fix failing behavior; hand off an unchanged blocker. When checks pass, request one independent review of the integrated scope.
+- Reuse independent review of unchanged scope and requirements. A new focus needs review_reason. Retrieve original returns for details; current requirements are in the task capsule.
+- Planning and plan review are optional regardless of risk or size. Follow an existing plan directly.
+- Trivial/small refuses architecture and security-review assignments without charging. Use an allowed assignment or justify a higher tier. Never repeat an unchanged refusal.
+- Use the assertion ledger only when \`set_assertions\` is active. Its absence means the tier has not opened verification, not acceptance.
+- Use \`dispatch_agent\` for one focused task. Supply artifact paths; the runtime adds clarification and deliverable protocols.
+- Check every return for questions. Start with \`details.structuredReturn\`/\`contractNotices\`; use \`details.returnPath\`/\`fullOutput\` for details. specialistCompletion reports worker status; taskAccepted is the runtime verdict.`;
 }
 
 export function languageFragment(userLanguage: string, fleetActive: boolean): string {

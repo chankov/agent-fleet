@@ -167,6 +167,7 @@
     "docs/system1-dispatch-triage.md",
     "docs/system1-file-discovery.md",
     "docs/system1-damage-guard.md",
+    "!.pi/harnesses/**/node_modules/**",
     "!.pi/harnesses/**/fixtures/**",
     "!.pi/harnesses/**/*.test-support.ts",
     "!.pi/harnesses/agent-hub/damage-guard-test-tsconfig.json",

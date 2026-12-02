@@ -296,7 +296,8 @@ test("Hub fleet, verification, coms, and Herdr schemas stay compact without chan
 	assert.ok(practices && JSON.stringify(practices).length < 260, "role practices (PLAN-11-01) are separately bounded");
 	assert.ok(after && JSON.stringify(after).length < 120, "dependent assignments (PLAN-11-01 D13) are separately bounded");
 	const research = selected.find((tool: any) => tool.name === "spawn_research");
-	const { practices: researchPractices, ...researchBase } = research.parameters.properties;
+	const { practices: researchPractices, parallel: researchParallel, ...researchBase } = research.parameters.properties;
+	assert.equal(researchParallel.type, "boolean");
 	assert.ok(researchPractices && JSON.stringify(researchPractices).length < 120, "research practices are separately bounded");
 	const baseTools = selected.map((tool: any) => tool === dispatch ? {
 		...tool, parameters: { ...tool.parameters, properties: baseProperties },
@@ -305,7 +306,7 @@ test("Hub fleet, verification, coms, and Herdr schemas stay compact without chan
 	// +100 over the earlier 8,500 for the separately bounded parallel flag (2026-11-11),
 	// +350 for the separately bounded role practices and +100 for `after` (PLAN-11-01).
 	assert.ok(JSON.stringify(selected).length < 9_130, `compact serialized schemas=${JSON.stringify(selected).length}`);
-	for (const [name, fields] of [["dispatch_agent", ["triage_id", "triage_reason", "agent", "practices", "task", "artifacts", "scope", "deliverables", "scope_mode", "watchdog", "review_reason", "private_config_files", "verifier_sources", "worktree", "review_head", "review_base", "review_mode", "parallel", "after", "backend"]], ["spawn_research", ["task", "practices", "persona", "model", "artifacts", "read_scope", "goal", "expected_result"]], ["set_assertions", ["plan_step", "assertions"]], ["coms_send", ["target", "prompt", "handoff_token", "conversation_id", "response_schema", "reply_timeout_ms"]], ["herdr_spawn_peer", ["name", "runner", "persona", "no_persona", "model", "read_only", "direction"]]] as const) {
+	for (const [name, fields] of [["dispatch_agent", ["triage_id", "triage_reason", "agent", "practices", "task", "artifacts", "scope", "deliverables", "scope_mode", "watchdog", "review_reason", "private_config_files", "verifier_sources", "worktree", "review_head", "review_base", "review_mode", "parallel", "after", "backend"]], ["spawn_research", ["task", "practices", "persona", "model", "artifacts", "parallel", "read_scope", "goal", "expected_result"]], ["set_assertions", ["plan_step", "assertions"]], ["coms_send", ["target", "prompt", "handoff_token", "conversation_id", "response_schema", "reply_timeout_ms"]], ["herdr_spawn_peer", ["name", "runner", "persona", "no_persona", "model", "read_only", "direction"]]] as const) {
 		const tool = selected.find((entry: any) => entry.name === name);
 		assert.deepEqual(Object.keys(tool.parameters.properties), fields, `${name} accepted fields`);
 	}

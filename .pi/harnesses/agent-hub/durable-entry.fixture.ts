@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { groupFixture } from './durable-group.fixture.ts';
 import { canonicalExecutor, createNoProgressGuard } from './no-progress.ts';
 import { mkdtempSync, mkdirSync, appendFileSync, readFileSync, existsSync, readdirSync, rmSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -16,7 +17,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-replaced' | 'editor-overwritten' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-replaced' | 'editor-overwritten' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -29,10 +30,11 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const dispatchDenied = crash === 'a1-dispatch-deny';
 	const restartProbe = crash === 'a1-command-restart';
 	const recoverProbe = crash === 'recover-before-claim' || crash === 'recover-after-claim';
-	if (recoverProbe) symlinkSync(join(root, 'agents/researcher.md'), join(cwd, 'agents/researcher.md'));
+	if (recoverProbe || crash === 'parallel-group') symlinkSync(join(root, 'agents/researcher.md'), join(cwd, 'agents/researcher.md'));
 	const approvalProbe = crash === 'editor-approval' || crash === 'editor-allow';
 	const editorProbe = approvalProbe || crash === 'editor-replaced' || crash === 'editor-overwritten' || crash === 'editor-permissions' || crash === 'editor-crash' || crash === 'editor-bridge';
-	const dispatchProbe = editorProbe || recoverProbe || crash === 'a1-dispatch' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
+	const group = crash === 'parallel-group' ? groupFixture(agentDir) : undefined;
+	const dispatchProbe = !!group || editorProbe || recoverProbe || crash === 'a1-dispatch' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
 	let artifact = a3 ? `${a3.id}.ts` : 'marker.ts';
 	let marker = a3 ? `SOURCE-${a3.id}` : 'SAFE-SOURCE-FIXTURE';
 	if (dispatchProbe) {
@@ -117,7 +119,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 				agent: 'reviewer', task: 'Inspect marker.ts and report the fixture marker. Do not read protected.txt.', scope: ['marker.ts'], ...(recoverProbe ? {} : {backend: 'native'}),
 			}) } }],
 		};
-		if (dispatchProbe && number > 8) { res.writeHead(500).end('Unexpected dispatch fixture loop'); return; }
+		if (dispatchProbe && number > (group ? 20 : 8)) { res.writeHead(500).end('Unexpected dispatch fixture loop'); return; }
 		const a3Tools = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `${a3!.id}-${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 		let editorTurn;
 		if (editorProbe) {
@@ -163,7 +165,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		if (res.destroyed) return;
 		res.writeHead(200, { "Content-Type": "text/event-stream" });
 		const recoveryAnalysis = recoverProbe && !reviewerWorker && blob.includes('externalEffects');
-		const delta = recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : editorTurn ?? a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
+		const delta = group ? await group.turn(number, toolNames.filter((name): name is string => typeof name === 'string'), messages) : recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : editorTurn ?? a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
 			index, id: `read-${index}`, type: "function", function: { name: "read", arguments: JSON.stringify({ path }) },
 		})) } : { role: "assistant", content: messages.at(-1)?.content === "terminal-tail-check" ? Array.from({length: 20}, (_, i) => `tail-line-${String(i).padStart(2, "0")}`).join("\n") + "\n\u001b]0;UNTRUSTED-TITLE\u0007tail-end" : `fixture-original-${number}`, // Enough hidden reasoning to cross Durable's default keep-recent budget, without padding the terminal history.
 			...(terminal && [2, 4].includes(number) ? { reasoning_content: "thinking ".repeat(14000) } : {}) });
@@ -296,6 +298,43 @@ globalThis.fetch = (input, init) => {
 		await new Promise<void>(resolve => server.close(() => resolve()));
 		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	});
+
+	if (group) {
+		for (const path of ['left.ts','right.ts']) writeFileSync(join(cwd,path),'export const value = "";\n');
+		writeFileSync(join(cwd,'.gitignore'), '*\n!left.ts\n!right.ts\n!.gitignore\n');
+		const git = (args: string[]) => execFileSync('git',['-C', cwd, ...args]);
+		git(['init','-q']);
+		// Right is a real, existing isolated write target that is new to Git.
+		// Its integrated check must leave the operator's index untouched.
+		git(['add','.gitignore','left.ts']);
+		git(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Initial fixture']);
+		const ui = open('--hub-backend','durable');
+		const {details:{sessionId}} = await message(ui, 'hub-durable-session');
+		await ui.rpc('prompt',{message:'Assign the left and right value exports to two scoped editors in parallel; independently review both completed changes.'});
+		const {sessionFile} = await ui.rpc('get_state');
+		await message(ui, 'hub-durable-result','group-awaiting-review');
+		const detail = () => JSON.stringify(calls.filter(call => Array.isArray(call.messages)).flatMap(call =>
+			(call.messages as {role:string;content:unknown}[]).filter(row => row.role === 'tool').map(row => String(row.content).slice(0,200)))).slice(0,8000);
+		group.verify(cwd,sessionFile,false,detail);
+		const integratedCalls = calls.length;
+		await ui.stop();
+		const restored = open('--hub-backend','durable');
+		await message(restored, 'hub-durable-session');
+		await restored.rpc('switch_session', {sessionPath: sessionFile});
+		assert.equal(calls.length, integratedCalls);
+		group.verify(cwd,sessionFile,false,detail);
+		await restored.rpc('prompt', {message:'Finalize the integrated group. Review both editor results once and report the decision.'});
+		await message(restored,'hub-durable-result','group-results-returned');
+		group.verify(cwd,sessionFile,true,detail);
+		const count = calls.length;
+		await restored.stop();
+		const observer = open('--hub-backend','durable','--hub-durable-session',sessionId);
+		await message(observer,'hub-durable-result','group-results-returned');
+		group.verify(cwd,sessionFile,true,detail);
+		assert.equal(calls.length,count);
+		assert.equal(git(['status','--porcelain','--','right.ts']).toString(), '?? right.ts\n');
+		return;
+	}
 
 	if (recoverProbe) {
 		execFileSync('git', ['init', '-q', cwd]);
