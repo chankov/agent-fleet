@@ -3,6 +3,8 @@ import { proactiveHistoryLines } from "./fleet-detail-view.ts";
 import { moveSelection, type Selection } from "./fleet-selection.ts";
 import { confirmFleetAction, type FleetConfirmation } from "./fleet-dashboard-ops.ts";
 import { safeTerminalText, treePrefix, type TextMetrics } from "./fleet-strip-view.ts";
+import { fleetMark, treeBranch } from "./fleet-marks.ts";
+import { operatorLineShown, renderOperatorLine, type OperatorView } from "./operator-view.ts";
 
 export interface ThemeLike { fg(color: string, text: string): string; bold(text: string): string; bg?(color: string, text: string): string; }
 export const FLEET_CHROME_ROWS = 4;
@@ -19,6 +21,9 @@ export interface FleetViewModel {
 	taskTriage?: TaskTriageSessionView;
 	/** "◎ goal N/M" while a Hub goal is held (lib/goal-view.ts goalHeaderBadge). */
 	goalBadge?: string;
+	/** The operator's own turn (lib/operator-view.ts). When given, its line leads the list and the agents hang from it. Omitted: no operator line. */
+	operator?: OperatorView | null;
+	now?: number;
 }
 
 /** Session history, including Hub turns with no dispatched worker rows. No strip expiry filter. */
@@ -31,7 +36,6 @@ const fit = (text: string, width: number, metrics: TextMetrics) => metrics.trunc
 const padCells = (text: string, width: number, metrics: TextMetrics) => text + " ".repeat(Math.max(0, width - metrics.visibleWidth(text)));
 const duration = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}:${String(Math.round(ms / 1000) % 60).padStart(2, "0")}`;
 const tokens = (n: number | null) => n == null ? "—" : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
-const glyph = (row: FleetRow) => row.status === "running" ? "●" : row.status === "done" ? "✓" : row.status === "error" ? "✗" : row.status === "pending" ? "◌" : row.status === "stale" ? "○" : "▪";
 const context = (pct: number | null) => pct == null ? "[automatic]  —" : `[${"#".repeat(Math.max(0, Math.min(10, Math.round(pct / 10))))}${"·".repeat(Math.max(0, 10 - Math.round(pct / 10)))}] ${Math.round(pct)}%`;
 
 /**
@@ -75,7 +79,12 @@ export function renderFleetDashboard(vm: FleetViewModel, width: number, bodyHeig
 	const title = ` Fleet ${vm.filterQuery ? `· filter: ${safeTerminalText(vm.filterQuery)}` : ""}`;
 	const header = fit(title, Math.max(1, w - metrics.visibleWidth(summary) - 1), metrics);
 	const lines: string[] = [fit(theme.bold(header) + " " + theme.fg("dim", summary), w, metrics), theme.fg("dim", "╭" + "─".repeat(Math.max(0, w - 2)) + "╮")];
-	const listBody = body;
+	// The same tree as the strip below the editor: the operator first, its agents as branches.
+	const rooted = vm.operator !== undefined && body > 0 && operatorLineShown(vm.operator, vm.summary.running > 0);
+	if (rooted) lines.push(fit(`  ${renderOperatorLine(vm.operator ?? null, vm.summary.running > 0, vm.now ?? Date.now(), Math.max(0, w - 2), theme, metrics) ?? ""}`, w, metrics));
+	const listBody = rooted ? body - 1 : body;
+	const lastRoot = [...vm.rows].reverse().find(row => row.depth === 0)?.key;
+	const rootIsLast = (index: number): boolean => { for (let i = index; i >= 0; i--) if (vm.rows[i].depth === 0) return vm.rows[i].key === lastRoot; return true; };
 	if (vm.rows.length === 0) {
 		const message = "no agents dispatched yet";
 		lines.push(...Array.from({ length: listBody }, (_, i) => i === Math.floor(listBody / 2) ? fit(theme.fg("dim", " ".repeat(Math.max(0, Math.floor((w - metrics.visibleWidth(message)) / 2))) + message), w, metrics) : ""));
@@ -85,10 +94,11 @@ export function renderFleetDashboard(vm: FleetViewModel, width: number, bodyHeig
 			const row = vm.rows[offset + i];
 			if (!row) { lines.push(""); continue; }
 			const selected = offset + i === vm.selection.index;
-			const indent = treePrefix(row.lastAtDepth, row.depth);
+			const indent = !rooted ? treePrefix(row.lastAtDepth, row.depth)
+				: theme.fg("dim", treeBranch(row.depth === 0 ? [rootIsLast(offset + i)] : [rootIsLast(offset + i), ...(row.lastAtDepth ?? Array.from({ length: row.depth }, () => false))]));
 			const badge = row.system1 && row.system1.runToken === row.runToken ? ` ${safeTerminalText(row.system1.compact)}` : "";
 			const proactiveBadge = row.proactive && row.proactive.runToken === row.runToken ? ` Review ${row.proactive.currentViolations} deterministic/${row.proactive.currentSuspicions} suspicions · ${row.proactive.coverage}` : "";
-			const name = `${selected ? "❯" : " "} ${indent}${glyph(row)} ${safeTerminalText(row.name)}${badge}${proactiveBadge}`;
+			const name = `${selected ? "❯" : " "} ${indent}${fleetMark(row.status, theme)} ${safeTerminalText(row.name)}${badge}${proactiveBadge}`;
 
 			const parts = [name, row.kind, `${row.backend === "coms" ? "⇄ " : ""}${safeTerminalText(row.model)}`, context(row.contextPct), tokens(row.contextTokens), duration(row.elapsed), row.toolCount == null ? "—" : String(row.toolCount), safeTerminalText(row.lastWork)];
 			const count = w < 80 ? 4 : w < 105 ? 6 : 8;

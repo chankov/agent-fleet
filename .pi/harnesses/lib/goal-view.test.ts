@@ -18,11 +18,11 @@ const view = (over: Partial<GoalViewModel> = {}): GoalViewModel => ({ status: "a
 test("active goal: the PRD example, line for line", () => {
 	assert.deepEqual(renderGoalChecklist(view(), 80, 10, theme, metrics), [
 		"◎ goal 3/5 · review open +1 · 4 turns · 12m",
-		"  ✓ AF-1  npm test passes",
-		"  ✓ AF-2  build-manifest --check is clean",
-		"  ○ AF-3  footer keeps the gauge at 40 columns",
-		"  ✓ acceptance",
-		"  ○ review",
+		"  ● AF-1  npm test passes  done",
+		"  ● AF-2  build-manifest --check is clean  done",
+		"  ▸ AF-3  footer keeps the gauge at 40 columns  now",
+		"  ● acceptance  done",
+		"  ● review",
 	]);
 });
 
@@ -57,12 +57,12 @@ test("the open summary names a failure first, then a process stage, then the led
 test("rows that do not fit: open first, proven folded, the rest counted", () => {
 	assert.deepEqual(renderGoalChecklist(view(), 80, 4, theme, metrics), [
 		"◎ goal 3/5 · review open +1 · 4 turns · 12m",
-		"  ✓ 3 done",
-		"  ○ AF-3  footer keeps the gauge at 40 columns",
-		"  ○ review",
+		"  ● 3 done",
+		"  ▸ AF-3  footer keeps the gauge at 40 columns  now",
+		"  ● review",
 	]);
 	const many = view({ rows: [row("AF-1", "open"), row("AF-2", "failed"), row("AF-3", "stale"), row("AF-4", "proven"), row("review", "open", "review", "process")], done: 1 });
-	assert.deepEqual(renderGoalChecklist(many, 80, 4, theme, metrics).slice(1), ["  ○ AF-1  AF-1", "  ✗ AF-2  AF-2", "  ↓ 2 more open"]);
+	assert.deepEqual(renderGoalChecklist(many, 80, 4, theme, metrics).slice(1), ["  ▸ AF-1  AF-1  now", "  ● AF-2  AF-2  failed", "  ↓ 2 more open"]);
 	assert.deepEqual(renderGoalChecklist(many, 80, 2, theme, metrics).slice(1), ["  ↓ 4 open"]);
 	assert.deepEqual(renderGoalChecklist(view(), 80, 1, theme, metrics), ["◎ goal 3/5 · review open +1 · 4 turns · 12m"]);
 	assert.deepEqual(renderGoalChecklist(view(), 80, 0, theme, metrics), []);
@@ -84,7 +84,7 @@ test("terminal controls in ledger text cannot reach the screen", () => {
 	const hostile = view({ rows: [row("AF-1\x1b[2J", "open", "evil\x1b]0;title\x07 text\nnext")], done: 0, total: 1 });
 	const lines = renderGoalChecklist(hostile, 80, 3, theme, metrics);
 	assert.ok(lines.every(line => !/[\x00-\x1f]/.test(line)), JSON.stringify(lines));
-	assert.equal(lines[1], "  ○ AF-1  evil text next");
+	assert.equal(lines[1], "  ▸ AF-1  evil text next  now");
 });
 
 test("the Fleet badge is one short field", async () => {

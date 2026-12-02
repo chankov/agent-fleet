@@ -162,3 +162,24 @@ test('the bridge declares read_only only for a Claude it launched with the restr
   assert.equal(Object.hasOwn(bridgeRegistryIdentity({ ...REG, launchedArgv: argv }), 'read_only'), false, argv.join(' '));
  }
 });
+
+test('without a hook the finished turn in Claude Code\'s transcript completes the request, even when the pane never showed working', async () => {
+ const f = fixture('echo'); f.env.delivery_version = 1; f.env.delivery_binding = 'receipt:x';
+ f.d.paneStatus = async () => 'idle';
+ let marker = '';
+ const send = f.d.sendText; f.d.sendText = async text => { marker = text.match(/<<COMS_DONE:[^>]+>>/)![0]; return send(text); };
+ f.d.readTranscript = async () => ({ prompt: '', reply: f.stats().now < 3000 ? 'previous answer' : `A joke.\n\n${marker}` });
+ const reply = await driveClaude(f.env, f.d);
+ assert.equal(reply, 'A joke.'); assert.equal(f.stats().submitted, 1);
+});
+test('a transcript reply carrying another request\'s marker stays pending', async () => {
+ const f = fixture('echo'); f.env.delivery_version = 1; f.env.delivery_binding = 'receipt:x';
+ f.d.readTranscript = async () => ({ prompt: 'another request', reply: `Other.\n${completionSentinel('other')}` });
+ await assert.rejects(driveClaude(f.env, f.d), /hard monitoring cap/);
+});
+
+test('a finished turn that this submission started completes the request even when Claude left the marker out', async () => {
+ const f = fixture('echo'); f.env.delivery_version = 1; f.env.delivery_binding = 'receipt:x';
+ f.d.readTranscript = async () => f.stats().now < 3000 ? { prompt: f.stats().prompt, reply: null } : { prompt: f.stats().prompt, reply: 'A joke without the marker.' };
+ assert.equal(await driveClaude(f.env, f.d), 'A joke without the marker.');
+});

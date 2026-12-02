@@ -277,7 +277,7 @@ test("the goal follow-up carries the retry instruction; the Hub, the audit and /
 	const hub = source("./index.ts");
 	assert.match(hub, /activeGoalId: \(\) => \{ const goal = goalStore\.current\(\); return goal\?\.status === "active" && goal\.taskId === noProgress\.taskId\(\) \? goal\.goalId : null; \}/);
 	assert.match(hub, /const recovery = recoveryHold\(noProgress\);\n\t\tif \(recovery\) return recovery;/);
-	assert.match(hub, /notes: \(\) => noProgress\.goalRetries\(\)\.map\(retry => goalRetryInstruction\(/);
+	assert.match(hub, /noProgress\.goalRetries\(\)\.filter\(retry => retry\.goalId === goalId\)\.map\(retry => goalRetryInstruction\(/);
 	assert.match(source("./tools/dispatch-result.ts"), /inspectionOnly: isInspectionAccess\(p\.access\),/);
 	assert.match(source("./dispatch-native-complete.ts"), /\.\.\.\(typeof groupGone === "boolean" \? \{ groupGone \} : \{\}\)/);
 	assert.match(source("./commands/recover.ts"), /grantedBy: \{ goal: op\.grantGoalId \}/);

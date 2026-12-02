@@ -245,3 +245,15 @@ test("standalone launcher runs the Claude preflight, but dry-run deliberately sk
 	assert.match(dryRun.stdout, /fleet peer \(dry run\).*claude-peer/is);
 	assert.doesNotMatch(dryRun.stderr, /preflight failed/i);
 });
+
+test("Claude Code preflight notices a missing coms Stop hook in any of the settings files", async () => {
+	const { stopHookRegistered, claudeSettingsFiles } = await import("../claude-code-preflight.ts");
+	const files = claudeSettingsFiles("/repo", "/home/u", undefined);
+	assert.deepEqual(files, ["/repo/.claude/settings.json", "/repo/.claude/settings.local.json", "/home/u/.claude/settings.json"]);
+	const hook = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "node $CLAUDE_PROJECT_DIR/.pi/agent-fleet/hooks/coms-stop-hook.mjs" }] }] } });
+	const other = JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "bash state.sh" }] }] } });
+	const read = (present: Record<string, string>) => (file: string) => { if (!(file in present)) throw Error("ENOENT"); return present[file]; };
+	assert.equal(stopHookRegistered(files, read({ [files[2]]: other })), false);
+	assert.equal(stopHookRegistered(files, read({ [files[0]]: "{", [files[2]]: other })), false);
+	assert.equal(stopHookRegistered(files, read({ [files[1]]: hook })), true);
+});

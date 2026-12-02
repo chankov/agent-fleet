@@ -149,7 +149,7 @@ test("wiring contract: an old orchestrator session is told once and continues as
 	assert.match(indexSource, /async function restoreJournalState\(_ctx: ExtensionContext, branchEntries: unknown\[\], cause: "start" \| "tree"\): Promise<\{ recoveryRestored: boolean \}> \{/);
 	// Restore reads the branch through the latest goal transition (goal-transition.ts).
 	assert.match(indexSource, /const view = projectTaskTransition\(branchEntries\), sessionEntries = view\.entries;/);
-	assert.match(indexSource, /restoreRoster: async \(_ctx\) => \{ await restoreJournalState\(_ctx, restoreEntries \?\? journalEntries\(_ctx\), "start"\); \},/);
+	assert.match(indexSource, /restoreRoster: async \(_ctx\) => \{\n\t\t\tawait restoreJournalState\(_ctx, restoreEntries \?\? journalEntries\(_ctx\), "start"\);/);
 	assert.match(indexSource, /const legacyFlag = cause === "start" && typeof legacyWorkModeFlag === "string" \? legacyWorkModeFlag\.trim\(\) : "";/, "a tree move does not repeat the flag notice");
 	assert.match(indexSource, /if \(legacyFlag \|\| sessionSavedInRetiredWorkMode\(sessionEntries\)\)[\s\S]*?RETIRED_WORK_MODE_NOTICE[\s\S]*?pi\.appendEntry\(WORK_MODE_ENTRY_TYPE, \{ workMode: "operator" \}\)/);
 });
@@ -311,7 +311,7 @@ test("pressure diagnostics stay metadata-only and feed status plus /af-context",
 test("high-context startup and input defer prompts until compaction completes", () => {
 	assert.match(sessionStartSource, /pi\.on\("session_start"[\s\S]*?runSessionStart\(ctx, deps\)/);
 	assert.match(indexSource, /resolveCapabilities: async \(_ctx\) => \{[\s\S]*?pressureLifecycle\.observe\(_ctx, "session_start"\)/);
-	assert.match(indexSource, /pi\.on\("input"[\s\S]*?pressureLifecycle\.input/);
+	assert.match(indexSource, /const handleHubInput = async[\s\S]*?pressureLifecycle\.input[\s\S]*?pi\.on\("input", handleHubInput\)/);
 	assert.match(pressureLifecycleSource, /state\(\)\.deferredInputs\.push[\s\S]*?action: "handled"/);
 	assert.match(pressureLifecycleSource, /const replayDeferred[\s\S]*?ports\.sendUserMessage\(/);
 	assert.match(pressureLifecycleSource, /const markSucceeded[\s\S]*?automaticPending = false/, "any observed compaction success clears a stale pending request");
@@ -327,7 +327,7 @@ test("the orchestrator-only roster gate is gone; modules keep their own model-wo
 });
 
 test("same-turn lifecycle has one pre-model surface assembly point for normal and resumed remote turns", () => {
-	assert.match(indexSource, /pi\.on\("input"[\s\S]*?pressureLifecycle\.input/, "incoming normal and remote messages share Pi's input hook");
+	assert.match(indexSource, /const handleHubInput = async[\s\S]*?pressureLifecycle\.input[\s\S]*?pi\.on\("input", handleHubInput\)/, "incoming normal and remote messages share Pi's input hook");
 	assert.match(indexSource, /pi\.on\("before_agent_start"[\s\S]*?turnHandlers\.beforeAgentStart/, "prompt() turns share the before_agent_start hook");
 	// Pi 1.1.0 starts sendMessage(triggerTurn) runs without before_agent_start (hub-system-prompt-pi.integration.test.ts).
 	assert.match(indexSource, /createRunPromptDelivery\(\{ startUnannouncedRun: \(\) => turnHandlers\.beforeUnannouncedRun\(\) \}\)/, "custom-message runs build the same Hub prompt at agent_start");

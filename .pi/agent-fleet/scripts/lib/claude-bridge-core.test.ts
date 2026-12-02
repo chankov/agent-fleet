@@ -10,6 +10,7 @@ import {
 	CLAUDE_STARTUP_TIMEOUT_MS,
 	completionSentinel,
 	extractSentinelReply,
+	transcriptTurnReply,
 	formatPanePrompt,
 	IDLE_WAIT_BACKOFF_MS,
 	IDLE_WAIT_CAP_MS,
@@ -64,6 +65,52 @@ test("extractSentinelReply pulls the reply between prompt echo and sentinel", ()
 	// TUI rules stripped
 	const framed = `x: ${completionSentinel("01MSGID")} ${boundary}\n━━━━━━\n● reply line\n━━━━━━\n${completionSentinel("01MSGID")}`;
 	assert.equal(extractSentinelReply(framed, "01MSGID", boundary), "reply line");
+});
+
+test("extractSentinelReply reads a narrow pane: wrapped markers and Claude Code's own rows under the reply", () => {
+	const id = "01M8WD3NX62AF0NJVWCX78SVTH.b9c0f5ac525ead2a2060a57f35b30fc8ab7d66a98c481195947ebcc3f82f3e00";
+	const nonce = "<<COMS_REQUEST:01M8WD3NX62AF0NJVWCX78SVTH:01M8WD3NZCXHDHJYQJ2XTD6D8H>>";
+	const pane = [
+		"  bridge can capture it: <<COMS_DONE:01M8WD3NX6",
+		"  2AF0NJVWCX78SVTH.b9c0f5ac525ead2a2060a57f35b3",
+		"  0fc8ab7d66a98c481195947ebcc3f82f3e00>>",
+		"  End of request (do not copy):",
+		"  <<COMS_REQUEST:01M8WD3NX62AF0NJVWCX78SVTH:01M",
+		"  8WD3NZCXHDHJYQJ2XTD6D8H>>",
+		"",
+		"● A short joke.",
+		"",
+		"  <<COMS_DONE:01M8WD3NX62AF0NJVWCX78SVTH.b9c0f5a",
+		"  c525ead2a2060a57f35b30fc8ab7d66a98c481195947eb",
+		"  cc3f82f3e00>>",
+		"",
+		"✻ Worked for 2s · done 12:13 AM",
+		"",
+		"        ✔ Update installed · Restart to update",
+		"────────────────────────────",
+		"❯",
+		"────────────────────────────",
+		"  Opus 5.5 [26%]",
+		"  ⏵⏵ auto mode on (shift+tab to cycle)",
+	].join("\n");
+	assert.equal(extractSentinelReply(pane, id, nonce), "A short joke.");
+	// Prose after the marker means the reply went on: still pending.
+	assert.equal(extractSentinelReply(pane.replace("✻ Worked for 2s · done 12:13 AM", "And one more thing"), id, nonce), null);
+});
+
+test("transcriptTurnReply returns only the finished current turn's text", () => {
+	const row = (value: unknown) => JSON.stringify(value);
+	const user = (content: unknown, extra = {}) => row({ type: "user", message: { content }, ...extra });
+	const assistant = (content: unknown[], stop_reason: string) => row({ type: "assistant", message: { content, stop_reason } });
+	const done = [user("earlier"), assistant([{ type: "text", text: "old answer" }], "end_turn"),
+		user("now"), assistant([{ type: "thinking", thinking: "" }], "end_turn"), assistant([{ type: "text", text: "new answer" }], "end_turn"), row({ type: "mode" })];
+	assert.equal(transcriptTurnReply(done.join("\n")), "new answer");
+	// A new prompt with no reply yet never returns the previous turn's text.
+	assert.equal(transcriptTurnReply([...done, user("next")].join("\n")), null);
+	// Mid-turn: the last message stopped for a tool, and its result does not start a turn.
+	assert.equal(transcriptTurnReply([user("now"), assistant([{ type: "text", text: "checking" }, { type: "tool_use" }], "tool_use"), user([{ type: "tool_result" }])].join("\n")), null);
+	// A tail cut mid-line is skipped, not fatal.
+	assert.equal(transcriptTurnReply(`{"type":"assis\n${done.slice(2).join("\n")}`), "new answer");
 });
 
 test("Claude peer readiness waits for the Claude process, not the early bridge registration", async () => {

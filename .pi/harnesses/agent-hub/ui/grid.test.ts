@@ -166,35 +166,37 @@ type GoalViewModel = import("../../lib/goal-view.ts").GoalViewModel;
 const goalView = (over: Partial<GoalViewModel> = {}): GoalViewModel => ({ status: "active", done: 1, total: 3, continuations: 0, elapsedMs: 0,
 	rows: [{ key: "AF-1", kind: "assertion", label: "npm test passes", status: "proven" }, { key: "AF-2", kind: "assertion", label: "lint is clean", status: "open" }, { key: "review", kind: "process", label: "review", status: "open" }], ...over });
 function goalHarness(rowsAt: () => any[], goalAt: () => GoalViewModel | null, terminalRows = 18) {
-	let widgetFactory: any, goalReads = 0; const delays: number[] = [];
-	const ui = { setWidget(name: string, value: any) { if (name === "agent-running") widgetFactory = value; }, getEditorComponent: () => undefined, setEditorComponent() {} };
+	let widgetFactory: any, goalFactory: any, goalPlacement: unknown, goalReads = 0; const delays: number[] = [];
+	const ui = { setWidget(name: string, value: any, options?: any) { if (name === "agent-running") widgetFactory = value; if (name === "agent-goal") { goalFactory = value; goalPlacement = options?.placement; } }, getEditorComponent: () => undefined, setEditorComponent() {} };
 	const ctx: any = { mode: "tui", ui };
 	const grid = createGridUI({ getWidgetContext: () => ctx, getRows: () => rowsAt(), getGoal: () => { goalReads++; return goalAt(); }, now: () => 5000,
 		setTimeout: ((_fn: () => void, ms: number) => { delays.push(ms); return delays.length as any; }) as any, clearTimeout: (() => {}) as any });
 	grid.updateWidget();
-	const widget = widgetFactory?.({ terminal: { rows: terminalRows }, requestRender() {} }, theme);
-	return { grid, widget, delays, goalReads: () => goalReads };
+	const tui = { terminal: { rows: terminalRows }, requestRender() {} };
+	const widget = widgetFactory?.(tui, theme), goal = goalFactory?.(tui, theme);
+	return { grid, widget, goal, goalPlacement: () => goalPlacement, delays, goalReads: () => goalReads };
 }
 
-test("a goal alone shows only the goal block, without agent summary", () => {
+test("a goal alone shows only the goal block above the editor, and nothing below it", () => {
 	const h = goalHarness(() => [], () => goalView());
-	assert.deepEqual(h.widget.render(80), ["◎ goal 1/3 · review open +1", "  ✓ AF-1  npm test passes", "  ○ AF-2  lint is clean", "  ○ review"]);
+	assert.deepEqual(h.goal.render(80), ["◎ goal 1/3 · review open +1", "  ● AF-1  npm test passes  done", "  ▸ AF-2  lint is clean  now", "  ● review"]);
+	assert.equal(h.goalPlacement(), undefined, "Pi's default placement: above the editor");
+	assert.deepEqual(h.widget.render(80), [], "no agents: the panel below takes no row");
 	assert.deepEqual(h.delays, [30_000], "a goal alone ticks slowly, for its minute counter");
 });
 
-test("with agents the goal sits above the strip and the strip keeps its summary and an agent", () => {
+test("with agents the goal stays above the editor and the strip below keeps its summary and its agents", () => {
 	const agents = () => [row(), { ...row(), key: "second", runToken: "second:1", name: "Second" }, { ...row(), key: "third", runToken: "third:1", name: "Third" }];
 	const h = goalHarness(agents, () => goalView());
-	const lines = h.widget.render(80);
-	assert.equal(lines.length, 6, "one third of 18 rows");
-	assert.match(lines[0], /^◎ goal 1\/3/);
-	const summary = lines.findIndex(line => /running/.test(line));
-	assert.ok(summary > 0 && lines.slice(0, summary).every(line => !/running/.test(line)), "goal first");
-	assert.ok(lines.length - summary >= 2, "summary and at least one agent");
-	assert.match(lines.slice(summary).join("\n"), /Builder/);
+	const above = h.goal.render(80), below = h.widget.render(80);
+	assert.deepEqual([above.length, below.length], [4, 4], "a quarter of 18 rows each: the transcript keeps at least half");
+	assert.match(above[0], /^◎ goal 1\/3/);
+	assert.ok(above.every((line: string) => !/running|Builder/.test(line)) && below.every((line: string) => !/goal/.test(line)), "the goal and the agents never share a widget");
+	assert.match(below[0], /running/);
+	assert.match(below.join("\n"), /Builder/);
 	assert.ok(h.delays.includes(500), "agents keep the fast tick");
-	const tiny = goalHarness(agents, () => goalView(), 6).widget.render(80);
-	assert.deepEqual([tiny.length, /goal 1\/3/.test(tiny[0]), /running/.test(tiny[1] ?? "")], [2, true, true], "two rows: the goal header and the strip summary");
+	const tiny = goalHarness(agents, () => goalView(), 6);
+	assert.deepEqual([tiny.goal.render(80).length, tiny.widget.render(80).length], [1, 1], "a small terminal: the goal header above, the strip summary below");
 });
 
 test("without a goal the panel is exactly the strip it was", () => {
@@ -202,13 +204,14 @@ test("without a goal the panel is exactly the strip it was", () => {
 	const plain = harness("tui", () => [row()]).widget.render(80);
 	assert.deepEqual(withGoalHook, plain);
 	assert.deepEqual(goalHarness(() => [], () => null).widget.render(80), []);
+	assert.deepEqual(goalHarness(() => [row()], () => null).goal.render(80), [], "no goal: nothing above the editor");
 	assert.deepEqual(goalHarness(() => [], () => null).delays, [], "no goal and no agents arm no timer");
 });
 
 test("painting reads the cached goal only on refresh, never per render", () => {
 	const h = goalHarness(() => [], () => goalView());
 	const before = h.goalReads();
-	for (let i = 0; i < 5; i++) h.widget.render(80);
+	for (let i = 0; i < 5; i++) { h.widget.render(80); h.goal.render(80); }
 	assert.equal(h.goalReads(), before, "render uses the snapshot taken at refresh");
 	h.grid.updateWidget();
 	assert.ok(h.goalReads() > before);
@@ -242,7 +245,8 @@ test("the operator line sits above its agents, turns its mark while something ru
 	const widget = widgetFactory({ terminal: { rows: 18 }, requestRender() { renders++; } }, theme);
 	const lines = widget.render(120);
 	assert.match(lines[0], /^[⬘⬗⬙⬖] operator  thinking · turn 4 · 1s$/, "the operator's own turn, with the activity mark");
-	assert.match(lines.at(-1), /Builder/, "its agent follows");
+	assert.match(lines[1], /^└─ ● Builder/, "its agent hangs from it as a branch");
+	assert.match(lines.at(-1), /1 running/, "the summary closes the panel");
 	assert.deepEqual([...timers.values()].map(timer => timer.ms), [250], "one timer at the mark's frame rate");
 	// The next frame repaints with another quarter of the diamond.
 	const before = lines[0][0], painted = renders;
@@ -263,17 +267,19 @@ test("the operator line sits above its agents, turns its mark while something ru
 	grid.dispose();
 });
 
-test("a goal stays first; the operator line and the strip share what is left", () => {
-	let widgetFactory: any;
-	const ctx: any = { mode: "tui", ui: { setWidget(name: string, value: any) { if (name === "agent-running") widgetFactory = value; } } };
+test("the goal sits above the editor; below it the operator line leads its agents", () => {
+	let below: any, above: any;
+	const ctx: any = { mode: "tui", ui: { setWidget(name: string, value: any) { if (name === "agent-running") below = value; if (name === "agent-goal") above = value; } } };
 	const goal: any = { status: "active", done: 0, total: 1, continuations: 1, elapsedMs: 60_000, rows: [{ key: "AF-1", kind: "assertion", label: "npm test passes", status: "open" }] };
 	const grid = createGridUI({ getWidgetContext: () => ctx, getRows: () => [row()], getGoal: () => goal, getOperator: () => ({ state: "working", phase: "running tools" }), now: () => 2000,
 		setTimeout: () => 1 as any, clearTimeout: () => {} });
 	grid.updateWidget();
-	const lines = widgetFactory({ terminal: { rows: 18 }, requestRender() {} }, theme).render(120);
-	assert.match(lines[0], /goal 0\/1/);
-	const at = lines.findIndex((line: string) => /operator  running tools/.test(line));
-	assert.ok(at > 0 && /Builder/.test(lines.at(-1)), "goal, then the operator, then its agents");
-	assert.ok(lines.length <= 6);
+	const tui = { terminal: { rows: 18 }, requestRender() {} };
+	const panel = below(tui, theme).render(120), checklist = above(tui, theme).render(120);
+	assert.deepEqual(checklist.map((line: string) => line.trimEnd()).slice(1), ["  ▸ AF-1  npm test passes  now"]);
+	assert.match(checklist[0], /goal 0\/1/);
+	assert.match(panel[0], /operator  running tools/);
+	assert.match(panel[1], /^└─ ● Builder/);
+	assert.ok(panel.length <= 4 && checklist.length <= 4);
 	grid.dispose();
 });

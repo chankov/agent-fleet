@@ -117,6 +117,8 @@ export interface CreateComsPeerDeps {
 	getDeliveryOwner?: () => string | undefined;
 	acceptInbound?: () => string | null;
  instructionReceipts?: boolean;
+	submitDurableInstruction?: (wireId: string, content: string) => Promise<{text: string; sourceEntryId: string}>;
+	durableInstructionBusy?: () => boolean;
 	handleCustomEnvelope?: (socket: net.Socket, envelope: any) => boolean;
 	/** A true result transfers the socket and untouched trailing bytes to the
 	 * trusted handler. Ordinary COMS envelopes remain one-shot. */
@@ -292,7 +294,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 			fulfilled: false,
    ...(native ? {instruction: structuredClone(envelope.instruction!)} : {}),
 		};
-  const admission = currentInbound || turnState !== 'idle' || dispatchPaused ? 'queued' : 'submitted';
+  const admission = currentInbound || turnState !== 'idle' || dispatchPaused || native && deps.durableInstructionBusy?.() ? 'queued' : 'submitted';
   if(identity)try{publishFleetSourceEvent({kind:'message',owner:ownerOf(identity),sourceId:envelope.msg_id,createdAt:Date.parse(envelope.timestamp),deadline:null,contentDigest:fleetSourceDigest({prompt:envelope.prompt,sender:envelope.sender_session})});}catch{nack(socket,envelope.msg_id,'notification durable ingress unavailable');return;}
 		inboundQueue.set(envelope.msg_id, inbound);
   if(native&&identity)responses.begin(ownerOf(identity),envelope.msg_id);
@@ -316,19 +318,24 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 	function dispatchNextInbound(): void {
 		if (dispatchPaused) return;
 		const inbound = nextInboundForDispatch(inboundQueue.values(), turnState, currentInbound !== null);
-		if (!inbound) return;
+		if (!inbound || inbound.instruction && deps.durableInstructionBusy?.()) return;
 		if (inbound.delivery && !inbound.finalReviewRequested && (!identity || !currentDeliveryBinding(inbound.delivery) || journal().claim(identity,inbound.delivery)!=='claimed')) {
 			inboundQueue.delete(inbound.msg_id);
 			queueMicrotask(dispatchNextInbound);
 			return;
 		}
 		currentInbound = inbound;
+		const content = `[from ${inbound.sender_name} @ ${inbound.sender_cwd}]\n\n${inbound.prompt}`;
+		if (inbound.instruction && deps.submitDurableInstruction) {
+			void finishDurableInstruction(inbound, content);
+			return;
+		}
 		try {
 			pi.sendMessage({
 				customType: "coms-inbound",
 				content: inbound.finalReviewRequested
 					? `Return the completed review as a standalone final frame for the same request.${reviewInstructions(inbound.msg_id)}`
-					: `[from ${inbound.sender_name} @ ${inbound.sender_cwd}]\n\n${inbound.prompt}`,
+					: content,
 				display: true,
 				details: { msg_id: inbound.msg_id, sender_session: inbound.sender_session, response_schema: inbound.response_schema ?? null },
 			}, { deliverAs: "followUp", triggerTurn: true });
@@ -874,6 +881,25 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 				error = `Review ended without a correlated final frame (${frame.reason}).`;
 			}
 		}
+		await finishInbound(inbound, { response, error, sourceEntryId });
+	}
+
+	async function finishDurableInstruction(inbound: InboundContext, content: string) {
+		let answer: ReturnType<typeof responseForInbound>;
+		try {
+			const { text, sourceEntryId } = await deps.submitDurableInstruction!(inbound.msg_id, content);
+			answer = { response: text, error: null, sourceEntryId };
+		} catch {
+			answer = { response: null, error: "Durable Hub did not produce a final answer" };
+		}
+		if (shuttingDown || !identity || currentInbound !== inbound ||
+			!inbound.instruction || !sameOwner(ownerOf(identity), inbound.instruction.owner)) return;
+		await finishInbound(inbound, answer);
+		dispatchNextInbound();
+	}
+
+	async function finishInbound(inbound: InboundContext, { response, error, sourceEntryId }: ReturnType<typeof responseForInbound>) {
+		if (!identity) return;
 		if (inbound.delivery) {
 			journal().finish(identity, inbound.msg_id, {response, error});
 		}
@@ -913,7 +939,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		dispatchPaused = !shouldDispatchQueued;
 		turnState = "idle";
 		const settledInbound = currentInbound;
-		if (settledInbound) await respond(ctx, settledInbound);
+		if (settledInbound && !(settledInbound.instruction && deps.submitDurableInstruction)) await respond(ctx, settledInbound);
 		if (shouldDispatchQueued) dispatchNextInbound();
 	}
 
@@ -984,7 +1010,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 	}
 
 	return {
-		connect, bindDeliveryOwner, send, list, get, await: awaitReply, refresh, respond, settleTurn, dispatchQueued, shutdown,
+		connect, bindDeliveryOwner, send, list, get, await: awaitReply, refresh, respond, settleTurn, dispatchQueued, dispatchReady: dispatchNextInbound, shutdown,
 		activeInstructionId, setTurnState, updateScope, writeLiveRegistry, ping, peersInScope, resolveTarget,
 		peerCards, pendingReplies, inboundQueue, scope,
 		get identity() { return identity; },

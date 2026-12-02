@@ -26,7 +26,11 @@ export function decodeResponseCursor(value:unknown):Cursor{
   return c;
  }catch{ return fail('INVALID_CURSOR'); }
 }
-function project(entry:unknown){
+function project(entry:unknown,wireId:string){
+ if(object(entry)&&entry.type==='custom_message'&&entry.customType==='hub-durable-result'&&
+    object(entry.details)&&entry.details.requestId==='coms-inbound:'+wireId&&typeof entry.details.text==='string'){
+  entry={type:'message',message:{role:'assistant',content:entry.details.text,stopReason:'stop'}};
+ }
  if(!object(entry)||entry.type!=='message'||!object(entry.message)||entry.message.role!=='assistant')fail('SOURCE_UNAVAILABLE');
  const m=entry.message;
  if(!['stop','end_turn','error','aborted','max_tokens','refusal'].includes(m.stopReason))fail('SOURCE_UNAVAILABLE');
@@ -54,7 +58,7 @@ export class SessionResponseReader{
   const slot=this.#entries.get(ref)!;if(slot.pointerId||slot.code!=='NOT_READY')return {reference:ref,code:slot.code};
   try{
    if(!sourceEntryId||!manager?.getEntry||!manager.getLeafId)fail('SOURCE_UNAVAILABLE');
-   const source=manager.getEntry(sourceEntryId);if(!object(source)||source.id!==sourceEntryId)fail('SOURCE_UNAVAILABLE');const p=project(source);
+   const source=manager.getEntry(sourceEntryId);if(!object(source)||source.id!==sourceEntryId)fail('SOURCE_UNAVAILABLE');const p=project(source,wireId);
    const pointer:Pointer={version:1,owner:{...owner},wireId,sourceEntryId,sourceSha256:p.sourceSha256,sourceEntryDigest:p.sourceEntryDigest,projectionVersion:RESPONSE_PROJECTION};
    const before=manager.getLeafId();append('coms-response-pointer',pointer);const id=manager.getLeafId();
    if(!id||id===before)fail('SOURCE_UNAVAILABLE');const recorded=manager.getEntry(id);
@@ -73,7 +77,7 @@ export class SessionResponseReader{
   const p=marker.data;
   if(!exact(p,['version','owner','wireId','sourceEntryId','sourceSha256','sourceEntryDigest','projectionVersion'])||p.version!==1||!validOwner(p.owner)||!sameOwner(p.owner,owner)||p.wireId!==slot.wireId||responseReference(owner,p.wireId)!==reference||typeof p.sourceEntryId!=='string'||!validWire(p.sourceSha256)||!validWire(p.sourceEntryDigest)||p.projectionVersion!==RESPONSE_PROJECTION)fail('SOURCE_CHANGED');
   const source=manager.getEntry(p.sourceEntryId);if(!object(source)||source.id!==p.sourceEntryId)fail('SOURCE_UNAVAILABLE');
-  const projected=project(source);if(projected.sourceEntryDigest!==p.sourceEntryDigest||projected.sourceSha256!==p.sourceSha256||c&&c.sourceSha256!==projected.sourceSha256)fail('SOURCE_CHANGED');
+  const projected=project(source,slot.wireId);if(projected.sourceEntryDigest!==p.sourceEntryDigest||projected.sourceSha256!==p.sourceSha256||c&&c.sourceSha256!==projected.sourceSha256)fail('SOURCE_CHANGED');
   const bytes=Buffer.from(projected.safe),offset=c?.offset??0;
   if(offset>bytes.length||offset===bytes.length&&offset!==0||offset>0&&(bytes[offset]&0xc0)===0x80)fail('INVALID_CURSOR');
   let end=Math.min(offset+RESPONSE_PAGE_BYTES,bytes.length);while(end<bytes.length&&(bytes[end]&0xc0)===0x80)end--;

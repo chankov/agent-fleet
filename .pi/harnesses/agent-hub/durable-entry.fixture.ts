@@ -19,7 +19,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'group-pty' | 'coms' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'group-pty' | 'coms' | 'codex-inbound' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -222,7 +222,12 @@ if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash==='journal'})
 }
 if (${!!a3} && process.argv.includes('--mode') && process.argv.includes('rpc')) appendFileSync(${JSON.stringify(join(dir,'rpc-starts'))}, String(process.pid)+'\\n');
 if (process.argv[1]?.endsWith('/durable-entry-host.ts')) appendFileSync(${JSON.stringify(join(dir,'host-starts'))}, String(process.pid)+'\\n');
-if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash === 'stale'} && (await import('node:fs')).readFileSync(${JSON.stringify(join(dir,'host-starts'))},'utf8').trim().split('\\n').length===1) process.kill(process.pid,'SIGKILL');
+if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash === 'stale'} && !process.env.FIXTURE_RECOVERY) {
+ // The first command never gets a host: not at its start, not at the Hub's one automatic restart, not at the closing attempt.
+ const fs=(await import('node:fs')).default, first=${JSON.stringify(join(dir,'stale-key'))};
+ if (!fs.existsSync(first)) fs.writeFileSync(first, process.argv[3]);
+ if (fs.readFileSync(first,'utf8') === process.argv[3]) process.kill(process.pid,'SIGKILL');
+}
 if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash === 'before' || crash === 'worktree' || crash === 'journal' || crash === 'missing-binding'} && !process.env.FIXTURE_RECOVERY) process.kill(process.pid,'SIGKILL');
 if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${JSON.stringify(crash)} === 'result') {
  const fs=(await import('node:fs')).default, unlink=fs.unlinkSync;
@@ -428,6 +433,54 @@ globalThis.fetch = (input, init) => {
 		assert.equal(calls.length, callCount, 'no replayed model call');
 		assert.equal(events().filter(event => event.type === 'continuation').length, 0);
 		await owner.stop();
+		return;
+	}
+
+	if (crash === 'codex-inbound') {
+		const { LocalCodexMcp } = await import('../../agent-fleet/scripts/lib/fleet-codex-local-mcp.ts');
+		const { InstructionTransport } = await import('../../agent-fleet/scripts/lib/fleet-codex-instruction-transport.ts');
+		type Target = import('../lib/coms-instruction-receipts.ts').InstructionOwner;
+		const project = 'fixture-project', peer = 'fixture-hub', registryRoot = join(dir, '.pi', 'coms');
+		const ui = open('--hub-backend', 'durable', '--project', project, '--name', peer);
+		await message(ui, 'hub-durable-session');
+		const service = new LocalCodexMcp({ registryRoot, policyRoot: join(dir, 'codex-policy'), hostProfile: 'fixture',
+			principal: 'fixture', instructionTransport: new InstructionTransport({ registryRoot, resultWaitMs: 0 }) });
+		const meta = { threadId: randomUUID(), sessionId: 'fixture' };
+		const call = (name: string, args: unknown) => service.call(name, args, meta);
+		const selector = { project, peer };
+		let target;
+		for (let attempt = 0; attempt < 100 && !target; attempt++) {
+			const result = await call('fleet_discover', selector) as { candidates: Array<{ target: Target }> };
+			target = result.candidates[0]?.target;
+			if (!target) await delay(50);
+		}
+		assert.ok(target, ui.diagnostics());
+		for (const intent of ['enroll_read', 'grant_send']) {
+			const preview = await call('fleet_binding_prepare', { ...selector, intent });
+			await call('fleet_binding_commit', { proposalId: preview.proposalId });
+		}
+		const commits: Array<{receipt: {state: string}; fullResponse: {reference: string}}> = [];
+		for (const i of [1, 2]) {
+			const preview = await call('fleet_instruction_prepare', { target, requestId: 'fixture-' + i, instruction: 'Fixture inbound ' + i });
+			commits.push(await call('fleet_instruction_commit', { proposalId: preview.proposalId }) as (typeof commits)[number]);
+		}
+		assert.deepEqual(commits.map(result => result.receipt.state), ['submitted', 'queued']);
+		allowReply = true;
+		for (const [i, commit] of commits.entries()) {
+			await message(ui, 'hub-durable-result', 'fixture-original-' + (i + 1));
+			const read = { ...selector, reference: commit.fullResponse.reference };
+			let page;
+			for (let attempt = 0; attempt < 100 && !page; attempt++) {
+				try { page = await call('fleet_response_read', read); }
+				catch (error) {
+					if ((error as {code?: string}).code !== 'NOT_READY') throw error;
+					await delay(50);
+				}
+			}
+			assert.equal(page?.text, 'fixture-original-' + (i + 1));
+			assert.equal(page.eof, true);
+		}
+		assert.equal(calls.length, 2);
 		return;
 	}
 
@@ -984,8 +1037,12 @@ globalThis.fetch = (input, init) => {
 		if(crash==='journal') writeFileSync(join(dir,'journal-path'),(await ui.rpc('get_state')).sessionFile);
 		await ui.rpc('prompt',{message:'Apply fixture operation once'});
 		const startsPath=join(dir,'host-starts');
-		const pid=await until(()=>existsSync(startsPath)?Number(readFileSync(startsPath,'utf8').trim()):undefined);
+		const pid=await until(()=>existsSync(startsPath)?Number(readFileSync(startsPath,'utf8').trim().split('\n')[0]):undefined);
 		await until(()=>{try{process.kill(pid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return true;throw e;}});
+		// A host that dies before claiming the request ran nothing. The Hub that started it restarts it once and then
+		// tries to close it; this fixture kills those too, as if that Hub had died with it, so the request stays
+		// pending for the explicit recovery starts below. Nothing else may start a host.
+		const onlyAutomaticStarts=()=>{const starts=readFileSync(startsPath,'utf8').trim().split('\n');return starts[0]===String(pid)&&starts.length<=3;};
 		const rootDir=join(agentDir,'fleet-durable'); const store=join(rootDir,readdirSync(rootDir)[0]);
 		const key=readdirSync(store).find(path=>path.endsWith('.command.json'))!.split('.')[0];
 		const admitted = JSON.parse(readFileSync(commandPath(store,key),'utf8'));
@@ -1001,13 +1058,13 @@ globalThis.fetch = (input, init) => {
         assert.equal('budgetTier' in admitted.fleetPhase, false);
         await ui.stop(); const attached=open('--fleet-session',id);
         const found=await message(attached,'hub-durable-binding'); assert.deepEqual(found.details,{entryId:links[0].id,journalSessionId:admitted.journalSessionId,...links[0].data});
-        assert.equal(readFileSync(startsPath,'utf8').trim(),String(pid)); assert.equal(calls.length,0); assert.equal(existsSync(join(dir,'effect.journal')),false); return;
+        assert.ok(onlyAutomaticStarts()); assert.equal(calls.length,0); assert.equal(existsSync(join(dir,'effect.journal')),false); return;
         }
         assert.equal(existsSync(receiptPath(store,key)),crash==='result');
 		await ui.stop(); const observer=open('--fleet-session',id);
 		await message(observer,'hub-durable-session'); await observer.rpc('get_state');
 		if(crash==='result') await message(observer,'hub-durable-result','fixture-original-1');
-		assert.equal(readFileSync(startsPath,'utf8').trim(),String(pid));
+		assert.ok(crash==='result' ? readFileSync(startsPath,'utf8').trim()===String(pid) : onlyAutomaticStarts());
 		assert.equal(calls.length,crash==='result'?1:0);
         if(crash==='stale') {
             await observer.rpc('prompt',{message:'Run only the newer operation'});

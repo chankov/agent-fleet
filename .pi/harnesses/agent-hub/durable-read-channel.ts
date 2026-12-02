@@ -42,7 +42,7 @@ export class SubmissionRefusal extends Error {
  readonly refusal: string;
  constructor(refusal: string) { super('Guarded read denied'); this.refusal = refusal; }
 }
-export function serveSubmissionRead(child: ChildProcess, request: string, read: (path:string, expiresAt:number)=>Promise<string>, lifetime: AbortSignal, research?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal)=>Promise<string>, fleetRunMs?: number, dispatch?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal, tool:SubmissionDispatchTool)=>Promise<string>, tool?: { names: ReadonlySet<string>; call: SubmissionToolCall }) {
+export function serveSubmissionRead(child: ChildProcess, request: string, read: (path:string, expiresAt:number)=>Promise<string>, lifetime: AbortSignal, research?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal)=>Promise<string>, fleetRunMs?: number, dispatch?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal, tool:SubmissionDispatchTool)=>Promise<string>, tool?: { names: ReadonlySet<string>; call: SubmissionToolCall; waits?: ReadonlySet<string> }) {
  const researchCap = research && fleetRunMs !== undefined ? researchLeaseMs(fleetRunMs) : undefined;
  let queue = Promise.resolve();
  // Only dispatches explicitly opted into Fleet's parallel admission may overlap.
@@ -122,12 +122,15 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
  };
  // Operator tools are ordinary barriers in the same queue. Their result, refusal included,
  // is the tool's own model-facing output; an exception returns no details.
+ // A wait only observes (a peer reply): it runs at once, neither behind the queue nor
+ // holding it, so one slow peer cannot keep back another peer's finished answer.
  const serveTool = (m:any) => {
   const args = m.arguments && typeof m.arguments === 'object' && !Array.isArray(m.arguments) ? m.arguments as Record<string, unknown> : undefined;
   if (!tool || typeof m.name !== 'string' || !TOOL_NAME.test(m.name) || !tool.names.has(m.name) || !args || !/^[0-9a-f-]{36}$/i.test(m.id) || toolIds.has(m.id)) return;
   toolIds.add(m.id);
-  const previous = parallel.size ? Promise.all([queue, ...parallel]) : queue;
-  queue = previous.then(async () => {
+  const wait = tool.waits?.has(m.name) === true;
+  const previous: Promise<unknown> = wait ? Promise.resolve() : parallel.size ? Promise.all([queue, ...parallel]) : queue;
+  const completed = previous.then(async () => {
    if (!child.connected || active.aborted) return;
    let result: SubmissionToolOutcome | undefined;
    try { result = await tool.call(m.name, args, active); } catch { /* No exception details. */ }
@@ -135,6 +138,7 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
     try { child.send({type:'receipt',request,id:m.id,result}, () => resolve()); } catch { resolve(); }
    });
   }).catch(() => {});
+  if (!wait) queue = completed;
  };
  child.on('message', receive);
  child.once('disconnect', disconnected);

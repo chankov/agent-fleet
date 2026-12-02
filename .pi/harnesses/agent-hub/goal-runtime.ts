@@ -480,6 +480,18 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 			if (Number(FOLLOW_UP_TAG.exec(text)?.[1] ?? 0) !== awaitingStart) return;
 			startedSeq = awaitingStart; awaitingStart = 0; goalTurn = true;
 		},
+		/**
+		 * A Durable Hub submitted a request with this text. The newest follow-up this loop sent is
+		 * the goal's own turn once it is submitted: a Durable request has no later message_start, and
+		 * other input admitted in between must not make the loop conclude that it never started.
+		 */
+		requestStarted(text: string): void {
+			const seq = Number(FOLLOW_UP_TAG.exec(text)?.[1] ?? 0);
+			if (seq === 0 || seq !== sendSeq || seq <= startedSeq) return;
+			const goal = ports.store.current();
+			if (goal?.status !== "active") return;
+			startedSeq = seq; awaitingStart = 0; outstanding = false; pendingGoalId = null; goalTurn = true;
+		},
 		/** A run is active: agent_start happened and its settlement has not ended. */
 		runActive: (): boolean => running,
 		/**
@@ -496,14 +508,14 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 		},
 		/**
 		 * The turn ended without a known outcome (a Durable request whose host is gone and left no
-		 * receipt). Nothing is repeated: the goal pauses until the human has looked at the effects.
+		 * receipt), or it never started. Nothing is repeated: the goal pauses until the human has looked.
 		 */
-		turnUnknown(ctx: ExtensionContext, detail: string): void {
+		turnUnknown(ctx: ExtensionContext, detail: string, notice = "Hub goal paused: the last turn's effect is unknown."): void {
 			goalTurn = false; carried = false; outstanding = false; pendingGoalId = null; awaitingStart = 0;
 			const goal = ports.store.current();
 			if (!isLiveGoal(goal) || goal.status !== "active") return;
 			ports.store.commit(pausedGoal(goal, "blocked", detail, ports.now()), { adoptOnFailure: true });
-			ports.notify(ctx, "Hub goal paused: the last turn's effect is unknown.", "warning");
+			ports.notify(ctx, notice, "warning");
 		},
 		/** The Hub's agent_settled starts; `ownInterrupt` is the Hub's own compaction abort. */
 		beginSettle(ownInterrupt: boolean): void { settling = true; ownAbort = ownInterrupt; },

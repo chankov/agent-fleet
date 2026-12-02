@@ -584,8 +584,24 @@ test("a Durable Hub's turn: the loop waits for the host, and an unknown effect p
 	assert.equal(running.sent.length, 1, "the request ended: the goal continues");
 	// The follow-up is admitted at input, then becomes the next request's first message.
 	assert.equal(running.loop.onInput(running.sent[0], "extension", "continue"), "continue");
-	running.loop.agentStart(); running.loop.messageStart({ role: "user", content: running.sent[0] });
+	running.loop.agentStart(); running.loop.requestStarted(running.sent[0]);
 	assert.equal(running.loop.followUpPending(), false, "the request that carries the follow-up started");
+
+	// The human types while the follow-up waits to be submitted. The follow-up still runs as the next
+	// request, so the goal must not conclude after 30 s that it never started.
+	const raced = watchedLoop();
+	raced.loop.settle(raced.ctx, false);
+	assert.equal(raced.loop.onInput(raced.sent[0], "extension", "continue"), "continue");
+	raced.loop.onInput("is anything working towards the goal?", "interactive", "continue");
+	raced.loop.agentStart(); raced.loop.requestStarted(raced.sent[0]);
+	for (const check of raced.scheduled.splice(0)) check.fn();
+	assert.deepEqual([raced.s.current()?.status, raced.notes], ["active", []], "no false 'the follow-up turn did not start' pause");
+	// It is then the goal's own turn: a turn that changes nothing counts towards the no-progress limit.
+	raced.loop.beginSettle(false); raced.loop.settle(raced.ctx, false); raced.loop.endSettle();
+	assert.equal(raced.s.current()?.unchangedTurns, 1);
+	// A stale follow-up text (an older number) starts nothing.
+	raced.loop.requestStarted(raced.sent[0]);
+	assert.equal(raced.sent.length, 2);
 
 	const lost = watchedLoop();
 	lost.loop.beginSettle(false);
@@ -595,6 +611,15 @@ test("a Durable Hub's turn: the loop waits for the host, and an unknown effect p
 	assert.deepEqual([lost.sent.length, lost.notes], [0, ["Hub goal paused: the last turn's effect is unknown."]]);
 	lost.loop.kick(lost.ctx);
 	assert.equal(lost.sent.length, 0, "a paused goal sends nothing");
+
+	// The host never started: the turn did nothing, and a follow-up would meet the same failure.
+	const unstarted = watchedLoop();
+	unstarted.loop.beginSettle(false);
+	unstarted.loop.turnUnknown(unstarted.ctx, "The Durable Hub could not start its host.", "Hub goal paused: the Durable host did not start.");
+	unstarted.loop.endSettle();
+	assert.deepEqual([unstarted.s.current()?.status, unstarted.sent.length, unstarted.notes], ["paused", 0, ["Hub goal paused: the Durable host did not start."]]);
+	const hub = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+	assert.match(hub, /else if \(outcome\.failure === "host_not_started"\) goalLoop\.turnUnknown\(/, "the Hub pauses the goal instead of settling it as a turn");
 });
 
 // ── Provenance (PLAN-af-goal task 11) ────────────────────────────────────────
@@ -1151,4 +1176,13 @@ test("a failed accounting append sends nothing and pauses the goal", () => {
 	loop.settle({ isIdle: () => true } as never, false);
 	assert.deepEqual([sent.length, failing.current()?.status, failing.current()?.pause?.reason, loop.outstanding()], [0, "paused", "blocked", false]);
 	assert.match(failing.current()!.pause!.detail, /progress could not be journaled/);
+});
+
+test("the goal's follow-up offers only the retries its own goal granted", () => {
+	// A re-confirmed goal keeps the task but gets a new id; the dispatch gate refuses a retry
+	// granted by the earlier id (retry_goal_inactive), so the follow-up must not ask for it.
+	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+	assert.match(source, /notes: \(\) => \{ const goalId = goalStore\.current\(\)\?\.goalId; return noProgress\.goalRetries\(\)\.filter\(retry => retry\.goalId === goalId\)\.map\(/);
+	const gate = readFileSync(new URL("./tools/dispatch-execution.ts", import.meta.url), "utf8") + readFileSync(new URL("./no-progress.ts", import.meta.url), "utf8");
+	assert.match(gate, /activeGoalId\?\.\(\) !== granted\.goalId\) return refuse\("retry_goal_inactive"/, "the same identity decides at dispatch");
 });

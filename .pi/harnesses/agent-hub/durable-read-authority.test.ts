@@ -285,3 +285,26 @@ test('revoking a submission or disconnecting aborts active research and drops qu
   assert.deepEqual(receipts,[]);
  }
 });
+
+test('a forwarded wait runs beside the queue: one slow peer wait does not hold back another or a later tool', { timeout: 5000 }, async () => {
+ const peer = new SubmissionPeer(), lifetime = new AbortController();
+ const receipts: string[] = [];
+ let releaseSlow!: () => void;
+ const slow = new Promise<void>(resolve => { releaseSlow = resolve; });
+ peer.on('receipt', (value: any) => receipts.push(value.result.content[0].text));
+ serveSubmissionRead(peer as unknown as ChildProcess, 'submission', async () => '', lifetime.signal, undefined, undefined, undefined, {
+  names: new Set(['coms_await', 'bash']), waits: new Set(['coms_await']),
+  call: async (name, args) => { if (args.msg_id === 'slow') await slow; return { content: [{ type: 'text', text: `${name}:${args.msg_id ?? 'run'}` }], isError: false }; },
+ });
+ const call = (name: string, args: Record<string, unknown>) => peer.emit('message', { type:'tool', id:randomUUID(), request:'submission', name, arguments:args });
+ try {
+  call('coms_await', { msg_id: 'slow' });
+  call('coms_await', { msg_id: 'ready' });
+  call('bash', {});
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(receipts, ['coms_await:ready', 'bash:run']);
+  releaseSlow();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(receipts, ['coms_await:ready', 'bash:run', 'coms_await:slow']);
+ } finally { lifetime.abort(); }
+});

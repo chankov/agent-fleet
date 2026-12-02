@@ -6,3 +6,6 @@ test(
 	{ timeout: 120_000 },
 	(t) => exercise(t, false, 'coms')
 );
+
+test('Durable Hub returns the exact final result for each queued native Codex instruction', { timeout: 120_000 },
+	(t) => exercise(t, false, 'codex-inbound'));

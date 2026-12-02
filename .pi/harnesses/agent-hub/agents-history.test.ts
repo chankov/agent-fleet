@@ -108,7 +108,7 @@ test("Durable lifecycle renders the admitted model, nested workers and unioned w
 
 	tick(100_000); // The prior duration must stay frozen and the gap must not enter the total.
 	const output = await render();
-	assert.match(output, /✓ Operator \(Actual Model\) +6sec\n   │→ ✓ Editor +4sec\n     ✓ Verifier \(delegate\) +2sec\n   │→ ✓ Research r1 +6sec/);
+	assert.match(output, /✓ Operator \(Actual Model\) +6sec\n ├─ ✓ Editor +4sec\n │  └─ ✓ Verifier \(delegate\) +2sec\n └─ ✓ Research r1 +6sec/);
 	assert.match(output, /Σ real work 18sec · 2 runs +\(agents 12sec \+ operators 6sec\)/);
 	assert.doesNotMatch(output, /Changed after admission/);
 
@@ -144,7 +144,7 @@ test("Legacy chat-only turns stay omitted; legacy dispatch, ask wait and detache
 	const standalone = history.start("research", "Recovery", { startedAt: 100_000 });
 	history.end(standalone, "done", 101_000);
 	const output = await render();
-	assert.match(output, /✓ Dispatcher \(dispatcher\) +5sec\n   ✓ Editor +4sec\n ✓ Recovery +1sec/);
+	assert.match(output, /✓ Dispatcher \(dispatcher\) +5sec\n └─ ✓ Editor +4sec\n ✓ Recovery +1sec/);
 	assert.match(output, /Σ real work 10sec · 2 runs +\(agents 5sec \+ dispatchers 5sec\)/);
 	assert.doesNotMatch(output, /elapsed|Operator/);
 });

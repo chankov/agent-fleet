@@ -23,10 +23,10 @@ export interface GridUIContext {
 }
 
 /**
- * Read-only below-editor panel: the Hub goal checklist while a goal is held, then
- * the operator's own line with its activity mark, then the Fleet strip of working agents. It never takes keyboard input: no editor
+ * Two read-only widgets. Above the editor: the Hub goal checklist while a goal is held.
+ * Below it: the operator's own line with its activity mark, then the Fleet strip of working agents. It never takes keyboard input: no editor
  * wrapper, no selection, no toggle. The Fleet dashboard (Alt+A) is the interactive
- * surface. Goal first, so it does not move as agents come and go.
+ * surface. The goal does not move as agents come and go.
  */
 export function createGridUI(deps: GridUIContext) {
 	const clock = deps.now ?? Date.now;
@@ -35,7 +35,11 @@ export function createGridUI(deps: GridUIContext) {
 	let owner: GridWidgetContext | null = null, widgetInstalled = false;
 	let tui: any, timer: ReturnType<typeof setTimeout> | undefined, disposed = false, lastDisplayKey = "", lastRows: FleetRow[] = [], lastProactive: ProactiveSessionView | undefined, lastGoal: GoalViewModel | null = null, lastOperator: OperatorView | null = null, epoch = 0;
 
-	const maxRows = () => Number.isFinite(tui?.terminal?.rows) ? Math.max(0, Math.floor(tui.terminal.rows / 3)) : 0;
+	const GOAL_WIDGET = "agent-goal";
+	// Without a goal the panel below may use a third of the terminal; with one, the goal above and the
+	// panel below get a quarter each, so the transcript keeps at least half.
+	const maxRows = () => Number.isFinite(tui?.terminal?.rows) ? Math.max(0, Math.floor(tui.terminal.rows / (lastGoal ? 4 : 3))) : 0;
+	const goalRows = () => Number.isFinite(tui?.terminal?.rows) ? Math.max(1, Math.floor(tui.terminal.rows / 4)) : 0;
 	function snapshot(now: number) {
 		const source = deps.getSnapshot ? deps.getSnapshot(now) : { rows: deps.getRows(now), proactive: undefined };
 		const review = source.proactive;
@@ -96,15 +100,17 @@ export function createGridUI(deps: GridUIContext) {
 				const operator = total && deps.getOperator ? renderOperatorLine(lastOperator, agentsRunning(lastRows), clock(), width, theme, metrics) : null;
 				const strip = (rows: number) => operator == null
 					? renderFleetStrip({ rows: lastRows, summary: summariseWidget(lastRows), proactive: lastProactive, maxRows: rows }, width, theme, metrics)
-					: rows > 0 ? [operator, ...renderFleetStrip({ rows: lastRows, summary: summariseWidget(lastRows), proactive: lastProactive, maxRows: rows - 1 }, width, theme, metrics)] : [];
-				if (!lastGoal) return strip(total);
-				// The strip keeps its summary and one agent (plus its overflow line when more
-				// agents are hidden); the goal gets the rest of the budget.
-				const wanted = strip(total).length, reserve = Math.min(wanted, (lastRows.length > 1 ? 3 : 2) + (operator == null ? 0 : 1));
-				const goal = renderGoalChecklist(lastGoal, width, Math.max(Math.min(1, total), total - reserve), theme, metrics);
-				return wanted ? [...goal, ...strip(Math.max(0, total - goal.length))] : goal;
+					: rows > 0 ? [operator, ...renderFleetStrip({ rows: lastRows, summary: summariseWidget(lastRows), proactive: lastProactive, maxRows: rows - 1, rooted: true }, width, theme, metrics)] : [];
+				return strip(total);
 			}); } };
 		}, { placement: "belowEditor" });
+		// The goal has its own place above the editor: what is to be reached stays in view while the
+		// panel below shows who is working on it. It never takes keys either.
+		ctx.ui.setWidget(GOAL_WIDGET, (widgetTui: any, theme: any) => {
+			tui ??= widgetTui;
+			return { invalidate() { lastDisplayKey = ""; refresh(); }, render(width: number): string[] { return withHubSyncTiming('ui.render', () =>
+				lastGoal ? renderGoalChecklist(lastGoal, width, goalRows(), theme, { visibleWidth, truncateToWidth }) : []); } };
+		});
 	}
 	function disposeOwned() {
 		epoch++;
@@ -112,6 +118,7 @@ export function createGridUI(deps: GridUIContext) {
 		if (timer) { cancel(timer); timer = undefined; }
 		timerFast = false; timerSpin = false;
 		try { owner.ui.setWidget("agent-running", undefined); } catch {}
+		try { owner.ui.setWidget(GOAL_WIDGET, undefined); } catch {}
 		widgetInstalled = false; tui = undefined;
 		lastRows = []; lastProactive = undefined; lastGoal = null; lastOperator = null; lastDisplayKey = "";
 	}

@@ -4,6 +4,7 @@ import { Text, Container, Spacer, matchesKey, Key, truncateToWidth, visibleWidth
 import { FULLSCREEN_OVERLAY, bodyRows, fitToHeight } from "../../lib/fleet-overlay.ts";
 import { createPanelResources } from "../../lib/fleet-panel.ts";
 import { unionMs } from "../../lib/fleet-read-model.ts";
+import { fleetMark, treeBranch } from "../../lib/fleet-marks.ts";
 import type { ExecutionHistoryStore, HistoryEntry } from "./history-store.ts";
 
 function fmtDuration(ms: number): string {
@@ -46,12 +47,7 @@ export class HistoryUI {
 		tui.requestRender();
 	}
 
-	private statusGlyph(e: HistoryEntry, theme: any): string {
-		if (e.status === "running") return theme.fg("warning", "●");
-		if (e.status === "done") return theme.fg("success", "✓");
-		if (e.status === "error") return theme.fg("error", "✗");
-		return theme.fg("dim", "⊘");
-	}
+	private statusGlyph(e: HistoryEntry, theme: any): string { return fleetMark(e.status, theme); }
 
 	// Pad a styled left segment to the full width with a right-aligned duration.
 	// Width math uses visibleWidth (ANSI-aware); the styled string is only truncated
@@ -136,13 +132,15 @@ export class HistoryUI {
 		}
 
 		const rows: string[] = [];
-		const walk = (entry: HistoryEntry, depth: number) => {
+		// The same branches as the strip below the editor and the Fleet dashboard. Siblings that ran
+		// at the same time have their branch in the accent colour.
+		const walk = (entry: HistoryEntry, lastAtDepth: readonly boolean[]) => {
 			const kids = childrenOf.get(entry) ?? [];
 			const dur = fmtDuration(this.realWorkMs(entry, kids, now));
 			const glyph = this.statusGlyph(entry, theme);
 			const isPar = parallel.has(entry);
-			const pad = "  ".repeat(depth);
-			const connector = isPar ? theme.fg("accent", "│→ ") : "";
+			const pad = "";
+			const connector = lastAtDepth.length ? theme.fg(isPar ? "accent" : "dim", treeBranch(lastAtDepth)) : "";
 			let label: string;
 			if (entry.kind === "orchestrator") {
 				label = `${theme.bold(theme.fg("accent", entry.name))} ${theme.fg("dim", `(${entry.model ?? "dispatcher"})`)}`;
@@ -152,9 +150,9 @@ export class HistoryUI {
 				label = isPar ? theme.fg("muted", entry.name) : entry.name;
 			}
 			rows.push(this.rowLine(`${pad}${connector}${glyph} ${label}`, dur, width, theme));
-			for (const child of kids) walk(child, depth + 1);
+			kids.forEach((child, index) => walk(child, [...lastAtDepth, index === kids.length - 1]));
 		};
-		for (const top of childrenOf.get(null) ?? []) walk(top, 0);
+		for (const top of childrenOf.get(null) ?? []) walk(top, []);
 		return rows;
 	}
 

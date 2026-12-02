@@ -183,15 +183,19 @@ A Durable Hub runs the operator's turn in its own host process, so Pi itself nev
 
 - One Durable request is one turn. When its receipt arrives, the goal is evaluated exactly as after a Legacy turn, and the follow-up is submitted as the next request.
 - A follow-up that the goal drops (the goal was paused or replaced meanwhile) never reaches the Durable host.
-- Cancelling the request (`/hub-cancel`) pauses the goal, as Esc does on Legacy.
+- Cancelling the request (`/hub-stop`, or `/hub-cancel <requestId>`) pauses the goal, as Esc does on Legacy.
+- What you type while a goal's turn runs steers that turn (it arrives with the operator's next tool result) and does not stop it; it resets the goal's no-progress count like any human message.
+- A request whose host never started did nothing. The Hub restarts that host once and, if it still does not start, records the request as not started by itself; the goal then pauses with that reason instead of sending a follow-up into the same failure.
 - Durable owns recovery. A request that ends with an unknown effect pauses the goal and is never repeated; inspect it, close it with `/hub-reconcile <requestId>`, then `/af-goal resume`.
 - You cannot move in the session tree while a request is in flight.
+- The goal survives leaving and continuing the session. `just fleet --fleet-session <id>` opens a new Pi journal for the same Durable conversation, so the Hub copies its own state (the goal, the checklist, the process and recovery records) from the previous journal once, at start. An active goal comes back paused as `session resumed`; `/af-goal resume` continues it. The Hub prints the exact command at start and again when it exits.
 - The Durable operator declares risk with `set_risk_scope(risk, reason)`; it cannot change the task's scope.
 
 ## Where it shows
 
-- **Under the prompt.** The checklist sits above the operator line and the agent strip, within the same third of the terminal:
+- **Above the prompt.** The checklist has its own place above the editor, at most a quarter of the terminal; the operator line and the agent strip stay below the editor:
   - it never takes keys;
+  - every step carries the same mark `●`, coloured by its state, with one word after it (`done`, `failed`, `stale`, `needs you`); only the step being worked on, the first one not yet proven, is marked `▸` and says `now`;
   - proven rows fold first when space is short;
   - the header keeps `◎ goal N/M`;
   - an achieved goal stays as `◉ goal N/M · achieved` until you next type.

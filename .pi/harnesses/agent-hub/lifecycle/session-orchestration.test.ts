@@ -102,8 +102,8 @@ test("every Hub restore reads the current branch, not the whole session file", (
 	assert.match(source, /noProgress\.noteSessionHistory\(sessionWideEntries\(_ctx\)\)/);
 	assert.match(source, /captureBaselineTools: \(\) => \{ baselineTools = pi\.getActiveTools\(\); \},/);
 	// A session start reads the saved state before startup appends its own entries.
-	assert.match(source, /resetSession: async \(_ctx\) => \{\n[^\n]*\n\t\t\trestoreEntries = journalEntries\(_ctx\); journalGeneration\+\+; treeRestoreFailure = null; goalSwitchFailure = null; capabilityPersistenceHeld = true;/);
-	assert.match(source, /restoreRoster: async \(_ctx\) => \{ await restoreJournalState\(_ctx, restoreEntries \?\? journalEntries\(_ctx\), "start"\); \},/);
+	assert.match(source, /resetSession: async \(_ctx\) => \{\n\t\t\t\/\/ A Durable attach opens a new journal[^\n]*\n\t\t\timportAttachedState\(_ctx\);\n[^\n]*\n\t\t\trestoreEntries = journalEntries\(_ctx\); journalGeneration\+\+; treeRestoreFailure = null; goalSwitchFailure = null; capabilityPersistenceHeld = true;/);
+	assert.match(source, /restoreRoster: async \(_ctx\) => \{\n\t\t\tawait restoreJournalState\(_ctx, restoreEntries \?\? journalEntries\(_ctx\), "start"\);/);
 	assert.match(source, /restoreCapabilityState\(restoreEntries \?\? journalEntries\(_ctx\)\);\n\t\t\trestoreEntries = null;/);
 	// A tree move reads the branch once, first, and takes the loadout Pi restored from it.
 	assert.match(source, /async function restoreBranch\(ctx: ExtensionContext\): Promise<void> \{\n\t\tconst entries = journalEntries\(ctx\);\n\t\tjournalGeneration\+\+; treeRestoreFailure = null; goalSwitchFailure = null; capabilityPersistenceHeld = true;/);

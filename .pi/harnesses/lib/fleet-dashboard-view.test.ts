@@ -193,3 +193,21 @@ test("the Fleet header carries one goal field while a Hub goal is held", () => {
  assert.doesNotMatch(renderFleetDashboard(vm([]), 160, 10, theme, metrics)[0], /goal/);
  assert.doesNotMatch(renderFleetDashboard({ ...vm([]), goalBadge: "◎ goal\x1b[2J 1/3" }, 160, 10, theme, metrics)[0], /\x1b/);
 });
+
+test("with an operator the dashboard draws the strip's tree: the operator first, agents as its branches, same height", () => {
+	const rows = [row("root"), row("child", 1), row("peer", 0, null)];
+	const plain = renderFleetDashboard(vm(rows), 140, 6, theme, metrics);
+	const led = renderFleetDashboard({ ...vm(rows), operator: { state: "working" as const, phase: "running tools", turn: 2, startedAt: 0 }, now: 131_000 }, 140, 6, theme, metrics);
+	assert.equal(led.length, plain.length, "the operator line takes a row of the list, not an extra one");
+	const text = led.join("\n");
+	assert.match(text, /[⬘⬗⬙⬖] operator  running tools · turn 2 · 2m11s/);
+	assert.match(text, /├─ ● root/);
+	assert.match(text, /│  └─ ● child/);
+	assert.match(text, /└─ ● peer/);
+	assert.ok(led.findIndex(line => /operator/.test(line)) < led.findIndex(line => /root/.test(line)));
+	// Nothing runs and no turn is in flight: no operator line, the list as it was.
+	const idle = renderFleetDashboard({ ...vm([]), summary: { ...vm([]).summary, running: 0 }, operator: null }, 140, 6, theme, metrics).join("\n");
+	assert.doesNotMatch(idle, /operator/);
+	// Awaited by the human: the mark holds.
+	assert.match(renderFleetDashboard({ ...vm(rows), operator: { state: "waiting" as const, label: "a guard decision" } }, 140, 6, theme, metrics).join("\n"), /◆ operator  needs you: a guard decision/);
+});

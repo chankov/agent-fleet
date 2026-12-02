@@ -28,6 +28,8 @@ const QUIET_AFTER_MS = 30_000;
 
 export const activityFrame = (now: number): number => Math.floor(now / ACTIVITY_FRAME_MS) % ACTIVITY_FRAMES.length;
 /** The panel animates only while a turn or an agent is actually running. */
+/** The operator line exists: its turn is in flight, it awaits the human, or agents work for it. */
+export const operatorLineShown = (view: OperatorView | null, agentsRunning: boolean): boolean => !!view || agentsRunning;
 export const operatorAnimates = (view: OperatorView | null, agentsRunning: boolean): boolean => view ? view.state === "working" : agentsRunning;
 
 const seconds = (ms: number): string => {

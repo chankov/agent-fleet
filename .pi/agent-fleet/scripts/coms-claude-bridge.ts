@@ -70,7 +70,7 @@ import {
 	idleWaitBudgetMs,
 	idleWaitDelayMs,
 	isReplyPendingError,
-	parseHookRecord,
+	parseHookRecord, transcriptTurn, type TranscriptTurn,
 	PromptQueue,
 	REPLY_TIMEOUT_HARD_CAP_MS,
 	ReplyPendingError,
@@ -85,6 +85,7 @@ import { buildLiveRegistryEntry, type ComsIdentity } from "../../../.pi/harnesse
 const KEEPALIVE_MS = 30_000;
 const ENTER_DELAY_MS = 1_500;
 const POLL_MS = 1_000;
+const TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 // 30 minutes, matching coms_await's own default (PI_COMS_TIMEOUT_MS). The old
 // 10-minute default silently truncated every longer request: a caller asking for
 // 1_800_000ms was still failed at 600_000ms.
@@ -466,9 +467,33 @@ async function main(): Promise<void> {
    catch { return null; }
   },
   readPane: async () => (await herdr.paneRead({ pane_id: paneId, source: "recent_unwrapped", lines: 200 })).read.text,
+  readTranscript,
   sendText: text => herdr.paneSendText(paneId, text),
   sendEnter: () => herdr.paneSendKeys(paneId, ["enter"]), log: console.error,
  };
+
+	// Without a Stop hook the exact reply is still on disk: Claude Code's own transcript of the
+	// session herdr reports for this pane. Only its tail is read; the completion marker in the
+	// text, not the file, ties a reply to a request.
+	async function readTranscript(): Promise<TranscriptTurn | null> {
+		const { pane } = await herdr.paneGet(paneId);
+		const session = (pane.agent_session as { agent?: string; value?: unknown } | undefined);
+		const value = session?.agent === "claude" && typeof session.value === "string" ? session.value : "";
+		if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) return null;
+		const projects = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects");
+		for (const dir of fs.readdirSync(projects)) {
+			const file = path.join(projects, dir, `${value}.jsonl`);
+			let handle: number;
+			try { handle = fs.openSync(file, "r"); } catch { continue; }
+			try {
+				const size = fs.fstatSync(handle).size, length = Math.min(size, TRANSCRIPT_TAIL_BYTES);
+				const buffer = Buffer.alloc(length);
+				fs.readSync(handle, buffer, 0, length, size - length);
+				return transcriptTurn(buffer.toString("utf-8"));
+			} finally { fs.closeSync(handle); }
+		}
+		return null;
+	}
 
 	function recoverHook() {
 		const record = drivePorts.readHook();
@@ -507,6 +532,8 @@ export interface ClaudeDrivePorts {
  hookSeen(): boolean; markHookSeen(): void;
  readHook(): { mtime: number; raw: string } | null;
  paneStatus(): Promise<string>; readPane(): Promise<string>;
+ /** The current turn from Claude Code's own transcript, when the pane's session is known. */
+ readTranscript?(): Promise<TranscriptTurn | null>;
  sendText(text: string): Promise<unknown>; sendEnter(): Promise<unknown>;
  now?(): number; sleep?(ms: number): Promise<void>; log?(text: string): void;
 }
@@ -646,6 +673,18 @@ export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Pro
 
 				const status = await paneStatus();
 				if (status === "working") sawWorking = true;
+				// second: no hook record, but the finished turn is in Claude Code's transcript
+				if (sentinelMode && status !== "working" && d.readTranscript) {
+					const turn = await d.readTranscript().catch(() => null);
+					const lines = (turn?.reply ?? "").trimEnd().split(/\r?\n/);
+					// The marker proves the reply. So does a turn that this very submission started (its
+					// boundary is in the prompt) and that has ended: Claude then just left the marker out,
+					// and waiting for it would hold every later message to this pane.
+					const body = lines.at(-1) === completionSentinel(markerId) ? lines.slice(0, -1).join("\n").trimEnd()
+						: turn?.prompt.includes(requestBoundary) ? lines.join("\n").trimEnd() : "";
+					const result = body ? checkReply(body) : undefined;
+					if (result !== undefined) return result;
+				}
 				// fallback: turn ended without a hook record → scrape the sentinel
 				if (sentinelMode && sawWorking && (status === "done" || status === "idle")) {
 					const text = await d.readPane();

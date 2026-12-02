@@ -721,8 +721,14 @@ execution **tree**:
 Navigate with `↑/↓`, press `G` to jump back to the live tail, and `Q`/`Esc` to close. The log resets
 on each session start.
 
-The default agent view includes a **read-only** panel below the editor: the Hub goal checklist while
-a goal is held, then one **operator line**, then the fleet strip. The operator line shows what the
+The default agent view has two **read-only** widgets. Above the editor: the Hub goal checklist while a
+goal is held (every step `●`, the current one `▸`). Below it: one **operator line**, then the fleet
+strip, whose agents hang from the operator as branches (`├─`, `└─`) with the summary line last. The
+Fleet dashboard (`Alt+A`) and `/af-agents-history` draw the same tree with the same marks: `●` running,
+`✓` done, `✗` failed, `◦` queued, `○` stale, `⊘` stopped. After `just fleet --fleet-session <id>` the
+history is rebuilt from the Durable receipts: each settled request with the agents and researchers it
+called, laid out one after another (a receipt keeps a call's duration, not its start, and not an
+agent's own helpers). The operator line shows what the
 operator's own turn is doing (`⬘ operator  thinking · turn 4 · 38s`, with the call in flight when the
 terminal is wide enough) on a Durable and on a Legacy Hub alike. Its mark turns (`⬘ ⬗ ⬙ ⬖`) only while
 something runs: in the accent colour while the operator works, dim as `operator  waiting for agents`
@@ -1311,7 +1317,9 @@ under `~/.pi/coms/projects/<project>/agents/<name>.json` and is created at runti
   [Pool scope is the reach boundary](#pool-scope-is-the-reach-boundary)).
 - `coms_send` — send a prompt to a peer **in your pool**; returns a `msg_id`
 - `coms_await` — **block** until that `msg_id`'s reply lands (default 30 min,
-  `PI_COMS_TIMEOUT_MS`)
+  `PI_COMS_TIMEOUT_MS`). Under Durable Hub the default is 2 minutes and
+  a wait never holds the request's other calls: waits for several peers run side by side,
+  and one that ends `pending` leaves the reply readable later by the same `msg_id`
 - `coms_get` — **non-blocking** poll of a `msg_id` (status `pending|complete|error`)
 
 `/af-coms` and `/af-handoff` tab-complete live peer names **in your pool**.
@@ -1896,6 +1904,10 @@ Set `AGENT_FLEET_DURABLE_ENABLED=0` in the launching environment to select Legac
 The terminal keeps the full input, answer and failure message in scrollable chat history. Use Page Up to read earlier lines and `/session` for the Durable session ID, message counts and recorded token usage. Fleet marks acceptance from its persisted review decision. A completed model turn alone does not establish acceptance.
 
 The live Durable catalog supports guarded reads, classification, local specialist dispatch/research and the enabled peer tools. Work that requires a live tool or human decision needs its owning Fleet attachment. Unknown effects remain on their original attempt. Remote writers cannot claim a local writer lease.
+
+**Sending a message while a request runs steers it; it does not interrupt it.** The running request keeps its task, its permissions and its agents. Your message is shown in the transcript at once and reaches the operator with the result of its next tool call, so the call in flight (a working editor, reviewer or researcher included) finishes first; the operator line says `your message waits for its next step` meanwhile. If the turn ends without another tool call, the message is submitted as the next request. To stop the running request, use `/hub-stop` (no id needed); `/hub-cancel <requestId>` still cancels a specific one. A message with an image attached, and any `/command`, takes the ordinary path. A Legacy Hub is unchanged: Pi's own steering applies there.
+
+A request whose host never started is different: no host claimed it, so nothing of it ran. The Hub restarts that host once and, if it still does not start, records the request as `host_not_started`, asks you to send the message again and accepts the next input at once.
 
 A request whose host stopped without a receipt shows `effect unknown`, and the session refuses further input with `previous_host_interrupted` so that nothing can pass or repeat it. Inspect what the request already did, then run `/hub-reconcile <requestId>`. Fleet aborts the interrupted conversation run without a model request or tool call, records the operator decision in model history, and the session accepts input again. A confirmed stop missing its final receipt is settled as cancelled. A replaced checkout cannot close the original request. Reconciliation does not verify or undo earlier effects: say in your next input what was already applied. A local assignment that never returned stays unsettled for its task and keeps its writer scope reserved.
 

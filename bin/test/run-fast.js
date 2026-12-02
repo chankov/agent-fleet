@@ -21,6 +21,7 @@ export const fastTestFiles = [
   ".pi/harnesses/agent-hub/commands/goal.test.ts",
   ".pi/harnesses/lib/goal-view.test.ts",
   ".pi/harnesses/lib/operator-view.test.ts",
+  ".pi/harnesses/agent-hub/attach-import.test.ts",
   ".pi/harnesses/agent-hub/operator-current-state.test.ts",
   ".pi/harnesses/agent-hub/operator-review-reconciliation.test.ts",
   ".pi/harnesses/agent-hub/context/assertion-journal.test.ts",

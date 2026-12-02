@@ -278,6 +278,8 @@ function resolveTaskTriageTestTransport(): JevTransport | undefined {
 import { attachClipboardImages } from "./clipboard-images.ts";
 import { createDurableEntry, type DurableTurnEvents, type SubmissionReadFactory } from "./durable-entry.ts";
 import { DURABLE_FLEET_CALL_MS } from "./durable-read-channel.ts";
+import { ATTACH_IMPORT_ENTRY, attachAlreadyImported, attachStateEntries } from "./attach-import.ts";
+import type { OperatorView } from "../lib/operator-view.ts";
 
 export default function (extensionApi: ExtensionAPI) { return registerHub(extensionApi); }
 export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFactory, hostScript?: string, persistBinding?: (binding:unknown)=>void, provideStats?: (get: ReturnType<typeof createDurableEntry>["stats"])=>void) {
@@ -287,15 +289,19 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	const executionHistory = createExecutionHistoryStore();
 	const durableGoalTurns: DurableTurnEvents = {
 		display: () => refreshFleetUi?.(),
-		started: text => { goalLoop.agentStart(); goalLoop.messageStart({ role: "user", content: text }); },
+		// The turn ended without reading a message sent meanwhile: it is the human's next input, with all that implies.
+		undelivered: (ctx, text) => { void handleHubInput({ type: "input", text, source: "interactive" }, ctx); },
+		started: text => { goalLoop.agentStart(); goalLoop.requestStarted(text); },
 		settled: (ctx, outcome) => {
 			goalLoop.beginSettle(false);
 			try {
 				// Durable owns recovery: an unknown effect is never repeated by the goal.
 				if (outcome.state === "effect_unknown") goalLoop.turnUnknown(ctx, "The last Durable request ended without a receipt, so its effect is unknown. Inspect it, close it with /hub-reconcile, then /af-goal resume.");
+				// The host never started: the turn did nothing, and a follow-up would only meet the same failure.
+				else if (outcome.failure === "host_not_started") goalLoop.turnUnknown(ctx, "The Durable Hub could not start its host for the last turn, so nothing ran. Fix what stops the host (see the Hub's error), then /af-goal resume.", "Hub goal paused: the Durable host did not start.");
 				else goalLoop.settle(ctx, outcome.cancelled);
 			} catch (error) { goalLoop.settleFailed(ctx, error); }
-			finally { goalLoop.endSettle(); }
+			finally { goalLoop.endSettle(); queueMicrotask(coms.dispatchReady); }
 		},
 	};
 	const durable = process.env.AGENT_FLEET_HUB_DURABLE === "1"
@@ -327,6 +333,8 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		getDeliveryOwner: () => durable?.comsOwner,
 		getContext: () => currentCtx,
 		instructionReceipts: true,
+		submitDurableInstruction: durable?.submitInstruction,
+		durableInstructionBusy: durable?.busy,
 		onPeersChanged: () => refreshFleetUi(),
 		handleCustomStream: (socket, envelope, buffered) => codexControls.control.handleStream(socket, envelope, buffered),
 		handleCustomEnvelope: (socket, envelope) => {
@@ -904,13 +912,15 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	});
 	let fleetActions: ReturnType<typeof createFleetActions<AgentState, ResearchState>> | null = null;
 	let fleetUiGeneration = 0;
+	// A Durable Hub's turn runs in its host; otherwise it is Pi's own run. One source for every view.
+	const operatorView = (): OperatorView | null => durable ? durable.operator() : goalController.pending() ? { state: "waiting", label: "confirm the goal" } : goalLoop.runActive() ? { state: "working", startedAt: operatorRunStartedAt } : null;
 	const gridUI = createGridUI({
 		getWidgetContext: () => widgetCtx,
 		getRows: now => fleetSource.rows(now, { showFinished: true }),
 		getSnapshot: now => { const source = fleetSource.snapshot(now); return { rows: buildFleetRows(source, { showFinished: true }), proactive: source.proactive }; },
 		getGoal: now => goalViewCache ? { ...goalViewCache.view, elapsedMs: now - goalViewCache.confirmedAt } : null,
 		// A Durable Hub's turn runs in its host; otherwise it is Pi's own run.
-		getOperator: () => durable ? durable.operator() : goalController.pending() ? { state: "waiting", label: "confirm the goal" } : goalLoop.runActive() ? { state: "working", startedAt: operatorRunStartedAt } : null,
+		getOperator: () => operatorView(),
 	});
 	const { updateWidget } = gridUI;
 	refreshFleetUi = updateWidget;
@@ -1534,7 +1544,9 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	const goalLoop = createGoalLoop({
 		// A settlement decides (achieved, continue): it observes the workspace now, never a display memo.
 		store: goalStore, taskId: () => noProgress.taskId(), assertions: () => assertions, evaluate: () => goalState(true), block: goalBlock,
-		notes: () => noProgress.goalRetries().map(retry => goalRetryInstruction({ operationId: retry.operationId, agent: retry.agent ?? "the specialist" })),
+		// Only the goal that granted a retry may offer it: a re-confirmed goal has a new id, and its
+		// follow-up must not ask for a retry the dispatch gate then refuses (retry_goal_inactive).
+		notes: () => { const goalId = goalStore.current()?.goalId; return noProgress.goalRetries().filter(retry => retry.goalId === goalId).map(retry => goalRetryInstruction({ operationId: retry.operationId, agent: retry.agent ?? "the specialist" })); },
 		// Pi refuses a prompt while compaction runs, before any input handler sees it; a
 		// queued recovery turn (continuation or replayed input) already carries the task on.
 		compacting: ctx => pressureRootState.automaticPending || pressureRootState.automaticRunning || pressureLifecycle.recoveryTurnPending() || !ctx.isIdle(),
@@ -2113,6 +2125,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		getFleetRows: (now, unfiltered) => fleetSource.rows(now, unfiltered ? { showFinished: true } : { showFinished: fleetShowFinished, query: fleetFilter }),
 		getTaskTriage: () => fleetSource.snapshot(Date.now()).taskTriage,
 		getGoalBadge: () => goalViewCache ? goalHeaderBadge(goalViewCache.view) : undefined,
+		getOperator: () => operatorView(),
 		getProactive: () => fleetSource.snapshot(Date.now()).proactive,
 		readProactiveEvidence: (finding) => proactiveRuntime?.findings.readback(finding.snapshotHandle, finding.snapshotHash, finding.snapshotId, finding.unitId, finding.excerptHash) ?? null,
 		actions: fleetActions,
@@ -2492,12 +2505,21 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		if (!event.aborted && !event.willRetry && event.errorMessage) goalLoop.compactionFailed(ctx, event.errorMessage);
 		else goalLoop.compacted(ctx, event.willRetry === true);
 	});
-	pi.on("input", async (event, ctx) => {
+	const TASK_STEER_ENTRY = "agent-hub-task-steer";
+	const handleHubInput = async (event: any, ctx: ExtensionContext): Promise<any> => {
 		if (externalBlockerMarker && !isAskUserAvailable() && confirmsExternalBlockerInChat(event, externalBlockerMarker)) acknowledgeExternalBlocker();
 		// A pasted clipboard image arrives as a temporary path outside the project. Attach it
 		// and keep a copy in the session artifacts that subagents can be given.
 		const clipboard = attachClipboardImages(event.text, sessionDir ? join(sessionDir, "artifacts") : undefined);
 		if (clipboard.images.length) event = { ...event, text: clipboard.text, images: [...(event.images ?? []), ...clipboard.images] };
+		// While a Durable request runs, what the human types steers it and interrupts nothing: the task and
+		// its input revision stay as they are, so the running request keeps its leases and its agents keep
+		// working. /hub-stop is the interrupt. Commands, images and Hub-generated input take the usual path.
+		if (durable?.busy() && event.source !== "extension" && typeof event.text === "string" && event.text.trim() && !event.text.trimStart().startsWith("/") && !event.images?.length && durable.steer(ctx, event.text)) {
+			goalLoop.onInput(event.text, event.source, "handled", ctx);
+			try { pi.appendEntry(TASK_STEER_ENTRY, { text: event.text.slice(0, TASK_INPUT_MAX_CHARS) }); } catch { /* audit aid only */ }
+			return { action: "handled" };
+		}
 		const outcome = pressureLifecycle.input(event, ctx);
 		// The goal recognises its own follow-up and drops it if the goal stopped meanwhile.
 		const action = goalLoop.onInput(event.text ?? "", event.source, outcome.action, ctx);
@@ -2507,7 +2529,8 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		}
 		if (clipboard.images.length && action === "continue") return { action: "transform", text: event.text, images: event.images };
 		return { action };
-	});
+	};
+	pi.on("input", handleHubInput);
 
 	// ── Session Start ────────────────────────────
 
@@ -2630,8 +2653,30 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		workModePolicy.updateStatus(ctx);
 		updateWidget();
 	}
+	/**
+	 * The Hub journals its state (goal, assertion ledger, process obligations, task and recovery records)
+	 * in the Pi session, while an attach to a Durable session (--fleet-session) opens a new Pi journal.
+	 * Copy that state from the journal the Durable session last wrote to, once, so the ordinary restore
+	 * below finds it and the next attach finds it in this journal. Submission bindings stay with their
+	 * own journal: a command is anchored to the file it was admitted in.
+	 */
+	function importAttachedState(ctx: ExtensionContext): void {
+		const file = durable?.previousJournal();
+		if (!file || attachAlreadyImported(journalEntries(ctx), file)) return;
+		let copied = 0;
+		try {
+			for (const entry of attachStateEntries(fs.readFileSync(file, "utf8"))) { pi.appendEntry(entry.customType, entry.data); copied++; }
+			pi.appendEntry(ATTACH_IMPORT_ENTRY, { from: file, entries: copied });
+		} catch (error) {
+			try { ctx.ui.notify(`The Hub could not read its saved state from the previous session journal (${error instanceof Error ? error.message : String(error)}). The conversation is attached; the goal, checklist and process state start empty.`, "warning"); } catch { /* print mode */ }
+			return;
+		}
+		if (copied) { try { ctx.ui.notify("The Hub restored its goal, checklist and process state from the previous session of this Durable conversation.", "info"); } catch { /* print mode */ } }
+	}
 	registerSessionOrchestration(pi, {
 		resetSession: async (_ctx) => {
+			// A Durable attach opens a new journal: bring the Hub's saved state over before anything reads it.
+			importAttachedState(_ctx);
 			// Read the saved state before startup appends anything of its own.
 			restoreEntries = journalEntries(_ctx); journalGeneration++; treeRestoreFailure = null; goalSwitchFailure = null; capabilityPersistenceHeld = true;
 			await resetDamageGuardHub(pi); resetHubSession(_ctx, {
@@ -2774,7 +2819,11 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 				catch { proactiveRuntime = null; proactiveConfig = null; } // unavailable composition never reports reviewed
 			}
 		},
-		restoreRoster: async (_ctx) => { await restoreJournalState(_ctx, restoreEntries ?? journalEntries(_ctx), "start"); },
+		restoreRoster: async (_ctx) => {
+			await restoreJournalState(_ctx, restoreEntries ?? journalEntries(_ctx), "start");
+			// The history of an attached Durable session is rebuilt from its receipts, after this start's reset.
+			try { durable?.restoreHistory(); } catch { /* the history starts empty */ }
+		},
 		resolveCapabilities: async (_ctx) => {
 			// Probe for `ask_user` (registered by the `pi-ask-user` companion package
 			// when installed). Action methods like getAllTools are runtime-only, so

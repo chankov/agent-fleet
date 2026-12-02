@@ -168,19 +168,69 @@ export function extractPaneReview(paneText: string, msgId: string, boundary: str
  return turn.slice(0, end).join("\n");
 }
 
+// Claude Code breaks a long unbroken marker across rows with its own indentation, so the
+// terminal's unwrapped view still shows it in pieces. A marker has no whitespace of its own:
+// put each one back on a single row. Reply prose is left as the pane shows it.
+function rejoinWrapped(text: string, markers: readonly string[]): string {
+ for (const marker of markers) {
+  const pieces = [...marker].map(ch => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[ \\t]*(?:\\r?\\n[ \\t]*)?");
+  text = text.replace(new RegExp(pieces, "g"), marker);
+ }
+ return text;
+}
+// Rows Claude Code prints under a finished reply: the turn timer and its own notices.
+const CLAUDE_STATUS_ROW = /^[✻✽✶✳✢✔✓*·]\s/;
+
+/** The current turn in a Claude Code transcript: the prompt that started it and, once it has ended, its final text. */
+export interface TranscriptTurn { prompt: string; reply: string | null }
+
+/**
+ * Reads the current turn from a Claude Code transcript (JSONL). A prompt starts a turn; tool
+ * results and meta entries do not. Each message is stored as it streams, thinking and text as
+ * separate entries; the turn has ended only when its last message carries a stop reason other
+ * than a tool call. `prompt` is empty when the read began after the turn's start.
+ */
+export function transcriptTurn(raw: string): TranscriptTurn {
+ let prompt = "", text: string | null = null, ended = false;
+ for (const line of raw.split("\n")) {
+  if (!line.trim()) continue;
+  let entry: any;
+  try { entry = JSON.parse(line); } catch { continue; }
+  const content = entry?.message?.content;
+  if (entry?.type === "user" && !entry.isMeta) {
+   const typed = typeof content === "string" ? content
+    : Array.isArray(content) && !content.some((c: any) => c?.type === "tool_result") ? content.filter((c: any) => c?.type === "text" && typeof c.text === "string").map((c: any) => c.text as string).join("\n") : null;
+   if (typed !== null) { prompt = typed; text = null; ended = false; }
+  } else if (entry?.type === "assistant" && Array.isArray(content)) {
+   const stop = entry.message.stop_reason;
+   if (stop === "tool_use") { text = null; ended = false; continue; }
+   const parts = content.filter((c: any) => c?.type === "text" && typeof c.text === "string").map((c: any) => c.text as string);
+   if (parts.length) text = parts.join("\n");
+   ended = typeof stop === "string";
+  }
+ }
+ return { prompt, reply: ended ? text : null };
+}
+export const transcriptTurnReply = (raw: string): string | null => transcriptTurn(raw).reply;
+
 // Completion requires the unique boundary submitted for this request, not merely
 // a matching marker in scrollback. Missing/truncated provenance stays pending.
 export function extractSentinelReply(paneText: string, msgId: string, requestBoundary?: string): string | null {
  if (!requestBoundary) return null;
- const clean = paneText.replace(/\x1b\[[0-9;]*m/g, "");
+ const sentinel = completionSentinel(msgId);
+ const clean = rejoinWrapped(paneText.replace(/\x1b\[[0-9;]*m/g, ""), [requestBoundary, sentinel]);
  const boundaryAt = clean.indexOf(requestBoundary);
  if (boundaryAt < 0 || clean.indexOf(requestBoundary, boundaryAt + requestBoundary.length) >= 0) return null;
  const region = clean.slice(boundaryAt + requestBoundary.length);
  // Strip known Claude TUI prefixes, but preserve Markdown quote text (`>`).
  const lines = region.split("\n").map(l => l.replace(/^[●⏺❯\s]+/, "").trimEnd());
- const sentinel = completionSentinel(msgId);
  const end = lines.findIndex(l => l === sentinel);
- if (end < 0 || lines.slice(end + 1).some(l => l.trim() && !/^[─━┏┗┃│]+$/.test(l))) return null;
+ if (end < 0) return null;
+ // Below the reply Claude Code draws its own rows (turn timer, notices) and then the input box,
+ // which starts at the first rule. Anything else after the marker means the reply went on.
+ const after = lines.slice(end + 1);
+ const box = after.findIndex(l => /^[─━]{8,}$/.test(l));
+ if ((box < 0 ? after : after.slice(0, box)).some(l => l.trim() && !/^[─━┏┗┃│]+$/.test(l) && !CLAUDE_STATUS_ROW.test(l))) return null;
  const reply = lines.slice(0, end).filter(l => l.trim() && !/^[─━┏┗┃│]+$/.test(l));
  if (reply.some(l => /<<COMS_(?:DONE|REQUEST):/.test(l)) || !reply.length) return null;
  return reply.join("\n").trim() || null;

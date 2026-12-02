@@ -60,8 +60,15 @@ configuration and merging into it is not something a pi install should decide.
    }
    ```
 
-   Without the hook the bridge falls back to asking Claude for a
-   `<<COMS_DONE:msg_id>>` sentinel and scraping the pane. Fallback extraction requires
+   Without the hook the bridge asks Claude for a `<<COMS_DONE:msg_id>>` sentinel and
+   reads the finished turn from Claude Code's own transcript
+   (`~/.claude/projects/<project>/<session>.jsonl`, the session herdr reports for the
+   pane): exact text, independent of the pane's width. A turn that the bridge's own submission started (its
+   request boundary is in the prompt) and that has ended counts as the reply even when
+   Claude left the sentinel out, so a missing sentinel cannot hold the pane's queue. The launcher prints a notice
+   when the hook is not registered. Scraping the pane is the last resort; it puts a
+   sentinel that Claude Code wrapped across rows back together and ignores Claude
+   Code's own rows under the reply (turn timer, notices, input box). Fallback extraction requires
    a unique current-request boundary (message ID plus per-submission nonce), a nonempty
    reply after that boundary, and an exact terminal current-ID marker. Prompt echoes,
    stale/foreign markers, missing or ambiguous boundaries and truncated captures do

@@ -6,7 +6,7 @@ import {decisionScope} from '../lib/durable-decision-scope.ts';
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, unlinkSync, readdirSync, statSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Container, Markdown, Text, replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
@@ -57,23 +57,39 @@ export function labelRule(width: number, label: string, align: "left" | "right",
 }
 // A pending Damage-Control decision for an operator tool stays answerable this long.
 const OPERATOR_DECISION_MS = 30 * 60_000;
+/** Forwarded tools that only wait for a peer reply; they run beside the request's other calls. */
+const DURABLE_WAIT_TOOLS: ReadonlySet<string> = new Set(['coms_await']);
+/** A Durable request's default wait for one peer reply. The Legacy default (30 minutes) would hold the whole turn. */
+export const DURABLE_COMS_AWAIT_MS = 2 * 60_000;
 const DURABLE_OWN_TOOLS = new Set(['read', 'spawn_research', 'dispatch_agent', 'set_risk_scope', 'coms_list', 'coms_send', 'coms_get']);
+/** The command that reattaches a Hub to a Durable conversation. Its id is the first Pi session's id and never changes. */
+export function durableResumeCommand(sessionId: string, project = "default"): string {
+	return `just fleet --fleet-session ${sessionId}${project && project !== "default" ? ` --project ${project}` : ""}`;
+}
 /** One Durable request is the operator's turn: the Hub goal settles after it (goal-runtime.ts). */
 export interface DurableTurnEvents {
 	/** A request of this process was admitted and its host started. */
 	started(text: string): void;
 	/** That request has ended: a receipt exists, it was stopped, or its effect is unknown. */
-	settled(ctx: ExtensionContext, outcome: { state: DurableState; cancelled: boolean }): void;
+	settled(ctx: ExtensionContext, outcome: { state: DurableState; cancelled: boolean; /** The receipt's failure, e.g. "host_not_started". */ failure?: string }): void;
 	/** What the operator line shows changed; the panel repaints. */
 	display?(): void;
+	/** A message sent while a request ran was not read by it: submit it as ordinary input now. */
+	undelivered?(ctx: ExtensionContext, text: string): void;
 }
-export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Promise<string>, grant?: SubmissionReadFactory, hostScript = fileURLToPath(new URL("./durable-entry-host.ts", import.meta.url)), getFleetTask?: () => HubDurableCommand["fleetTask"], persistBinding?: (binding:unknown)=>void, getFleetPhase?: () => FleetPhase, getFleetRunMs?: () => number, getEvidenceSessionDir?: () => string, turns?: DurableTurnEvents, history?: Pick<ExecutionHistoryStore, "startDurableTurn" | "endDurableTurn" | "withDurableRequest" | "withDurableTool">) {
+type DurableInstructionResult = { text: string; sourceEntryId: string };
+type DurableInstructionDone = (result?: DurableInstructionResult) => void;
+
+export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Promise<string>, grant?: SubmissionReadFactory, hostScript = fileURLToPath(new URL("./durable-entry-host.ts", import.meta.url)), getFleetTask?: () => HubDurableCommand["fleetTask"], persistBinding?: (binding:unknown)=>void, getFleetPhase?: () => FleetPhase, getFleetRunMs?: () => number, getEvidenceSessionDir?: () => string, turns?: DurableTurnEvents, history?: Pick<ExecutionHistoryStore, "startDurableTurn" | "endDurableTurn" | "withDurableRequest" | "withDurableTool" | "entries" | "start" | "end">) {
 	// Requests this attachment submitted and has not seen end. A new host may not
 	// have published its owner record yet, so absence of an owner isn't completion.
-	const liveTurns = new Map<string, { exited: boolean }>();
+	const liveTurns = new Map<string, { exited: boolean; instructionDone?: DurableInstructionDone }>();
 	const inRequest = <T>(requestId: string, run: () => T): T => history ? history.withDurableRequest(requestId, run) : run();
 	// Display only: the request in flight, as the below-editor operator line shows it.
 	let operatorNow: OperatorView | null = null;
+	// This process attached to an existing Durable session; and the Pi journal that session last wrote to.
+	let attached = false, previousJournalFile: string | undefined;
+	let resumeCommand: string | undefined, resumeHintInstalled = false;
  const leases = new Set<AbortController>();
  const revoke = () => { for (const lease of leases) lease.abort(); leases.clear(); };
 	let ctx: ExtensionContext | undefined;
@@ -179,21 +195,32 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			return position(a) - position(b);
 		});
 		const counts = new Map<DurableState, number>();
-		const settledTurns: { state: DurableState; cancelled: boolean }[] = [];
+		const settledTurns: Parameters<DurableTurnEvents["settled"]>[1][] = [];
+		const settledInstructions: Array<() => void> = [];
 		let operatorSeen: OperatorView | null = null;
 		let liveLines: string[] | undefined;
 		for (const { key, command, result } of records) {
 			const fleetPhase = readFleetPhase(dir, key);
 			const liveTurn = liveTurns.get(key);
+			let instructionResult: DurableInstructionResult | undefined;
+			let instructionSettled = false;
 			let state = durableState(dir, key, result, fleetPhase);
 			if (liveTurn && state === "stopped" && !result && !liveTurn.exited && !readRecord(stoppedPath(dir, key))) state = "running";
+			// The host marks the request active a moment before it records itself as owner. While the host this
+			// process started is still alive, that gap is a running request, not an unknown effect.
+			else if (liveTurn && state === "effect_unknown" && !result && !liveTurn.exited) state = "running";
 			counts.set(state, (counts.get(state) ?? 0) + 1);
 			if (liveTurn && (state === "accepted" || state === "effect_unknown" || state === "stopped")) {
 				liveTurns.delete(key);
 				const cancelled = !!readRecord(cancelPath(dir, key));
 				history?.endDurableTurn(command.requestId, state === "effect_unknown" ? "error"
 					: cancelled ? "idle" : result && !("failure" in result) ? "done" : "error");
-				settledTurns.push({ state, cancelled });
+				settledTurns.push({ state, cancelled, ...(result && "failure" in result ? { failure: result.failure } : {}) });
+				const done = liveTurn.instructionDone;
+				if (done) {
+					instructionSettled = !cancelled;
+					settledInstructions.push(() => done(instructionResult));
+				}
 			}
 			const budgetStops = (stopFiles.get(key) ?? []).sort().flatMap(name => {
 				const stop = readRecord<SubmissionBudgetStop>(join(dir!, name));
@@ -262,10 +289,26 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			if (!answerVisible && !("failure" in result)) continue;
 			const activity = Array.isArray(result.activity) ? renderActivity(result.activity, clean) : undefined;
 			if (activity) show("hub-durable-activity", activity, { requestId: command.requestId });
-			show(failure ? "hub-durable-failure" : command.compact ? "hub-durable-compaction" : "hub-durable-result", "failure" in result ? `Durable Hub: ${result.failure}` : "summary" in result ? result.summary : result.text, result);
+			show(failure ? "hub-durable-failure" : command.compact ? "hub-durable-compaction" : "hub-durable-result",
+				"failure" in result ? `Durable Hub: ${result.failure}` : "summary" in result ? result.summary : result.text,
+				liveTurn?.instructionDone ? { ...result, requestId: command.requestId } : result);
+			if (instructionSettled && "text" in result && result.text.trim() && ctx) {
+				const sourceEntryId = ctx.sessionManager.getLeafId();
+				const entry = sourceEntryId && ctx.sessionManager.getEntry(sourceEntryId);
+				if (sourceEntryId && entry && entry.type === "custom_message" && entry.customType === "hub-durable-result" &&
+					(entry.details as { requestId?: string } | undefined)?.requestId === command.requestId) {
+					instructionResult = { text: result.text, sourceEntryId };
+				}
+			}
 		}
 		// After the receipts are shown: the goal's next turn follows what the human can read.
 		if (ctx) for (const outcome of settledTurns) { try { turns?.settled(ctx, outcome); } catch (error) { report(error); } }
+		for (const finish of settledInstructions) finish();
+		// The turn ended before it read what the human sent meanwhile: that message is the next request.
+		if (ctx && settledTurns.length && !liveTurns.size && steers.length) {
+			const text = steers.splice(0).join("\n\n");
+			try { turns?.undelivered?.(ctx, text); } catch (error) { report(error); }
+		}
 		const live = liveLines?.join("\n");
 		if (ctx?.mode === "tui" && live !== liveShown) {
 			liveShown = live;
@@ -273,6 +316,8 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			else ctx.ui.setWidget("hub-durable-live", undefined);
 		}
 		if (operatorSeen?.state === "working" && totalTokens !== undefined) operatorSeen.detail = `${totalTokens} model tokens`;
+		// What the human sent meanwhile waits for the turn's next tool call; say so instead of looking ignored.
+		if (operatorSeen?.state === "working" && steers.length) operatorSeen.detail = `${steers.length === 1 ? "your message waits" : `${steers.length} of your messages wait`} for its next step · /hub-stop interrupts`;
 		const operatorChanged = JSON.stringify(operatorSeen) !== JSON.stringify(operatorNow);
 		operatorNow = operatorSeen;
 		if (operatorChanged) { try { turns?.display?.(); } catch { /* display only */ } }
@@ -293,6 +338,18 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
           show('hub-durable-cancelled','Pending decision cancelled; a late approval cannot grant read.',{requestId:command.requestId,decisionId:wait.id});
         }
     }});
+	// Sending a message no longer interrupts a running request, so stopping one needs no request id.
+	pi.registerCommand("hub-stop", { description: "Stop the Durable Hub request that is running now", handler: async () => {
+		if (!dir) return;
+		let stopped = 0;
+		for (const key of liveTurns.keys()) {
+			const command = readRecord<HubDurableCommand>(commandPath(dir, key));
+			if (!command || readRecord(receiptPath(dir, key))) continue;
+			if (publishRecord(cancelPath(dir, key), { requestId: command.requestId, ...command.fleetTask, requestedAt: Date.now() })) stopped++;
+		}
+		if (!stopped) show("hub-durable-notice", "No Durable Hub request is running.");
+		observe();
+	} });
 	pi.registerCommand("hub-cancel", { description: "Cancel a Durable Hub request by its exact request ID", handler: async id => {
 		if (!dir || !id.trim()) return;
 		const key = digest(id.trim());
@@ -333,7 +390,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	} });
 	pi.on("session_start", (_event, next) => {
 		revoke();
-		liveTurns.clear();
+		liveTurns.clear(); steers.length = 0;
 		ctx = next;
 		dir = undefined;
 		roleSession = undefined;
@@ -362,8 +419,26 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		if (attachment) checkConversationSchema(candidate);
 		dir = candidate;
 		roleSession = Object.freeze({ agentDirectory, project, hubSession: id });
-		show("hub-durable-session", `Durable Hub · ${grant ? "read via attached Fleet session" : "direct prompts only; tools disabled"}. Compact with /hub-compact; stop a request with /hub-cancel <requestId>. Reattach with --fleet-session ${id}.`, { sessionId: id });
+		// Pi prints its own session id on exit. After an attach that id names this process's new journal, not
+		// the Durable conversation, so say which command continues the conversation.
+		resumeCommand = durableResumeCommand(id, project);
+		if (next.mode === "tui" && !resumeHintInstalled) {
+			resumeHintInstalled = true;
+			process.once("exit", () => { if (resumeCommand) { try { process.stderr.write(`\nContinue this Durable Fleet session: ${resumeCommand}\n`); } catch { /* the terminal is gone */ } } });
+		}
+		show("hub-durable-session", `Durable Hub · ${grant ? "read via attached Fleet session" : "direct prompts only; tools disabled"}. Compact with /hub-compact; stop a request with /hub-cancel <requestId>. Continue later with: ${durableResumeCommand(id, project)}`, { sessionId: id });
+        attached = !!attachment; previousJournalFile = undefined;
         if (attachment) {
+            // The Hub's own state (goal, ledger, process, recovery) lives in the Pi journal of the session that
+            // last worked on this store. An attach opens a new journal, so remember where the previous one is.
+            let newest = -1;
+            const currentFile = next.sessionManager.getSessionFile?.();
+            for(const name of readdirSync(candidate)) {
+                if(!/^[a-f0-9]{64}\.command\.json$/.test(name)) continue;
+                const command=readRecord<HubDurableCommand>(join(candidate,name));
+                const file=command?.fleetJournalFile;
+                if (typeof file === "string" && file !== currentFile && command!.admittedAt > newest && existsSync(file)) { newest = command!.admittedAt; previousJournalFile = file; }
+            }
             // SessionManager.findById looks up headers only. Never open a writable Pi session on attach.
             for(const name of readdirSync(candidate)) {
                 if(!/^[a-f0-9]{64}\.command\.json$/.test(name)) continue;
@@ -456,7 +531,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		observe();
 	});
 
-	async function submit(content: HubDurableCommand["content"], requestId: string = randomUUID(), display = true, compact?: HubDurableCommand["compact"]) {
+	async function submit(content: HubDurableCommand["content"], requestId: string = randomUUID(), display = true, compact?: HubDurableCommand["compact"], instructionDone?: DurableInstructionDone) {
 		if (process.env.AGENT_FLEET_DURABLE_ENABLED === '0') throw Error('New Durable assignments are disabled; this attachment supports observation and cancellation');
 		const directory = dir;
 		if (directory) checkStoreDefinition(directory);
@@ -500,17 +575,20 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 				try { publishRecord(join(panel, `${key}.json`), { directory, key }); }
 				catch { /* Optional observation. */ }
 			}
-			const lease = grant && !compact ? new AbortController() : undefined;
-			const read = lease && grant!(lease.signal);
-			const child = spawn(process.execPath, [...process.execArgv.filter(arg => ["--preserve-symlinks", "--preserve-symlinks-main", "--experimental-strip-types"].includes(arg)), hostScript, directory, key], {
-				cwd: ctx.cwd, stdio: read ? ["ignore", "ignore", "ignore", "ipc"] : "ignore", detached: true,
-			});
-			const turn = compact ? undefined : { exited: false };
+			const turn = compact ? undefined : { exited: false, instructionDone };
 			if (turn) {
 				liveTurns.set(key, turn);
 				history?.startDurableTurn(requestId, modelLabel);
 				try { turns?.started(typeof content === "string" ? content : content.map(block => block.type === "text" ? block.text : "").join("")); } catch { /* the request runs regardless */ }
 			}
+			hostRunning.add(key);
+			// `attempt` 0 is the first start; 1 is the one automatic restart of a host that never claimed the request.
+			const launch = (attempt: number): void => {
+			const lease = grant && !compact ? new AbortController() : undefined;
+			const read = lease && grant!(lease.signal);
+			const child = spawn(process.execPath, [...process.execArgv.filter(arg => ["--preserve-symlinks", "--preserve-symlinks-main", "--experimental-strip-types"].includes(arg)), hostScript, directory, key], {
+				cwd: attached.cwd, stdio: read ? ["ignore", "ignore", "ignore", "ipc"] : "ignore", detached: true,
+			});
 			if (lease && read) {
     // One guarded-decision scope per call: the UI shows a pending Damage-Control decision as
     // "awaiting decision" and a stale approval cannot authorize a call that is no longer current.
@@ -526,7 +604,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
       return ()=>{publishRecord(join(directory,`${key}.wait-end.json`),{id,cancelled:false}); if(projection)try{unlinkSync(projection);}catch{} }; },
      valid: ()=>Date.now()<expiresAt && !lease.signal.aborted && dir===directory && !!ctx && sameTask(command) && worktreeIdentity(ctx.cwd)===command.worktreeIdentity && !readRecord(cancelPath(directory,key)) && !readRecord<{cancelled:boolean}>(join(directory,`${key}.wait-end.json`))?.cancelled
     });
-    leases.add(lease); serveSubmissionRead(child, key, (path,expiresAt) => decisionScope.run(guardScope(expiresAt),()=>read(path)), lease.signal, read.research && command.fleetTask && (async (args,expiresAt,meta,callSignal) => {
+    leases.add(lease); serveSubmissionRead(child, key, (path,expiresAt) => decisionScope.run(guardScope(expiresAt),()=>read(path)).then(steered), lease.signal, read.research && command.fleetTask && (async (args,expiresAt,meta,callSignal) => {
      const task = command.fleetTask!;
      // Use the submitting attachment, not whichever context is current when the host calls back.
      const journal = command.fleetJournalFile;
@@ -562,7 +640,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
       }, { evidenceSessionDir, journalFile: journal }, owner => inRequest(requestId, () => read.research!(args, owner)));
       if (signal.aborted || !valid() || !journalCurrent(true)) throw Error('research binding rejected');
       if (budgetStop) publishRecord(join(directory, `${key}.research-budget.${budgetStop.dispatchId}.json`), { ...budgetStop, ...task, requestId: command.requestId, worktreeIdentity: command.worktreeIdentity } satisfies SubmissionBudgetStop);
-      return text;
+      return steered(text);
      } finally { clearInterval(watch); }
     }), getFleetRunMs?.(), read.dispatch && command.fleetTask && (async (args,expiresAt,meta,callSignal,tool) => {
      const task = command.fleetTask!;
@@ -593,28 +671,93 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
       const signal = AbortSignal.any([callSignal, binding.signal]);
       const text = await withDurableLocalRole({ ...session, ...task, requestId, cwd: attached.cwd, signal, admit }, { evidenceSessionDir, journalFile: journal }, owner => inRequest(requestId, () => read.dispatch!(args, owner, tool)));
       if (signal.aborted || !valid() || !journalCurrent(true)) throw Error('dispatch binding rejected');
-      return text;
+      return steered(text);
      } finally { clearInterval(watch); }
-    }), read.tool && command.operatorTools?.length ? { names: new Set(command.operatorTools.map(tool => tool.name)), call: async (name, args, callSignal) => {
+    }), read.tool && command.operatorTools?.length ? { names: new Set(command.operatorTools.map(tool => tool.name)), waits: DURABLE_WAIT_TOOLS, call: async (name, args, callSignal) => {
+     // The peer may still answer later: a bounded wait returns `pending` and the reply stays readable by its ID.
+     if (name === 'coms_await' && !(typeof args.timeout_ms === 'number' && args.timeout_ms > 0)) args = { ...args, timeout_ms: DURABLE_COMS_AWAIT_MS };
      const scope = guardScope(Date.now() + OPERATOR_DECISION_MS, true);
      if (!scope.valid()) return { isError: true, content: [{ type: 'text', text: 'This Durable request is no longer current (a newer input, a cancel or a detach), so the tool did not run.' }] };
      const invoke = () => read.tool!(name, args, callSignal);
-     return decisionScope.run(scope, () => history ? history.withDurableTool(requestId, name, invoke) : invoke());
+     return decisionScope.run(scope, () => history ? history.withDurableTool(requestId, name, invoke) : invoke()).then(steeredResult);
     } } : undefined);
     const release = () => { lease.abort(); leases.delete(lease); };
     child.once("disconnect", release);
     child.once("close", release);
    }
-   child.on("error", () => { if (turn) turn.exited = true; if (dir === directory) show("hub-durable-error", "Durable Hub could not launch its host; command remains recorded."); });
-			child.on("exit", code => { if (turn) turn.exited = true; if (dir === directory && code !== 0) show("hub-durable-error", "Durable Hub host ended without confirming a result. The command has not been replayed."); });
+			let gone = false;
+			const ended = (launchFailed: boolean, code: number | null) => {
+				if (gone) return; // A failed spawn can report both an error and an exit.
+				gone = true;
+				const unclaimed = hostUnclaimed(directory, key);
+				// Nothing ran, so one more start cannot repeat anything: a host claims a request once, under its lock.
+				if (unclaimed && attempt === 0 && dir === directory) { launch(1); return; }
+				const finish = () => { hostRunning.delete(key); if (turn) turn.exited = true; if (dir === directory) { try { observe(); } catch { /* display only */ } } };
+				// Still unclaimed after the restart: record that it never started, so later input is not held behind it.
+				if (unclaimed) { void closeUnclaimed(directory, key).then(finish, finish); return; }
+				finish();
+				if (dir !== directory) return;
+				if (launchFailed) show("hub-durable-error", "Durable Hub could not launch its host; command remains recorded.");
+				else if (code !== 0) show("hub-durable-error", "Durable Hub host ended without confirming a result. The command has not been replayed.");
+			};
+			child.on("error", () => ended(true, null));
+			child.on("exit", code => ended(false, code));
 			child.unref();
+			};
+			launch(0);
 		} else {
 			const prior = readRecord<HubDurableCommand>(path);
 			if (prior?.requestId !== requestId || prior.inputDigest !== command.inputDigest) throw Error("Durable Hub command key conflicts with recorded input");
+			if (instructionDone) throw Error("Durable instruction already recorded");
 		}
 		observe();
 		return receiptPath(directory, key);
 	}
+
+	// ── Steering ─────────────────────────────────────────────────────────────────
+	// A message the human sends while a request runs does not cancel it. It reaches the operator with
+	// the result of its next tool call, so the call in flight (a working agent included) finishes first.
+	// The operator's tools all return through this process, which is what makes that possible. A message
+	// the turn never got to read (it made no further call) becomes the next request.
+	const steers: string[] = [];
+	const STEER_NOTE = "[The human sent this while you were working. It does not cancel your turn: take it into account from your next step on.]";
+	const steered = (text: string): string => steers.length ? `${text}\n\n${STEER_NOTE}\n${steers.splice(0).join("\n\n")}` : text;
+	const steeredResult = <T extends { content: { type: string; text?: string }[] }>(result: T): T =>
+		steers.length && Array.isArray(result?.content) ? { ...result, content: [...result.content, { type: "text", text: steered("").trimStart() }] } : result;
+
+	// Keys whose host this process started and has not seen end (including its one restart and its closing).
+	const hostRunning = new Set<string>();
+	const hostFlags = () => process.execArgv.filter(arg => ["--preserve-symlinks", "--preserve-symlinks-main", "--experimental-strip-types"].includes(arg));
+	/** No receipt, no owner record and not the active request: no host ever claimed it, so nothing of it ran. */
+	const hostUnclaimed = (directory: string, key: string): boolean => {
+		try { return !readRecord(receiptPath(directory, key)) && !readRecord(join(directory, `${key}.owner.json`)) && readRecord(join(directory, "active.json")) !== key; }
+		catch { return false; }
+	};
+	const closing = new Map<string, Promise<void>>();
+	/** Ask the host, under its owner lock, to record that the request never started. Resolves when that attempt ended. */
+	function closeUnclaimed(directory: string, key: string): Promise<void> {
+		const pending = closing.get(key);
+		if (pending) return pending;
+		const done = new Promise<void>(resolve => {
+			let settled = false;
+			const finish = () => { if (settled) return; settled = true; closing.delete(key); resolve(); };
+			try {
+				const child = spawn(process.execPath, [...hostFlags(), hostScript, directory, key, "close-unclaimed"], { cwd: ctx?.cwd, stdio: "ignore" });
+				child.on("error", finish);
+				child.on("exit", () => {
+					const closed = readRecord<HubDurableReceipt>(receiptPath(directory, key));
+					if (dir === directory && closed && "failure" in closed && closed.failure === "host_not_started" && !reportedUnstarted.has(key)) {
+						reportedUnstarted.add(key);
+						show("hub-durable-error", "Durable Hub could not start its host for this message, so nothing ran. Send it again.");
+					}
+					finish();
+				});
+			} catch { finish(); }
+		});
+		closing.set(key, done);
+		return done;
+	}
+	const reportedUnstarted = new Set<string>();
 
 	function report(error: unknown) {
 		// Storage and provider exceptions can contain paths, payloads or credentials.
@@ -646,7 +789,60 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	});
 	let tuiTail: Promise<void> = Promise.resolve();
     let previousTuiReceipt: string | undefined;
-	return { api, /** A request of this process is running, waiting or cancelling. */ busy: () => liveTurns.size > 0, /** The request in flight for the below-editor operator line, or null. */ operator: (): OperatorView | null => operatorNow, stats: (base: SessionStats) => dir && roleSession ? durableSessionStats(base, dir, roleSession.hubSession, usage) : base, get comsOwner() { return roleSession && JSON.stringify([roleSession.agentDirectory, roleSession.hubSession]); }, async withRoleCommand<T>(next: ExtensionContext, ingress: NonNullable<DurableLocalRoleContext['ingress']>, input: string, run: (read: ReturnType<SubmissionReadFactory>, owner: DurableLocalRoleCall) => Promise<T>): Promise<T> {
+	return { api,
+		submitInstruction: (wireId: string, content: string) => new Promise<DurableInstructionResult>((resolve, reject) => {
+			void submit(content, 'coms-inbound:' + wireId, true, undefined, result => {
+				if (result) resolve(result);
+				else reject(Error('Durable instruction ended without a final answer'));
+			}).catch(reject);
+		}),
+		/** A request of this process is running, waiting or cancelling. */ busy: () => liveTurns.size > 0, /** The request in flight for the below-editor operator line, or null. */ operator: (): OperatorView | null => operatorNow,
+		/**
+		 * Steer the request in flight with a message from the human instead of interrupting it. False when
+		 * nothing of this process runs: the caller then submits the message as ordinary input.
+		 */
+		steer(next: ExtensionContext, text: string): boolean {
+			if (!dir || !liveTurns.size || !text.trim()) return false;
+			ctx = next;
+			steers.push(text);
+			show("hub-durable-input", text, { steer: true });
+			try { observe(); } catch { /* display only */ }
+			return true;
+		},
+		/** After an attach: the Pi journal the Durable session last wrote its Hub state to, when it is not this one. */
+		previousJournal: (): string | undefined => attached ? previousJournalFile : undefined,
+		/**
+		 * After an attach: rebuild /af-agents-history from the store's receipts. Each settled request becomes an
+		 * operator row with the agents and researchers it called. A receipt keeps each call's duration but not its
+		 * start, so calls are laid out one after another; nested helpers of an agent are not recorded there.
+		 */
+		restoreHistory(): void {
+			if (!attached || !dir || !history) return;
+			const directory = dir;
+			const settled = readdirSync(directory).flatMap(name => {
+				if (!/^[a-f0-9]{64}\.command\.json$/.test(name)) return [];
+				const key = name.slice(0, 64), command = readRecord<HubDurableCommand>(commandPath(directory, key)), result = readRecord<HubDurableReceipt>(receiptPath(directory, key));
+				return command && result && !command.compact ? [{ key, command, result }] : [];
+			}).sort((a, b) => a.command.admittedAt - b.command.admittedAt);
+			for (const { key, command, result } of settled) {
+				let endedAt: number;
+				try { endedAt = statSync(receiptPath(directory, key)).mtimeMs; } catch { continue; }
+				history.startDurableTurn(command.requestId, command.model?.modelId ?? "operator", command.admittedAt);
+				const parent = history.entries().at(-1) ?? null;
+				let at = command.admittedAt;
+				for (const call of Array.isArray(result.activity) ? result.activity : []) {
+					const ms = typeof call.ms === "number" && call.ms > 0 ? call.ms : 0;
+					if (call.tool === "dispatch_agent" || call.tool === "spawn_research") {
+						const role = call.tool === "spawn_research" ? "Research" : clean((call.label ?? "agent").split(":")[0]).trim().slice(0, 40) || "agent";
+						const entry = history.start(call.tool === "spawn_research" ? "research" : "agent", role.charAt(0).toUpperCase() + role.slice(1), { parent, startedAt: at });
+						history.end(entry, call.status === "done" ? "done" : "error", at + ms);
+					}
+					at += ms;
+				}
+				history.endDurableTurn(command.requestId, "failure" in result ? (result.failure === "cancelled" ? "idle" : "error") : "done", Math.max(endedAt, at));
+			}
+		},
+		stats: (base: SessionStats) => dir && roleSession ? durableSessionStats(base, dir, roleSession.hubSession, usage) : base, get comsOwner() { return roleSession && JSON.stringify([roleSession.agentDirectory, roleSession.hubSession]); }, async withRoleCommand<T>(next: ExtensionContext, ingress: NonNullable<DurableLocalRoleContext['ingress']>, input: string, run: (read: ReturnType<SubmissionReadFactory>, owner: DurableLocalRoleCall) => Promise<T>): Promise<T> {
 		if (process.env.AGENT_FLEET_DURABLE_ENABLED === '0') throw Error('New Durable assignments are disabled');
 		const attached = ctx, directory = dir, session = roleSession, task = getFleetTask?.();
 		const evidenceSessionDir = getEvidenceSessionDir?.();
@@ -665,16 +861,27 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			const journal = attached.sessionManager.getSessionFile();
 			const anchor = journal && findFleetBinding(journal, binding)?.id;
 			if (!journal || typeof anchor !== 'string' || !anchor) throw Error('Durable command journal anchor unavailable');
-			const admit = () => {
+			// The watch below runs 20 times a second: it re-reads the journal only when the file
+			// changed. A decision point (the role's own admit) always reads it back.
+			let anchoredVersion: string | undefined;
+			const anchored = (readBack: boolean) => {
+				const { dev, ino, size, mtimeNs, ctimeNs } = statSync(journal, { bigint: true });
+				const version = `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+				if (!readBack && version === anchoredVersion) return true;
+				if (findFleetBinding(journal, binding)?.id !== anchor) return false;
+				anchoredVersion = version;
+				return true;
+			};
+			const admit = (readBack = true) => {
 				try {
 					const current = getFleetTask?.();
 					return !lease.signal.aborted && dir === directory && roleSession === session && ctx?.sessionManager === attached.sessionManager &&
 						current?.taskId === task.taskId && current.inputRevision === task.inputRevision && getEvidenceSessionDir?.() === evidenceSessionDir &&
-						worktreeIdentity(attached.cwd) === binding.worktreeIdentity && attached.sessionManager.getSessionFile() === journal && findFleetBinding(journal, binding)?.id === anchor;
+						worktreeIdentity(attached.cwd) === binding.worktreeIdentity && attached.sessionManager.getSessionFile() === journal && anchored(readBack);
 				} catch { return false; }
 			};
-			watch = setInterval(() => { if (!admit()) lease.abort(); }, 50);
-			return await withDurableLocalRole({ ...session, ...task, ingress, requestId: binding.requestId, cwd: attached.cwd, signal: lease.signal, admit }, { evidenceSessionDir, journalFile: journal }, owner => run(grant(owner.signal), owner));
+			watch = setInterval(() => { if (!admit(false)) lease.abort(); }, 50);
+			return await withDurableLocalRole({ ...session, ...task, ingress, requestId: binding.requestId, cwd: attached.cwd, signal: lease.signal, admit: () => admit() }, { evidenceSessionDir, journalFile: journal }, owner => run(grant(owner.signal), owner));
 		} finally { if (watch) clearInterval(watch); lease.abort(); leases.delete(lease); }
 	}, recordFleetPhase(phase: FleetPhase) {
 		const record = lastSubmission;
@@ -689,6 +896,14 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
                 const previous=previousTuiReceipt;
                 const deadline = Date.now()+180_000;
                 while(previous && !readRecord(previous)) {
+                    // Its host is gone and never claimed it: nothing ran and no receipt will arrive by itself.
+                    // Close it now; if even that cannot run, the request still never started and must not hold this input.
+                    const previousDirectory = dirname(previous), previousKey = basename(previous).slice(0, 64);
+                    if (!hostRunning.has(previousKey) && hostUnclaimed(previousDirectory, previousKey)) {
+                        await closeUnclaimed(previousDirectory, previousKey);
+                        if (!readRecord(previous) && hostUnclaimed(previousDirectory, previousKey)) break;
+                        continue;
+                    }
                     if(Date.now() >= deadline) throw Error('Previous Durable input has no receipt; not starting the next input.');
                     await delay(50);
                 }

@@ -61,6 +61,28 @@ async function reconcile(dir: string, key: string): Promise<void> {
 	} finally { lock.close(); }
 }
 
+/**
+ * Close a request that no host ever claimed: no receipt, no owner record, not the active
+ * request. Nothing of it ran, so there is no effect to inspect and nothing to replay. The
+ * owner lock makes this exclusive with a host that is starting: whoever takes the lock first
+ * decides, and the other finds the receipt or the claim.
+ */
+async function closeUnclaimed(dir: string, key: string): Promise<void> {
+	process.umask(0o077);
+	privateDirectory(dir);
+	if (!/^[a-f0-9]{64}$/.test(key)) throw Error("Invalid command key");
+	const command = readRecord<HubDurableCommand>(commandPath(dir, key));
+	if (!command || digest(command.requestId) !== key) throw Error("Missing admitted command");
+	const lock = new DatabaseSync(join(dir, "owner.sqlite"));
+	try {
+		// A live owner holds this lock for its whole run. Never wait for it.
+		lock.exec("BEGIN IMMEDIATE");
+		if (readRecord(receiptPath(dir, key))) return;
+		if (readRecord(join(dir, `${key}.owner.json`)) || readRecord<string>(join(dir, "active.json")) === key) throw Error("The request was claimed");
+		publishRecord(receiptPath(dir, key), { failure: "host_not_started" } satisfies HubDurableReceipt);
+	} finally { lock.close(); }
+}
+
 async function run(dir: string, key: string): Promise<void> {
 	process.umask(0o077);
 	privateDirectory(dir);
@@ -267,7 +289,9 @@ async function run(dir: string, key: string): Promise<void> {
 		}
 		// This registry has no shell/OS worker tools. Stopping the harness and
 		// disconnecting its sole delegated read channel exhausts this host's work.
-		if (cancelled()) {
+		// A cancel that arrives after the answer or summary is committed is too late: the result
+		// is already in the Durable history, so the receipt keeps it instead of hiding it.
+		if (cancelled() && "failure" in result) {
 			if (process.connected) process.disconnect?.();
 			stopped();
 			result = { failure: "cancelled", submissionId: result.submissionId, conversationUsage: result.conversationUsage };
@@ -281,4 +305,4 @@ async function run(dir: string, key: string): Promise<void> {
 // Unexpected errors leave the active marker untouched so a later input cannot
 // implicitly resume an unclassified effect. Provider errors above are settled.
 const [dir, key, mode] = process.argv.slice(2);
-await (mode === "reconcile" ? reconcile(dir, key) : mode === undefined ? run(dir, key) : Promise.reject(Error("Unknown host mode"))).catch(() => { process.exitCode = 1; });
+await (mode === "reconcile" ? reconcile(dir, key) : mode === "close-unclaimed" ? closeUnclaimed(dir, key) : mode === undefined ? run(dir, key) : Promise.reject(Error("Unknown host mode"))).catch(() => { process.exitCode = 1; });

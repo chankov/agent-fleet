@@ -19,9 +19,17 @@ export interface GoalViewModel {
 	elapsedMs: number;
 }
 
-const GLYPH: Record<GoalViewRowStatus, [string, string]> = {
-	proven: ["✓", "success"], stale: ["↻", "warning"], failed: ["✗", "error"], open: ["○", "muted"], needs_human: ["?", "warning"],
+/** Every step carries the same mark; only the step being worked on has its own. */
+export const GOAL_STEP_MARK = "●", GOAL_CURRENT_MARK = "▸";
+/** A step's state is its colour and, for anything but a plain open step, one word after its text. */
+const STEP: Record<GoalViewRowStatus, { color: string; word: string }> = {
+	proven: { color: "success", word: "done" }, stale: { color: "warning", word: "stale" }, failed: { color: "error", word: "failed" },
+	open: { color: "muted", word: "" }, needs_human: { color: "warning", word: "needs you" },
 };
+/** The step being worked on: the first one not yet proven, while the goal runs. */
+export function goalCurrentStep(view: Pick<GoalViewModel, "status" | "rows">): string | null {
+	return view.status === "active" ? view.rows.find(row => row.status !== "proven")?.key ?? null : null;
+}
 const WORD: Record<GoalViewRowStatus, string> = { proven: "done", stale: "stale", failed: "failed", open: "open", needs_human: "needs you" };
 export const GOAL_PAUSE_WORDS: Readonly<Record<string, string>> = {
 	interrupted: "interrupted", needs_human: "needs you", no_recorded_progress: "no recorded progress", blocked: "blocked",
@@ -79,15 +87,18 @@ export function goalHeaderBadge(view: Pick<GoalViewModel, "status" | "done" | "t
 	return `${view.status === "achieved" ? "◉" : "◎"} goal ${view.done}/${view.total}${view.status === "active" ? "" : ` ${view.status}`}`;
 }
 
-function rowLine(row: GoalViewRow, theme: ThemeLike): string {
-	const [glyph, color] = GLYPH[row.status];
+function rowLine(row: GoalViewRow, theme: ThemeLike, current: boolean): string {
+	const step = STEP[row.status];
 	const text = row.kind === "assertion" ? `${safeTerminalText(row.key)}  ${safeTerminalText(row.label)}` : safeTerminalText(row.label);
-	return `  ${theme.fg(color, glyph)} ${text}`;
+	// A failed or stale step stays named as such even while it is the one being worked on.
+	const word = current && !step.word ? "now" : step.word;
+	const tail = word ? `  ${theme.fg(current && word === "now" ? "accent" : row.status === "proven" ? "dim" : step.color, word)}` : "";
+	return current ? `  ${theme.fg("accent", GOAL_CURRENT_MARK)} ${theme.fg("accent", text)}${tail}` : `  ${theme.fg(step.color, GOAL_STEP_MARK)} ${row.status === "proven" ? theme.fg("dim", text) : text}${tail}`;
 }
 
 /**
  * The header, then every row that fits. When they do not fit, open rows come first,
- * proven rows fold into one "✓ N done" line, and what is left becomes "↓ N more open".
+ * proven rows fold into one "● N done" line, and what is left becomes "↓ N more open".
  */
 export function renderGoalChecklist(view: GoalViewModel, width: number, maxRows: number, theme: ThemeLike, metrics: TextMetrics): string[] {
 	const w = Math.max(0, Math.floor(width)), budget = Math.max(0, Math.floor(maxRows));
@@ -97,10 +108,11 @@ export function renderGoalChecklist(view: GoalViewModel, width: number, maxRows:
 	if (view.status === "achieved" || room <= 0) return lines;
 	const open = view.rows.filter(row => row.status !== "proven");
 	const done = view.rows.length - open.length;
+	const current = goalCurrentStep(view), line = (row: GoalViewRow) => rowLine(row, theme, row.key === current);
 	let shown: string[];
-	if (view.rows.length <= room) shown = view.rows.map(row => rowLine(row, theme));
-	else if (open.length + (done ? 1 : 0) <= room) shown = [...(done ? [`  ${theme.fg("success", "✓")} ${done} done`] : []), ...open.map(row => rowLine(row, theme))];
+	if (view.rows.length <= room) shown = view.rows.map(line);
+	else if (open.length + (done ? 1 : 0) <= room) shown = [...(done ? [`  ${theme.fg("success", GOAL_STEP_MARK)} ${theme.fg("dim", `${done} done`)}`] : []), ...open.map(line)];
 	else if (room === 1) shown = [theme.fg("dim", `  ↓ ${open.length} open`)];
-	else shown = [...open.slice(0, room - 1).map(row => rowLine(row, theme)), theme.fg("dim", `  ↓ ${open.length - (room - 1)} more open`)];
+	else shown = [...open.slice(0, room - 1).map(line), theme.fg("dim", `  ↓ ${open.length - (room - 1)} more open`)];
 	return [...lines, ...shown.map(line => fit(line, w, metrics))];
 }
