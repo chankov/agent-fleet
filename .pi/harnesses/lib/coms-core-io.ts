@@ -59,6 +59,7 @@ export interface Envelope {
 
 export type InstructionTag = { version: 1; owner: { project: string; peer: string; sessionId: string; startedAt: string } };
 export interface PromptEnvelope extends Envelope {
+	delivery_version?: 1;
 	review_protocol?: "v1";
  instruction?: InstructionTag;
 	type: "prompt";
@@ -100,6 +101,8 @@ export interface Pong {
 }
 
 export interface PendingReply {
+	deliveryOwner?: string;
+	delivery_version?: 1;
 	review_protocol?: "v1";
 	resolve: (value: any) => void;
 	reject: (err: Error) => void;
@@ -113,6 +116,7 @@ export interface PendingReply {
 }
 
 export interface InboundContext {
+	delivery?: PromptEnvelope;
 	finalReviewRequested?: boolean;
 	review_protocol?: "v1";
 	msg_id: string;
@@ -128,6 +132,7 @@ export interface InboundContext {
 }
 
 export interface ComsIdentity {
+	delivery_version?: 1;
  baseProject?:string;
  targetId?:string;
 	session_id: string;
@@ -489,6 +494,8 @@ export function readOneLine(socket: net.Socket): Promise<string> {
 	});
 }
 
+export class PeerRefusal extends Error {}
+
 export function sendEnvelope(endpoint: string, envelope: Envelope | Pong | { type: string; msg_id?: string; [key: string]: any }, onLostAck?: (error: Error) => void): Promise<any> {
 	return new Promise((resolve, reject) => {
 		const socket = net.createConnection({ path: endpoint });
@@ -503,6 +510,7 @@ export function sendEnvelope(endpoint: string, envelope: Envelope | Pong | { typ
 				resolve(undefined);
 			} else reject(error);
 		};
+		if (onLostAck) socket.setTimeout(5000, () => fail(new Error("coms acknowledgment timed out")));
 		socket.once("error", fail);
 		socket.once("connect", async () => {
 			try {
@@ -512,7 +520,8 @@ export function sendEnvelope(endpoint: string, envelope: Envelope | Pong | { typ
 				try { socket.end(); } catch { /* ignore */ }
 				if (settled) return;
 				settled = true;
-				if (parsed?.type === "nack") reject(new Error(parsed.error || "nack"));
+				if (parsed?.type === "nack" && parsed.msg_id === envelope.msg_id) reject(new PeerRefusal(parsed.error || "nack"));
+				else if (parsed?.type === "nack") reject(new Error("uncorrelated refusal"));
 				else resolve(parsed);
 			} catch (error) {
 				fail(error instanceof Error ? error : new Error(String(error)));

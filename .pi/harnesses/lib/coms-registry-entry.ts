@@ -16,6 +16,7 @@
 // Erasable-TS; testable under node --test.
 
 export interface ComsRegistryEntry {
+ delivery_version?:1;
  targetId?:string;
 	session_id: string;
 	name: string;
@@ -50,6 +51,7 @@ export interface ComsRegistryEntry {
 // harness `identity` object; it is the source of every field the heartbeat is
 // not allowed to invent.
 export interface ComsIdentity {
+ delivery_version?:1;
  targetId?:string;
 	session_id: string;
 	name: string;
@@ -92,6 +94,7 @@ function count(value: number | null | undefined): number {
 // nothing on disk.
 export function buildLiveRegistryEntry(identity: ComsIdentity, live: LiveSnapshot): ComsRegistryEntry {
 	return {
+  ...(identity.delivery_version===1?{delivery_version:1 as const}:{}),
   ...(identity.targetId?{targetId:identity.targetId}:{}),
 		session_id: identity.session_id,
 		name: identity.name,

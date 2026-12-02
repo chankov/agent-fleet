@@ -226,6 +226,7 @@ export interface NativeDispatchDeps {
 		ctx: ExtensionContext,
 		inputArtifacts: DispatchInputArtifactPreview[],
 		scopeGlobs: string[],
+	expectedSession?: string,
 	): Promise<ComsDispatchResult | null>;
 	runDriftJudge(input: any, ctx: ExtensionContext): Promise<import("./drift-runtime.ts").DriftJudgeOutcome | { verdict: string; reason: string } | null>;
 	createDriftMonitor?(config: { scopeGlobs: string[]; allowGlobs: string[] }): import("./drift-runtime.ts").DriftMonitorLike;

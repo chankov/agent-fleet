@@ -84,7 +84,7 @@ async function run(dir: string, key: string): Promise<void> {
 			const text = await requestSubmissionDispatch(key, args, { task: command.fleetTask ?? null, worktreeIdentity: command.worktreeIdentity, ownerPid: process.pid }, tool);
 			if (cancelled()) throw Error("Durable request cancelled");
 			return text;
-		}) : undefined;
+		}, command.peerTools) : undefined;
 		if (read) registry.install(read);
 		if (research) registry.install(research);
 		if (dispatch) registry.install(dispatch);

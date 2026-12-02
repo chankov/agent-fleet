@@ -667,6 +667,7 @@
             ".pi/harnesses/agent-hub/proactive-snapshot-worker.mjs",
             ".pi/harnesses/agent-hub/proactive-snapshot.ts",
             ".pi/harnesses/agent-hub/proactive-types.ts",
+            ".pi/harnesses/lib/coms-delivery.ts",
             ".pi/harnesses/lib/damage-policy.ts",
             ".pi/harnesses/lib/peer-target.ts",
             ".pi/harnesses/lib/resource-closure.js",

@@ -203,3 +203,11 @@ Older releases used the ambiguous name-only path `~/.pi/coms/cli/<name>/`. If th
   Claude in the pane and the bridge keeps working.
 - **Fleet safety:** the bridge and skill never create or close panes; herdr driving
   stays with the Hub (see `.pi/damage-control-rules.yaml`).
+
+### Recovering a local peer message
+
+Pi and the Claude Code bridge advertise `journal-v1` for ordinary messages in the same project. The bridge runs with its normal external agent. The Durable Hub can use its registered `coms_list`, `coms_send` and `coms_get` tools when the peer capability is active. Older peers and cross-project delivery report `legacy`; a send requiring journaled delivery refuses those routes before submission.
+
+Fleet records the message and exact recipient before sending. The recipient claims it once, then records its result before notifying the sender. Reattach to the original Hub, use `coms_list` to find recent IDs and `coms_get` to read a result received while it was offline. Opening the Hub only observes these records.
+
+Use `/af-coms --resume <msg_id>` to deliver an unclaimed message to the original peer instance. A replacement with the same name cannot take it. Use `/af-coms --cancel <msg_id>` to cancel before the claim. After a claim the external process may already have acted. An interrupted or timed-out request stays on its original route with an unknown outcome until a correlated result is available. The protocol does not automatically start another executor. Human decisions continue through their authenticated channels; a delivery receipt is separate from Fleet review acceptance.

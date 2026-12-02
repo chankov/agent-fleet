@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import {registerFixturePeer,fixturePeerTurn} from './durable-coms.fixture.ts';
 import { groupFixture } from './durable-group.fixture.ts';
 import { canonicalExecutor, createNoProgressGuard } from './no-progress.ts';
 import { mkdtempSync, mkdirSync, appendFileSync, readFileSync, existsSync, readdirSync, rmSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
@@ -17,7 +18,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-replaced' | 'editor-overwritten' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'coms' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-replaced' | 'editor-overwritten' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -34,7 +35,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const approvalProbe = crash === 'editor-approval' || crash === 'editor-allow';
 	const editorProbe = approvalProbe || crash === 'editor-replaced' || crash === 'editor-overwritten' || crash === 'editor-permissions' || crash === 'editor-crash' || crash === 'editor-bridge';
 	const group = crash === 'parallel-group' ? groupFixture(agentDir) : undefined;
-	const dispatchProbe = !!group || editorProbe || recoverProbe || crash === 'a1-dispatch' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
+	const dispatchProbe = crash === "coms" || !!group || editorProbe || recoverProbe || crash === 'a1-dispatch' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
 	let artifact = a3 ? `${a3.id}.ts` : 'marker.ts';
 	let marker = a3 ? `SOURCE-${a3.id}` : 'SAFE-SOURCE-FIXTURE';
 	if (dispatchProbe) {
@@ -165,7 +166,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		if (res.destroyed) return;
 		res.writeHead(200, { "Content-Type": "text/event-stream" });
 		const recoveryAnalysis = recoverProbe && !reviewerWorker && blob.includes('externalEffects');
-		const delta = group ? await group.turn(number, toolNames.filter((name): name is string => typeof name === 'string'), messages) : recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : editorTurn ?? a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
+		const delta = crash === "coms" ? fixturePeerTurn(messages,number) : group ? await group.turn(number, toolNames.filter((name): name is string => typeof name === 'string'), messages) : recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : editorTurn ?? a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
 			index, id: `read-${index}`, type: "function", function: { name: "read", arguments: JSON.stringify({ path }) },
 		})) } : { role: "assistant", content: messages.at(-1)?.content === "terminal-tail-check" ? Array.from({length: 20}, (_, i) => `tail-line-${String(i).padStart(2, "0")}`).join("\n") + "\n\u001b]0;UNTRUSTED-TITLE\u0007tail-end" : `fixture-original-${number}`, // Enough hidden reasoning to cross Durable's default keep-recent budget, without padding the terminal history.
 			...(terminal && [2, 4].includes(number) ? { reasoning_content: "thinking ".repeat(14000) } : {}) });
@@ -375,6 +376,29 @@ globalThis.fetch = (input, init) => {
 				.map(name => JSON.parse(readFileSync(join(dirname(roleDir),name,'role-attempt.json'),'utf8')));
 			assert.deepEqual(workers.find(identity => identity.role === 'researcher')?.scope, ['marker.ts']);
 		}
+		return;
+	}
+
+	if (crash === 'coms') {
+		const submissions = await registerFixturePeer(t,join(dir,'.pi','coms'),'fixture-project',cwd);
+		const ui = open('--hub-backend','durable','--project','fixture-project');
+		const { details: { sessionId } } = await message(ui,'hub-durable-session');
+		await ui.rpc('prompt',{message:'Send a message through coms to reviewer, look up its reply and dispatch a read-only reviewer through coms.'});
+		await message(ui,'hub-durable-result','peer-fixture-finished');
+		const history = JSON.stringify(calls.at(-1)?.messages);
+		assert.match(history,/journal-v1/);
+		assert.match(history,/PEER-REPLY-77/);
+		assert.match(history,/EXTERNAL-REVIEW-77/);
+		const id = history.match(/msg_id ([A-Z0-9]+)/)?.[1];
+		assert.ok(id);
+		await ui.stop();
+		const restored = open('--hub-backend','durable','--project','fixture-project','--hub-durable-session',sessionId);
+		await message(restored,'hub-durable-session');
+		await restored.rpc('prompt',{message:'Through coms recover message '+id});
+		await message(restored,'hub-durable-result','reattached-peer-result');
+		const latest = (calls.at(-1)?.messages as any[]).filter(row=>row.role==='tool').at(-1);
+		assert.match(JSON.stringify(latest?.content),/PEER-REPLY-77/);
+		assert.equal(submissions(),2);
 		return;
 	}
 
@@ -1228,7 +1252,7 @@ globalThis.fetch = (input, init) => {
 	const observed = open("--hub-durable-session", sessionId);
 	await message(observed, "hub-durable-result", "fixture-original-4");
 	assert.equal(calls.length, 4, "one inference requesting tools and one consuming denials; no UI inference");
-	assert.deepEqual((calls[2].tools as any[]).map((t:any)=>t.function.name).sort(), ["read","spawn_research"]);
+	assert.deepEqual((calls[2].tools as any[]).map((t:any)=>t.function.name).sort(), ["dispatch_agent","read","set_task_tier","spawn_research"]);
 	const followUpContext = JSON.stringify(calls[3].messages);
 	assert.doesNotMatch(followUpContext, /SAFE-SOURCE-FIXTURE/);
 	assert.doesNotMatch(followUpContext, /NEVER-TRANSMIT-FIXTURE/);

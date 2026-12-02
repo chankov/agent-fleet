@@ -18,6 +18,7 @@
     ".pi/harnesses/lib/damage-policy.ts",
     ".pi/harnesses/lib/safe-source-read.js",
     ".pi/agent-fleet/scripts/claude-code-preflight.ts",
+    ".pi/harnesses/lib/coms-delivery.ts",
     ".pi/agent-fleet/scripts/coms-claude-bridge.ts",
     ".pi/agent-fleet/scripts/coms-cli.ts",
     ".pi/agent-fleet/scripts/coms-hermes-bridge.ts",

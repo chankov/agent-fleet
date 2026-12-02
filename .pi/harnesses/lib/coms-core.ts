@@ -1,3 +1,4 @@
+import {deliveryJournal} from './coms-delivery.ts';
 import { parseReview, reviewInstructions } from "./coms-review.ts";
 import {publishFleetSourceEvent,fleetSourceDigest} from './fleet-event-source.ts';
 import {SessionResponseReader} from './coms-response-read.ts';
@@ -40,6 +41,7 @@ import {
 	readFrontmatterFromArgv,
 	removeRegistryEntry,
 	resolveUniqueName,
+	PeerRefusal,
 	sendEnvelope,
 	ulid,
 	writeRegistryAtomic,
@@ -64,6 +66,8 @@ export interface ComsListParams {
 }
 
 export interface ComsSendParams {
+	require_delivery_v1?: boolean;
+	expected_session?: string;
 	review_protocol?: "v1";
 	target: string;
 	prompt: string;
@@ -75,6 +79,8 @@ export interface ComsSendParams {
 }
 
 export interface ComsSendResult {
+	delivery?: "journal-v1" | "legacy";
+	cancelDelivery?: () => void;
 	msg_id: string;
 	target: string;
 	target_session: string;
@@ -83,6 +89,7 @@ export interface ComsSendResult {
 }
 
 export interface ComsListResult {
+	deliveries?: { id: string; state: string }[];
 	agents: Array<{
 		name: string;
 		session_id: string;
@@ -91,6 +98,7 @@ export interface ComsListResult {
 		cwd: string;
 		project: string;
 		alive: boolean;
+		delivery: "journal-v1"|"legacy";
 		context_used_pct: number | null;
 		pane_id: string | null;
 		status: PeerStatus | null;
@@ -106,6 +114,7 @@ export interface CreateComsPeerDeps {
 	pi: ExtensionAPI;
 	getContext: () => ExtensionContext | null;
 	onPeersChanged?: () => void;
+	getDeliveryOwner?: () => string | undefined;
 	acceptInbound?: () => string | null;
  instructionReceipts?: boolean;
 	handleCustomEnvelope?: (socket: net.Socket, envelope: any) => boolean;
@@ -144,6 +153,14 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 	let identity: ComsIdentity | null = null;
 	// Why a requested read-only declaration was withheld (null when it was not
 	// requested or was granted). The entry point surfaces it as a warning.
+	let journalOwner = "";
+	function bindDeliveryOwner(ctx: ExtensionContext) {
+		if (!identity) return;
+		const session = deps.getDeliveryOwner?.() ?? ctx.sessionManager?.getSessionId?.() ?? identity.session_id;
+		journalOwner = JSON.stringify([fs.realpathSync(ctx.cwd), session]);
+	}
+
+	const journal = () => deliveryJournal(COMS_DIR,identity!.project);
 	let readOnlyRefusal: string | null = null;
 	let currentInbound: InboundContext | null = null;
 	let server: net.Server | null = null;
@@ -249,7 +266,14 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 			nack(socket, envelope.msg_id, "hops exceeded");
 			return;
 		}
+		if (envelope.delivery_version !== undefined || journal().known(envelope.msg_id)) {
+			if (native || !identity) { nack(socket,envelope.msg_id,'incompatible delivery'); return; }
+			const admission = journal().admission(identity,envelope);
+			if (admission==='refused') { nack(socket,envelope.msg_id,'delivery contract mismatch'); return; }
+			if (admission==='duplicate' || inboundQueue.has(envelope.msg_id)) { ack(socket,envelope.msg_id); return; }
+		}
 		const inbound: InboundContext = {
+			...(envelope.delivery_version ? {delivery:envelope} : {}),
 			msg_id: envelope.msg_id,
 			hops: envelope.hops,
 			sender_endpoint: envelope.sender_endpoint,
@@ -276,6 +300,11 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		if (dispatchPaused) return;
 		const inbound = nextInboundForDispatch(inboundQueue.values(), turnState, currentInbound !== null);
 		if (!inbound) return;
+		if (inbound.delivery && !inbound.finalReviewRequested && (!identity || journal().claim(identity,inbound.delivery)!=='claimed')) {
+			inboundQueue.delete(inbound.msg_id);
+			queueMicrotask(dispatchNextInbound);
+			return;
+		}
 		currentInbound = inbound;
 		try {
 			pi.sendMessage({
@@ -293,6 +322,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 			currentInbound = null;
 			audit({ event: "inbound_delivery_failed", msg_id: inbound.msg_id, reason });
 			if (identity) {
+    if (inbound.delivery) journal().finish(identity,inbound.msg_id,{response:null,error:'peer agent could not start the queued turn'});
     const receipt=terminalFor(inbound,null,'peer agent could not start the queued turn');
 				void sendEnvelope(inbound.sender_endpoint, {
      ...(inbound.instruction ? {instruction:{version:1 as const,owner:ownerOf(identity),receipt:receipt??null}} : {}),
@@ -307,6 +337,16 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		}
 	}
 
+	function settleJournalReply(id: string, pending: PendingReply) {
+		if (!pending.deliveryOwner) return false;
+		if (pending.result) return true;
+		const receipt = journal().observe(pending.deliveryOwner, id);
+		if (receipt?.status !== 'complete') return false;
+		pending.result = {response: receipt.response, error: receipt.error};
+		pending.resolve(pending.result);
+		return true;
+	}
+
 	function handleResponse(socket: net.Socket, envelope: ResponseEnvelope): void {
 		const pending = pendingReplies.get(envelope.msg_id);
 		if (pending) {
@@ -318,6 +358,11 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 					actual_session: envelope.sender_session,
 				});
 				nack(socket, envelope.msg_id, "response sender mismatch");
+				return;
+			}
+			if (pending.delivery_version) {
+				if (settleJournalReply(envelope.msg_id, pending)) ack(socket, envelope.msg_id);
+				else nack(socket, envelope.msg_id, 'no terminal delivery record');
 				return;
 			}
 			if (pending.review_protocol === "v1") {
@@ -449,7 +494,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 	}
 
 	async function connect(options: ConnectComsOptions): Promise<ComsIdentity> {
-		if (identity) return identity;
+		if (identity) { bindDeliveryOwner(options.ctx); return identity; }
 		shuttingDown = false;
 		const flags = readCliFlags(pi);
 		const frontmatter = readFrontmatterFromArgv(process.argv);
@@ -498,7 +543,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		// require heartbeat_at; waiting for keepalive otherwise exposes ENTRY_INVALID.
 		const entry: RegistryEntry = buildLiveRegistryEntry({
 			...(scopedProject ? { targetId: roots!.targetId } : {}),
-			session_id: sessionId, name, purpose, model, color,
+			delivery_version: 1, session_id: sessionId, name, purpose, model, color,
 			endpoint, cwd, started_at: startedAt, explicit: flags.explicit === true,
 			...(readOnly ? { read_only: true } : {}),
 		}, { now: nowIso(), pid: process.pid, contextUsedPct, queueDepth: waitingInboundCount() });
@@ -510,13 +555,14 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 			throw new ComsConnectError("registry", error);
 		}
 		identity = {
-			session_id: sessionId, name, purpose, color, project, explicit: flags.explicit === true,
+			delivery_version: 1, session_id: sessionId, name, purpose, color, project, explicit: flags.explicit === true,
    ...(scopedProject?{baseProject:scopedProject.baseProject,targetId:roots!.targetId}:{}),
 			cwd, model, endpoint, registryFile, started_at: startedAt,
 			...(readOnly ? { read_only: true } : {}),
 		};
 		scope.includeExplicit = false;
 		scope.displayProject = project;
+		bindDeliveryOwner(options.ctx);
 		audit({ event: "boot", session_id: sessionId, name, project, ...(flags.readOnly ? { read_only: readOnly } : {}) });
 		if (readOnlyRefusal) audit({ event: "read_only_refused", session_id: sessionId, reason: readOnlyRefusal });
 
@@ -538,6 +584,12 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		}
 		keepaliveTimer = setInterval(() => {
 			if (!identity) return;
+			// A committed reply may outlive either side of the response socket.
+			for (const [id, pending] of pendingReplies) {
+				if (pending.deliveryOwner && !pending.result) {
+					try { settleJournalReply(id, pending); } catch { /* retry observation on the next heartbeat */ }
+				}
+			}
 			const missing = !fs.existsSync(identity.registryFile);
 			writeLiveRegistry();
 			if (missing) {
@@ -582,12 +634,12 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 			const pong = result.status === "fulfilled" ? result.value : null;
 			return {
 				name: item.entry.name, session_id: item.entry.session_id, purpose: item.entry.purpose,
-				model: item.entry.model, cwd: item.entry.cwd, project: item.project, alive: pong !== null,
+				delivery: item.entry.delivery_version===1 && item.project===identity!.project ? "journal-v1" as const : "legacy" as const, model: item.entry.model, cwd: item.entry.cwd, project: item.project, alive: pong !== null,
 				context_used_pct: pong?.context_used_pct ?? null, pane_id: pong?.pane_id ?? null,
 				status: pong?.status ?? "booting", queue_depth: pong?.queue_depth ?? null, color: item.entry.color,
 			};
 		});
-		return { agents, project: scopeProject, scoped: true, widenRequested: widened };
+		return { agents, deliveries: journal().recent(journalOwner), project: scopeProject, scoped: true, widenRequested: widened };
 	}
 
 	async function send(params: ComsSendParams, auditExtra: Record<string, unknown> = {}): Promise<ComsSendResult> {
@@ -599,11 +651,16 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		}
 		const hops = currentInbound ? currentInbound.hops + 1 : 0;
 		if (hops >= MAX_HOPS) throw new Error(`coms: hop limit reached (${hops} >= ${MAX_HOPS})`);
+		if (params.expected_session && target.session_id!==params.expected_session) throw Error('coms peer epoch changed before send');
+		const durable = target.delivery_version===1 && (scope.displayProject===identity.project || (scope.displayProject==="*" && pruneDeadEntries(identity.project).some(entry => entry.session_id===target.session_id && entry.endpoint===target.endpoint)));
+		if (params.require_delivery_v1 && !durable) throw Error('coms peer supports legacy delivery only');
 		const msgId = ulid();
+		const owner = journalOwner;
 		let resolve!: PendingReply["resolve"];
 		let reject!: PendingReply["reject"];
 		const promise = new Promise<{ response?: any; error?: string | null }>((res, rej) => { resolve = res; reject = rej; });
 		pendingReplies.set(msgId, {
+			...(durable ? {delivery_version:1 as const, deliveryOwner:owner} : {}),
 			review_protocol: params.review_protocol,
 			resolve,
 			reject,
@@ -614,32 +671,67 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 			target_endpoint: target.endpoint,
 			created_at: nowIso(),
 		});
+		let prepared = false;
 		try {
-			await sendEnvelope(target.endpoint, {
+			const envelope: PromptEnvelope = {
+				...(durable ? {delivery_version:1 as const} : {}),
 				type: "prompt", msg_id: msgId, sender_session: identity.session_id, sender_endpoint: identity.endpoint,
 				sender_name: identity.name, sender_cwd: identity.cwd, hops, timestamp: nowIso(), review_protocol: params.review_protocol,
 				prompt: params.prompt + (params.review_protocol === "v1" ? reviewInstructions(msgId) : ""),
 				conversation_id: params.conversation_id ?? null, response_schema: params.response_schema ?? null,
 				reply_timeout_ms: params.reply_timeout_ms ?? null,
-			} as PromptEnvelope, params.await_reply_on_lost_ack ? () => audit({ event: "outbound_ack_unknown", msg_id: msgId }) : undefined);
+			};
+			if (durable) {
+				journal().prepare(owner, target, envelope);
+				prepared = true;
+				audit({event:'outbound_prepared',msg_id:msgId,target:target.name,target_session:target.session_id});
+			}
+			await sendEnvelope(target.endpoint,envelope, durable || params.await_reply_on_lost_ack ? () => audit({ event: "outbound_ack_unknown", msg_id: msgId }) : undefined);
 		} catch (error) {
-			pendingReplies.delete(msgId);
-			throw error;
+			// A prepared message stays on this route even when the socket outcome is unknown.
+			let refused = false;
+			if (prepared && error instanceof PeerRefusal) {
+				try { refused = journal().cancel(owner, msgId); } catch { /* retain ambiguous delivery */ }
+			}
+			if (!prepared || refused) {
+				pendingReplies.delete(msgId);
+				throw error;
+			}
 		}
 		audit({ event: "outbound_prompt", msg_id: msgId, target: target.name, hops, ...auditExtra });
-		return { msg_id: msgId, target: target.name, target_session: target.session_id, hops, promise };
+		const cancelDelivery = durable ? () => {
+			const pending = pendingReplies.get(msgId);
+			if (journal().cancel(owner, msgId, true) && pending) settleJournalReply(msgId, pending);
+		} : undefined;
+		return { delivery: durable ? 'journal-v1' : 'legacy', cancelDelivery, msg_id: msgId, target: target.name, target_session: target.session_id, hops, promise };
+	}
+
+	function observedDelivery(msgId:string) {
+		return identity ? journal().observe(journalOwner,msgId) : undefined;
 	}
 
 	function get(msgId: string): { status: "pending" | "complete" | "error"; response?: any; error?: string | null } {
+		const saved = observedDelivery(msgId);
+		if (saved) return saved;
 		const entry = pendingReplies.get(msgId);
-		if (!entry) return { status: "error", error: "unknown msg_id" };
+		if (!entry || entry.delivery_version) return { status: "error", error: "unknown msg_id" };
 		if (!entry.result) return { status: "pending" };
 		return { status: "complete", response: entry.result.response, error: entry.result.error ?? null };
 	}
 
 	async function awaitReply(msgId: string, timeoutMs = TIMEOUT_MS): Promise<{ status: "pending" | "complete" | "error"; response?: any; error?: string | null }> {
+		const saved = observedDelivery(msgId);
+		if (saved) {
+			const deadline=Date.now()+timeoutMs;
+			let result=saved;
+			while (result.status==='pending' && Date.now()<deadline && !shuttingDown) {
+				await new Promise(resolve=>setTimeout(resolve,Math.min(200,Math.max(0,deadline-Date.now()))));
+				result=observedDelivery(msgId) ?? result;
+			}
+			return result.status === "pending" ? {status:"pending"} : result.error ? {status:"error",error:result.error} : {status:"complete",response:result.response};
+		}
 		const entry = pendingReplies.get(msgId);
-		if (!entry) return { status: "error", error: "unknown msg_id" };
+		if (!entry || entry.delivery_version) return { status: "error", error: "unknown msg_id" };
 		const timeout = new Promise<{ error: "timeout" }>(resolve => {
 			const timer = setTimeout(() => resolve({ error: "timeout" }), timeoutMs);
 			try { (timer as any).unref?.(); } catch { /* ignore */ }
@@ -714,6 +806,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		let { response, error, sourceEntryId } = responseForInbound(ctx, inbound);
 		if (inbound.review_protocol === "v1" && !inbound.instruction && !error) {
 			const frame = parseReview(response, inbound.msg_id);
+			if (frame.report && inbound.delivery) response = frame.report;
 			if (frame.reason) {
 				if (!inbound.finalReviewRequested) {
 					inbound.finalReviewRequested = true;
@@ -723,6 +816,9 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 				response = null;
 				error = `Review ended without a correlated final frame (${frame.reason}).`;
 			}
+		}
+		if (inbound.delivery) {
+			journal().finish(identity, inbound.msg_id, {response, error});
 		}
   const receipt=terminalFor(inbound,response,error,sourceEntryId);
 		try {
@@ -770,6 +866,32 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 	}
 
 	async function updateScope(args: string, ctx?: ExtensionContext): Promise<void> {
+		const deliveryAction = args.trim().match(/^--(resume|cancel) (\S+)$/);
+		if (identity && deliveryAction) {
+			const [, action, id] = deliveryAction;
+			const records = journal();
+			const receipt = records.observe(journalOwner, id);
+			let notice = "Unknown message in this session.";
+			if (receipt) {
+				if (action === 'cancel') {
+					const cancelled = records.cancel(journalOwner, id, true);
+					const pending = pendingReplies.get(id);
+					if (cancelled && pending) settleJournalReply(id, pending);
+					notice = cancelled ? 'Cancelled before external submission.' :
+						receipt.status === 'complete' ? 'Message already settled.' : 'Already claimed. External outcome remains pending on the original route.';
+				} else if (receipt.deliveryState === 'prepared') {
+					const saved = records.prepared(journalOwner).find(row => row.message.msg_id === id);
+					const peer = saved && peersInScope().find(p => p.session_id === saved.epoch[0] && p.endpoint === saved.epoch[1] && p.started_at === saved.epoch[2] && p.delivery_version === 1);
+					notice = 'Original peer unavailable. Message retained.';
+					if (saved && peer) {
+						await sendEnvelope(peer.endpoint, saved.message, () => {});
+						notice = 'Requested delivery on the original route. Use coms_get to observe the outcome.';
+					}
+				} else notice = 'Message already claimed or settled. Use coms_get to observe the outcome.';
+			}
+			ctx?.ui.notify(notice,'info');
+			return;
+		}
 		if (args.includes("--all")) {
 			scope.includeExplicit = !scope.includeExplicit;
 			try { ctx?.ui.notify(`coms: include_explicit = ${scope.includeExplicit}`, "info"); } catch { /* ignore */ }
@@ -800,7 +922,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 	}
 
 	return {
-		connect, send, list, get, await: awaitReply, refresh, respond, settleTurn, dispatchQueued, shutdown,
+		connect, bindDeliveryOwner, send, list, get, await: awaitReply, refresh, respond, settleTurn, dispatchQueued, shutdown,
 		activeInstructionId, setTurnState, updateScope, writeLiveRegistry, ping, peersInScope, resolveTarget,
 		peerCards, pendingReplies, inboundQueue, scope,
 		get identity() { return identity; },

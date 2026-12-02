@@ -1,3 +1,4 @@
+import type { SubmissionDispatchTool } from './durable-read-channel.ts';
 import { randomUUID } from 'node:crypto';
 import { runToolCall } from '@earendil-works/pi-agent-core';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
@@ -69,7 +70,7 @@ export function createSubmissionResearch(session: AgentSession, lifetime: AbortS
 }
 
 /** Run the live registered dispatch with SDK validation and hooks, retaining its structured result. */
-export function createSubmissionRoleResult(session: AgentSession, lifetime: AbortSignal, toolName: 'dispatch_agent' | 'spawn_research' | 'set_task_tier' = 'dispatch_agent') {
+export function createSubmissionRoleResult(session: AgentSession, lifetime: AbortSignal, toolName: SubmissionDispatchTool | 'spawn_research' = 'dispatch_agent') {
  return async (args: Record<string, unknown>, owner: DurableLocalRoleCall, preExecute?: () => boolean) => {
   if (!owner.admit()) throw Error('Guarded dispatch unavailable');
   const signal = AbortSignal.any([lifetime, owner.signal]);
@@ -103,10 +104,8 @@ export function createSubmissionRoleResult(session: AgentSession, lifetime: Abor
 
 /** Host IPC still projects dispatch results to text. */
 export function createSubmissionDispatch(session: AgentSession, lifetime: AbortSignal) {
- const dispatch = createSubmissionRoleResult(session, lifetime);
- const classify = createSubmissionRoleResult(session, lifetime, 'set_task_tier');
- return async (args: Record<string, unknown>, owner: DurableLocalRoleCall, tool: 'dispatch_agent' | 'set_task_tier' = 'dispatch_agent') => {
-  const outcome = await (tool === 'set_task_tier' ? classify : dispatch)(args, owner);
+ return async (args: Record<string, unknown>, owner: DurableLocalRoleCall, tool: SubmissionDispatchTool = 'dispatch_agent') => {
+  const outcome = await createSubmissionRoleResult(session, lifetime, tool)(args, owner);
   const text = outcome.result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
   if (outcome.isError && !text) throw Error('Guarded dispatch denied or unavailable');
   return text;

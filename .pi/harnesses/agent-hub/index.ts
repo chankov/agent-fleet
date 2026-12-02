@@ -297,6 +297,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
  const refreshConnections=()=>{void codexControls.refresh();};
 	const coms = createComsPeer({
 		pi,
+		getDeliveryOwner: () => durable?.comsOwner,
 		getContext: () => currentCtx,
 		instructionReceipts: true,
 		onPeersChanged: () => refreshFleetUi(),
@@ -2314,6 +2315,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			// failure we degrade: comsReady stays false and the coms_* tools are withheld.
 			hubStateCtx.setCurrentContext(_ctx);
 			sessionSoloMode = pi.getFlag("solo") === true;
+			if (comsReady && !sessionSoloMode) coms.bindDeliveryOwner(_ctx);
 			if (!comsReady && !sessionSoloMode) {
 				try {
 					identity = await coms.connect({ ctx: _ctx, defaultNamePrefix: "hub", defaultPurpose: "agent-hub dispatcher" });

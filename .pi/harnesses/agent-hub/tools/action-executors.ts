@@ -1,3 +1,4 @@
+import {currentDurableLocalRole} from '../durable-local-role-context.ts';
 import type { PrivateProofUse } from '../private-config-review.ts';
 import { profilePeerGate } from '../policy/profile-runtime.ts';
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
@@ -52,7 +53,7 @@ export interface ActionExecutorDeps {
 	adoptReservedTaskId?(id: string, resetTaskWindow: () => void): void;
 	getIdentity(): unknown | null;
 	getComs(): any;
-	resolveTarget(target: string): { name: string; model?: string } | null;
+	resolveTarget(target: string): { name: string; session_id?: string; model?: string } | null;
 	appendMachineHandoffSections(brief: string): string;
 	markPeerAddressed(name: string): void;
 }
@@ -195,8 +196,9 @@ export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
 		if (!d.getIdentity()) return { content: [{ type: "text", text: "coms not initialised." }], details: { agents: [], project: null } };
 		const coms = d.getComs(); const result = await coms.list(params);
 		const notice = result.widenRequested ? `\n\n(Discovery is scoped to "${result.project}"${coms.scope.includeExplicit ? "" : ", explicit peers hidden"}. Widening to other projects or revealing --explicit peers is a human action via /af-coms --project <name> or /af-coms --all.)` : "";
-		const lines = result.agents.length === 0 ? "No peer agents in your pool." : result.agents.map((agent: any) => `${agent.alive ? "●" : "✗"} ${agent.name} (${agent.model})${agent.context_used_pct != null ? ` ${agent.context_used_pct}%` : " ?%"} [${agent.alive ? agent.status ?? "unknown" : "unreachable"}${agent.pane_id ? ` pane ${agent.pane_id}` : ""}]${agent.purpose ? ` — ${agent.purpose}` : ""}`).join("\n");
-		return { content: [{ type: "text", text: `${result.agents.length} peer(s) in pool (project ${result.project}):\n${lines}${notice}` }], details: result };
+		const lines = result.agents.length === 0 ? "No peer agents in your pool." : result.agents.map((agent: any) => `${agent.alive ? "●" : "✗"} ${agent.name} (${agent.model}, ${agent.delivery ?? "legacy"})${agent.context_used_pct != null ? ` ${agent.context_used_pct}%` : " ?%"} [${agent.alive ? agent.status ?? "unknown" : "unreachable"}${agent.pane_id ? ` pane ${agent.pane_id}` : ""}]${agent.purpose ? ` — ${agent.purpose}` : ""}`).join("\n");
+		const recent = (result.deliveries ?? []).map((item: {id:string;state:string}) => `${item.id} ${item.state}`).join("\n");
+		return { content: [{ type: "text", text: `${result.agents.length} peer(s) in pool (project ${result.project}):\n${lines}${notice}${recent ? "\nRecent messages:\n"+recent : ""}` }], details: result };
 	};
 	const executeComsSend: ToolExecutor<ComsSendParams> = async (_id, params) => {
 		const gate = d.processBlock?.() ?? processPreEffectGate(getProcessState(), "child", "");
@@ -209,12 +211,12 @@ export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
 		const pending = d.hubState.getPendingHandoff();
 		const authorized = !!(target && pending && pending.target === target.name && params.handoff_token === pending.token);
 		const prompt = authorized ? d.appendMachineHandoffSections(String(params.prompt || "")) : String(params.prompt || "");
-		const sent = await d.getComs().send({ target: params.target, prompt, conversation_id: params.conversation_id ?? null, response_schema: (params.response_schema as object | undefined) ?? null, reply_timeout_ms: params.reply_timeout_ms ?? null });
+		const sent = await d.getComs().send({ target: params.target, expected_session:target?.session_id, require_delivery_v1:!!currentDurableLocalRole(), prompt, conversation_id: params.conversation_id ?? null, response_schema: (params.response_schema as object | undefined) ?? null, reply_timeout_ms: params.reply_timeout_ms ?? null });
 		d.markPeerAddressed(sent.target); if (authorized) d.hubState.setPendingHandoff(null);
-		return { content: [{ type: "text", text: `coms_send → ${sent.target}\nmsg_id ${sent.msg_id}\nhops ${sent.hops}` }], details: { msg_id: sent.msg_id, target: sent.target, target_session: sent.target_session, hops: sent.hops } };
+		return { content: [{ type: "text", text: `coms_send → ${sent.target}\nmsg_id ${sent.msg_id}\nhops ${sent.hops}` }], details: { delivery: sent.delivery, msg_id: sent.msg_id, target: sent.target, target_session: sent.target_session, hops: sent.hops } };
 	};
 	const executeComsGet: ToolExecutor<ComsGetParams> = async (_id, params) => {
-		const result = d.getComs().get(params.msg_id); const text = result.status === "error" ? `coms_get: unknown msg_id ${params.msg_id}` : result.status === "pending" ? "coms_get: pending" : result.error ? `coms_get: error — ${result.error}` : `coms_get: complete\n${typeof result.response === "string" ? result.response : JSON.stringify(result.response, null, 2)}`;
+		const result = d.getComs().get(params.msg_id); const text = result.status === "error" ? `coms_get: unknown msg_id ${params.msg_id}` : result.status === "pending" ? `coms_get: pending${result.deliveryState ? " (" + result.deliveryState + ")" : ""}` : result.error ? `coms_get: error — ${result.error}` : `coms_get: complete\n${typeof result.response === "string" ? result.response : JSON.stringify(result.response, null, 2)}`;
 		return { content: [{ type: "text", text }], details: result };
 	};
 	const executeComsAwait: ToolExecutor<ComsAwaitParams> = async (_id, params) => {

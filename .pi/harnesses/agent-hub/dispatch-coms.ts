@@ -1,3 +1,4 @@
+import {currentDurableLocalRole} from './durable-local-role-context.ts';
 import { isReviewPersona } from "./run-budget.js";
 import { SPECIALIST_CLARIFICATION } from "../lib/clarification-policy.ts";
 import { profileService } from './policy/profile-runtime.ts';
@@ -108,13 +109,14 @@ async function dispatchViaComs(
 	ctx: ExtensionContext,
 	inputArtifacts: DispatchInputArtifactPreview[],
 	scopeGlobs: string[],
+	expectedSession?: string,
 ): Promise<ComsDispatchResult | null> {
  delete state.comsPeer;
  const binding=sessionRootsFromEnv();
  const targetCurrent=()=>{try{return sessionRootsFromEnv()?.targetId===binding?.targetId&&(!binding||validateSessionRoots(binding).targetId===binding.targetId);}catch{return false;}};
  const verified=(entry:RegistryEntry|null)=>{if(!targetCurrent())return false;if(binding?.mode!=='targeted')return true;try{const identity=deps.getIdentity();return entry?.targetId===binding.targetId&&identity?.targetId===binding.targetId&&typeof identity.baseProject==='string'&&identity.project===targetProject(identity.baseProject,binding)&&realpathSync(entry.cwd)===binding.executionRoot;}catch{return false;}};
 	const peer = deps.resolveTarget(peerName);
-	if (!peer || !deps.getIdentity() || !verified(peer)) {
+	if (!peer || (expectedSession && peer.session_id !== expectedSession) || !deps.getIdentity() || !verified(peer)) {
 		if (allowNativeFallback) return null;
 		return { output: `coms dispatch failed: peer "${peerName}" left the pool (fallback: none).`, exitCode: 1, elapsed: 0 };
 	}
@@ -143,7 +145,7 @@ ${buildDeliverableProtocol(agentKey, runNumber, deps.safePathWithin(deps.getSess
 	let sent: ComsSendResult;
 	try {
 		sent = await deps.send({
-			target: peer.name,
+			target: peer.name, expected_session:peer.session_id, require_delivery_v1:!!currentDurableLocalRole(),
 			...(isReviewPersona(state.def.name) ? { review_protocol: "v1" as const } : {}),
 			prompt,
 			conversation_id: null,
@@ -167,7 +169,7 @@ ${buildDeliverableProtocol(agentKey, runNumber, deps.safePathWithin(deps.getSess
 	});
 	let abandoned = false;
 	const abortPromise = new Promise<{ error: string }>(resolve => {
-		state.comsAbort = () => { abandoned = true; resolve({ error: "abandoned" }); };
+		state.comsAbort = () => { sent.cancelDelivery?.(); abandoned = true; resolve({ error: "abandoned" }); };
 	});
 	const outcome = await Promise.race([entry.promise, abortPromise, timeoutPromise]);
 	state.comsAbort = undefined;
@@ -277,7 +279,8 @@ export function createDispatchComs(deps: DispatchComsDeps) {
 			ctx: ExtensionContext,
 			inputArtifacts: DispatchInputArtifactPreview[],
 			scopeGlobs: string[],
-		) => dispatchViaComs(deps, state, task, peerName, timeoutMs, allowNativeFallback, ctx, inputArtifacts, scopeGlobs),
+			expectedSession?: string,
+		) => dispatchViaComs(deps, state, task, peerName, timeoutMs, allowNativeFallback, ctx, inputArtifacts, scopeGlobs, expectedSession),
 		runDriftJudge: (input: DriftJudgeInput, ctx: ExtensionContext) => runDriftJudge(deps, input, ctx),
 		runReturnExtraction: (returnPath: string, assertionIds: string[], _ctx?: ExtensionContext) => runReturnExtraction(deps, returnPath, assertionIds),
 	};

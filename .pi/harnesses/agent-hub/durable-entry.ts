@@ -314,6 +314,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		const evidenceSessionDir = getEvidenceSessionDir?.();
 		const command: HubDurableCommand = {
 			requestId, content, compact, journalSessionId:ctx.sessionManager.getSessionId(), fleetTask: compact ? undefined : getFleetTask?.(), inputDigest: digest(JSON.stringify(content)),
+			peerTools: !!grant && ["coms_list", "coms_send", "coms_get"].every(name => pi.getActiveTools().includes(name)),
 			model: { provider: ctx.model.provider, modelId: ctx.model.id },
 			thinkingLevel: pi.getThinkingLevel(),
 			display, admittedAt: Date.now(), worktreeIdentity: worktreeIdentity(ctx.cwd),
@@ -463,7 +464,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	});
 	let tuiTail: Promise<void> = Promise.resolve();
     let previousTuiReceipt: string | undefined;
-	return { api, async withRoleCommand<T>(next: ExtensionContext, ingress: NonNullable<DurableLocalRoleContext['ingress']>, input: string, run: (read: ReturnType<SubmissionReadFactory>, owner: DurableLocalRoleCall) => Promise<T>): Promise<T> {
+	return { api, get comsOwner() { return roleSession && JSON.stringify([roleSession.agentDirectory, roleSession.hubSession]); }, async withRoleCommand<T>(next: ExtensionContext, ingress: NonNullable<DurableLocalRoleContext['ingress']>, input: string, run: (read: ReturnType<SubmissionReadFactory>, owner: DurableLocalRoleCall) => Promise<T>): Promise<T> {
 		const attached = ctx, directory = dir, session = roleSession, task = getFleetTask?.();
 		const evidenceSessionDir = getEvidenceSessionDir?.();
 		if (!attached?.model || !directory || !session || !task || !grant || !persistBinding || !evidenceSessionDir || !isAbsolute(evidenceSessionDir) || next.cwd !== attached.cwd || next.sessionManager !== attached.sessionManager) throw Error('Durable command attachment unavailable');

@@ -1,3 +1,4 @@
+import {deliveryJournal, type DeliveryPeer} from '../../harnesses/lib/coms-delivery.ts';
 import { parseReview } from "../../harnesses/lib/coms-review.ts";
 import {sessionRootsFromEnv,projectForSession,executionRoot,targetEnvironment} from "../../harnesses/lib/workspace-context.ts";
 // .pi/agent-fleet/scripts/coms-claude-bridge.ts
@@ -40,6 +41,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+	COMS_DIR,
 	bindEndpoint,
 	ensureComsDirs,
 	isPromptEnvelope,
@@ -62,7 +64,7 @@ import {
 	type SenderIdentity,
 } from "./lib/coms-envelope.ts";
 import {
-	extractSentinelReply, extractPaneReview,
+	completionSentinel, extractSentinelReply, extractPaneReview,
 	formatPanePrompt,
 	idleWaitBudgetMs,
 	idleWaitDelayMs,
@@ -212,7 +214,7 @@ export function bridgeRegistryIdentity(reg: {
 	launchedArgv?: readonly string[] | null;
 }): ComsIdentity {
 	return {
-		session_id: reg.sessionId,
+		delivery_version: 1, session_id: reg.sessionId,
 		name: reg.name,
 		purpose: reg.purpose,
 		// A bridged pane is Claude Code by construction — there is no live ctx to
@@ -314,6 +316,7 @@ async function main(): Promise<void> {
 	});
  if(roots?.mode==='targeted')registryIdentity.targetId=roots.targetId;
 
+	const deliveries = deliveryJournal(COMS_DIR,project);
 	function registryEntry(): RegistryEntry {
 		return bridgeRegistryEntry(registryIdentity, {
 			now: nowIso(),
@@ -344,6 +347,22 @@ async function main(): Promise<void> {
 			if (isPromptEnvelope(env)) {
 				if (env.hops >= 5) {
 					writeNack(socket, env.msg_id, "hops exceeded");
+					return;
+				}
+				try {
+					if (env.delivery_version !== undefined || deliveries.known(env.msg_id)) {
+						const disposition = deliveries.admission(registryIdentity, env);
+						if (disposition === 'refused' || 'instruction' in env) {
+							writeNack(socket, env.msg_id, 'delivery contract mismatch');
+							return;
+						}
+						if (disposition === 'duplicate') {
+							writeAck(socket, env.msg_id);
+							return;
+						}
+					}
+				} catch {
+					writeNack(socket, env.msg_id, 'delivery journal unavailable');
 					return;
 				}
 				queue.push(env);
@@ -411,7 +430,9 @@ async function main(): Promise<void> {
 		if (!item) return;
 		const env = item.envelope;
 		try {
-   await respondToClaudePrompt(env, id, () => driveClaude(env, drivePorts), sendEnvelope);
+			await respondToClaudePrompt(env, id, () => driveClaude(env, drivePorts), sendEnvelope, console.error, {journal:deliveries, peer:registryIdentity});
+		} catch {
+			console.error('Delivery journal unavailable for ' + env.msg_id);
 		} finally {
 			queue.done();
 			void reportPresence();
@@ -479,14 +500,33 @@ export interface ClaudeDrivePorts {
 
 // The same emission path is used by the serial production pump and local tests.
 export async function respondToClaudePrompt(env: PromptEnvelope, identity: SenderIdentity,
- drive: () => Promise<string>, send: typeof sendEnvelope, log: (text: string) => void = console.error): Promise<void> {
- try { await send(env.sender_endpoint, makeResponseEnvelope(identity, env.msg_id, await drive())); }
- catch (err) {
-  const message = err instanceof Error ? err.message : String(err);
-  if (isReplyPendingError(err)) log(`coms-claude-bridge: ${env.msg_id} remains pending: ${message}`);
-  else { try { await send(env.sender_endpoint, makeResponseEnvelope(identity, env.msg_id, null, message)); }
-   catch { log(`coms-claude-bridge: could not deliver error for ${env.msg_id}: ${message}`); } }
- }
+ drive: () => Promise<string>, send: typeof sendEnvelope, log: (text: string) => void = console.error,
+ delivery?: {journal:ReturnType<typeof deliveryJournal>;peer:DeliveryPeer}): Promise<void> {
+	const journaled = env.delivery_version !== undefined;
+	if (journaled && (!delivery || delivery.journal.claim(delivery.peer, env) !== 'claimed')) return;
+	let response: unknown = null;
+	let error: string | null = null;
+	try {
+		response = await drive();
+		if (journaled && env.review_protocol === 'v1') {
+			const frame = parseReview(response, env.msg_id);
+			if (!frame.report) throw new ReplyPendingError('no correlated final review');
+			response = frame.report;
+		}
+	} catch (failure) {
+		const message = failure instanceof Error ? failure.message : String(failure);
+		if (isReplyPendingError(failure)) {
+			log(`coms-claude-bridge: ${env.msg_id} remains pending: ${message}`);
+			return;
+		}
+		error = message;
+	}
+	if (journaled && !delivery!.journal.finish(delivery!.peer, env.msg_id, {response, error})) return;
+	try {
+		await send(env.sender_endpoint, makeResponseEnvelope(identity, env.msg_id, response, error));
+	} catch {
+		log(`coms-claude-bridge: could not notify sender for ${env.msg_id}`);
+	}
 }
 
 class AmbiguousReviewWrapError extends Error {}
@@ -496,7 +536,8 @@ export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Pro
  const now = d.now ?? Date.now;
  const sleep = d.sleep ?? (async (ms: number) => { await new Promise(r => setTimeout(r, ms)); });
  const requestBoundary = `<<COMS_REQUEST:${env.msg_id}:${ulid()}>>`;
-		const sentinelMode = !d.hookSeen();
+		const taggedHook = env.delivery_version === 1 && env.review_protocol !== "v1";
+		const sentinelMode = taggedHook || !d.hookSeen();
 		// The caller's declared deadline wins over the bridge default (clamped).
 		// One absolute deadline covers BOTH idle waiting and the reply; otherwise a
 		// two-minute busy wait silently extends the caller's budget.
@@ -557,7 +598,12 @@ export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Pro
 						const rec = parseHookRecord(hook.raw);
 						if (rec) {
 							d.markHookSeen();
-							const result = checkReply(rec.text);
+							let text = rec.text;
+							if (taggedHook) {
+								const lines = text.trimEnd().split(/\r?\n/);
+								text = lines.pop() === completionSentinel(env.msg_id) ? lines.join("\n").trimEnd() : "";
+							}
+							const result = text ? checkReply(text) : undefined;
 							if (result !== undefined) return result;
 						}
 					}

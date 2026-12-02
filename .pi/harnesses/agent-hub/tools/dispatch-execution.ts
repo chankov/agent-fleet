@@ -737,7 +737,7 @@ export function createDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		let durableOwner: DurableLocalRoleCall | undefined;
 		try { durableOwner = durableLocalRoleForToolCall(id); }
 		catch { return refusal(d, requested, params.task, 'not_started', 'Durable role admission changed; no dispatch started.', 'not_started'); }
-		if (durableOwner && params.backend === 'coms') return refusal(d, requested, params.task, 'durable_bridge_unsupported', 'durable_bridge_unsupported: peer execution has no local Durable tool lease. Nothing started.', 'durable_bridge_unsupported');
+		if (durableOwner && params.backend === 'coms' && (!isReviewerRole(requested) || params.parallel || params.after?.length || durableOwner.ingress)) return refusal(d, requested, params.task, 'durable_bridge_unsupported', 'durable_bridge_unsupported: peer execution has no local Durable tool lease. Nothing started.', 'durable_bridge_unsupported');
 		let queue: { leave: () => void } | null = null;
 		if (params.after !== undefined) {
 			const names = assignments.dependencies(requested, params);
@@ -880,7 +880,7 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		signal?.addEventListener("abort", stopOnAbort, { once: true });
 		let settle: ReturnType<typeof beginDurableAssignment> | undefined;
 		try {
-			if (durableOwner) {
+			if (durableOwner && params.backend !== "coms") {
 				try {
 					settle = reserveAssignment(d, durableOwner, {
 						agent, role: isEditorRole(agent) ? 'editor' : 'reviewer', task: params.task,

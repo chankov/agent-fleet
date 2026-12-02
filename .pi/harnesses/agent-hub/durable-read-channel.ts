@@ -21,7 +21,8 @@ function researchArguments(value: unknown): Record<string, unknown> | undefined 
  }
  return args;
 }
-export type SubmissionDispatchTool = 'dispatch_agent' | 'set_task_tier';
+const peerArguments = { coms_list: [], coms_send: ['target','prompt'], coms_get: ['msg_id'] } as const;
+export type SubmissionDispatchTool = 'dispatch_agent' | 'set_task_tier' | keyof typeof peerArguments;
 export interface ResearchRequestOwner { task: unknown; worktreeIdentity: string; ownerPid: number }
 // Fleet may run a primary model and one fallback, each with its own deadline.
 // Leave time for startup and cleanup before expiring this transport lease.
@@ -47,7 +48,8 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
   if (!m || m.request !== request || typeof m.id !== 'string' || (m.expiresAt !== undefined && !Number.isSafeInteger(m.expiresAt)) || active.aborted) return;
   const researchCall = m.type === 'spawn_research';
   const classify = m.type === 'set_task_tier';
-  const dispatchCall = m.type === 'dispatch_agent' || classify;
+  const peerCall = Object.hasOwn(peerArguments, m.type);
+  const dispatchCall = m.type === 'dispatch_agent' || classify || peerCall;
   const args = researchCall ? researchArguments(m.arguments) : dispatchCall && m.arguments && typeof m.arguments === 'object' && !Array.isArray(m.arguments) ? m.arguments as Record<string, unknown> : undefined;
   if (m.type !== 'read' && !researchCall && !dispatchCall) return;
   if (m.type === 'read' && (typeof m.path !== 'string' || m.expiresAt === undefined)) return;
@@ -73,6 +75,7 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
     if (remaining > 0) {
      if (researchCall || dispatchCall) {
       const signal = AbortSignal.any([active, AbortSignal.timeout(remaining)]);
+      if (peerCall && Object.keys(args!).some(key => !(peerArguments[m.type as keyof typeof peerArguments] as readonly string[]).includes(key))) throw Error('Unexpected peer tool parameter');
       if (classify && Object.keys(args!).some(key => !['tier', 'risk', 'reason'].includes(key))) throw Error('Durable classification cannot change task or scope');
       text = dispatchCall ? await dispatch!(args!, expiresAt, meta, signal, m.type) : await research!(args!, expiresAt, meta, signal);
       if (signal.aborted || Date.now() >= expiresAt) text = undefined;

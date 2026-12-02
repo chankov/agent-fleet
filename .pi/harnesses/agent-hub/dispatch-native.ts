@@ -161,7 +161,7 @@ async function routeDispatch(run: NativeRunBase, requestedBackend: NativeBackend
 		if (gate) return run.finishRun(gate.message, 1);
 		if (requestedBackend === "coms") return run.finishRun("Confirmation-required stage production needs a guarded native child; coms has no exact effect binding.", 1);
 	}
-	const forceNative = !!currentDurableLocalRole() || (readOnlyRole && !inspection) || run.access?.reviewMode === "run-checks" || confirmationRequired || isolationRequired || (run.activeProfileSnapshot ? profileForcesNativePeers(run.activeProfileSnapshot) : false);
+	const forceNative = (!!currentDurableLocalRole() && requestedBackend !== "coms") || (readOnlyRole && !inspection) || run.access?.reviewMode === "run-checks" || confirmationRequired || isolationRequired || (run.activeProfileSnapshot ? profileForcesNativePeers(run.activeProfileSnapshot) : false);
 	if (isolationRequired && requestedBackend === "coms") return run.finishRun("Write isolation is native-only; coms dispatch refused because remote isolation cannot be claimed.", 1);
 	if (forceNative && requestedBackend === 'coms') return run.finishRun('Active model profile requires native execution; coms dispatch refused.', 1);
 	const dispatchPolicy = forceNative ? { default: 'native', grace_s: 0, substitutions: {} } : deps.getDispatchPolicy();
@@ -213,7 +213,7 @@ async function routeDispatch(run: NativeRunBase, requestedBackend: NativeBackend
 			void deps.registerMonitorWaitOnly(monitorKey, state);
 			const allowNativeFallback = !route.explicit && (policyRoute(dispatchPolicy, personaKey)?.fallback ?? "native") !== "none";
 			const timeoutMs = route.timeout_s ? route.timeout_s * 1000 : TIMEOUT_MS;
-			const comsResult = await deps.dispatchViaComs(state, task, route.peerName, timeoutMs, allowNativeFallback, ctx, inputArtifacts, scopeGlobs);
+			const comsResult = await deps.dispatchViaComs(state, task, route.peerName, timeoutMs, allowNativeFallback, ctx, inputArtifacts, scopeGlobs, peer?.session_id);
 			if (comsResult) {
 				histEntry.name = `${deps.displayName(state.def.name)} (coms)`;
 				return run.finishRun(comsResult.output, comsResult.exitCode, {

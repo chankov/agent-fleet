@@ -1,3 +1,4 @@
+import type { SubmissionDispatchTool } from './durable-read-channel.ts';
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
 
@@ -28,7 +29,7 @@ export function createDurableResearchExtension(researchThroughSession: (args: Re
 }
 
 /** Forwards one dispatch_agent call. The registered Fleet tool owns schema checks and effects. */
-export function createDurableDispatchExtension(dispatchThroughSession: (args: Record<string, unknown>, tool: "dispatch_agent" | "set_task_tier") => Promise<string>) {
+export function createDurableDispatchExtension(dispatchThroughSession: (args: Record<string, unknown>, tool: SubmissionDispatchTool) => Promise<string>, peerTools = false) {
 	const dispatch = defineTool({
 		name: "dispatch_agent",
 		description: "Forward one call to the attached Fleet session's registered dispatch_agent tool. Do not claim a worker started before this tool returns.",
@@ -47,5 +48,17 @@ export function createDurableDispatchExtension(dispatchThroughSession: (args: Re
 		parameters: obj({ tier: str(), risk: opt(str()), reason: opt(str()) }),
 		execute: async args => ({ output: [{ type: "text", text: await dispatchThroughSession(args, "set_task_tier") }] }),
 	});
-	return defineExtension({ name: "fleet-dispatch-agent", tools: [dispatch, classify] });
+	const list = defineTool({
+		name: "coms_list", description: "List peers and their supported delivery protocol.", parameters: obj({}),
+		execute: async args => ({ output: [{ type: "text", text: await dispatchThroughSession(args, "coms_list") }] }),
+	});
+	const send = defineTool({
+		name: "coms_send", description: "Send an ordinary message to a journal-capable peer in the current pool.", parameters: obj({ target: str(), prompt: str() }),
+		execute: async args => ({ output: [{ type: "text", text: await dispatchThroughSession(args, "coms_send") }] }),
+	});
+	const get = defineTool({
+		name: "coms_get", description: "Look up the original message by ID, including after reattachment.", parameters: obj({ msg_id: str() }),
+		execute: async args => ({ output: [{ type: "text", text: await dispatchThroughSession(args, "coms_get") }] }),
+	});
+	return defineExtension({ name: "fleet-dispatch-agent", tools: peerTools ? [dispatch, classify, list, send, get] : [dispatch, classify] });
 }

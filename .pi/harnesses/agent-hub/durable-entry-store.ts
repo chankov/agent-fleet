@@ -6,6 +6,7 @@ import type { ModelThinkingLevel, UserMessage, Usage } from "@earendil-works/pi-
 import type { UsageState } from "@earendil-works/pi-durable";
 
 export interface HubDurableCommand {
+	peerTools?: boolean;
 	requestId: string;
 	journalSessionId?: string;
 	fleetJournalFile?: string;
