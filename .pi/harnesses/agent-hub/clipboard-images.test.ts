@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { attachClipboardImages, clipboardImagePaths } from './clipboard-images.ts';
-import { RESULT_LABEL, resultRule } from './durable-entry.ts';
+import { agentOf, labelRule, resultLabel, sendLabel } from './durable-entry.ts';
 import { visibleWidth } from '@earendil-works/pi-tui';
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
@@ -41,10 +41,22 @@ test('only Pi clipboard image files are attached; anything else stays as typed',
 	assert.equal(existsSync(join(root, 'clipboard')), false);
 });
 
-test('the result rule spans the width and ends with the agent name', () => {
-	const line = resultRule(40, RESULT_LABEL);
-	assert.equal(line.length, 40);
-	assert.ok(line.startsWith('─'));
-	assert.ok(line.endsWith(`${RESULT_LABEL} ──`));
-	assert.ok(visibleWidth(resultRule(5, RESULT_LABEL)) <= 5, 'a narrow terminal never overflows');
+test('a result rule starts with the agent name; a sent message ends with it', () => {
+	const result = labelRule(40, resultLabel(), 'left');
+	assert.equal(result.length, 40);
+	assert.ok(result.startsWith('── Operator Result ─'));
+	assert.ok(result.endsWith('─'));
+	const sent = labelRule(40, sendLabel(), 'right');
+	assert.equal(sent.length, 40);
+	assert.ok(sent.startsWith('─'));
+	assert.ok(sent.endsWith(' To Operator ──'));
+	for (const align of ['left', 'right'] as const) assert.ok(visibleWidth(labelRule(5, resultLabel(), align)) <= 5, 'a narrow terminal never overflows');
+});
+
+test('the label names the agent in the message, or the operator', () => {
+	assert.equal(agentOf(undefined), 'Operator');
+	assert.equal(agentOf({ requestId: 'r' }), 'Operator');
+	assert.equal(agentOf({ agent: '  ' }), 'Operator');
+	assert.equal(resultLabel(agentOf({ agent: 'Reviewer' })), 'Reviewer Result');
+	assert.equal(sendLabel(agentOf({ agent: 'Re\u001b[31mviewer\n' })), 'To Re[31mviewer');
 });

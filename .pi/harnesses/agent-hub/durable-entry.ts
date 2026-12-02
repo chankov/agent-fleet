@@ -33,14 +33,25 @@ export type SubmissionReadFactory = (signal: AbortSignal) => SubmissionRead & { 
 // Served by their own Durable paths; every other active tool is forwarded as is.
 // Message types drawn by this module's renderers instead of Pi's labelled box.
 const RENDERED = new Set(["hub-durable-input", "hub-durable-activity", "hub-durable-result"]);
-/** The agent whose answer a result is: the Hub operator. */
-export const RESULT_LABEL = "Operator Result";
-/** A full-width rule with `label` at its right end. */
-export function resultRule(width: number, label: string, rule = (text: string) => text, accent = (text: string) => text): string {
-	const tail = ` ${label} ──`;
-	const used = visibleWidth(tail);
+/** The agent a Durable conversation talks to, unless a message names another one. */
+export const DEFAULT_AGENT = "Operator";
+export const resultLabel = (agent = DEFAULT_AGENT) => `${agent} Result`;
+export const sendLabel = (agent = DEFAULT_AGENT) => `To ${agent}`;
+/** The agent named in a message's details, cleaned for one terminal line. */
+export function agentOf(details: unknown): string {
+	const name = details && typeof details === "object" ? (details as { agent?: unknown }).agent : undefined;
+	const clean = typeof name === "string" ? name.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, 40) : "";
+	return clean || DEFAULT_AGENT;
+}
+/**
+ * A full-width rule carrying `label`: at its left end for what an agent returns, at
+ * its right end for what is sent to it, like the two sides of a chat.
+ */
+export function labelRule(width: number, label: string, align: "left" | "right", rule = (text: string) => text, accent = (text: string) => text): string {
+	const used = visibleWidth(` ${label} ──`);
 	if (width <= used) return truncateToWidth(accent(label), Math.max(0, width));
-	return rule("─".repeat(width - used) + " ") + accent(label) + rule(" ──");
+	const fill = "─".repeat(width - used);
+	return align === "left" ? rule("── ") + accent(label) + rule(" " + fill) : rule(fill + " ") + accent(label) + rule(" ──");
 }
 // A pending Damage-Control decision for an operator tool stays answerable this long.
 const OPERATOR_DECISION_MS = 30 * 60_000;
@@ -339,11 +350,14 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	// Native /compact may reject a short local transcript before calling the
 	// extension. This command always addresses the actual Durable conversation.
 	// Input, activity and result use the session background, not the default
-	// custom-message tint and its "[hub-durable-…]" label. A full-width rule with the
-	// agent's name on the right marks where a result starts.
+	// custom-message tint and its "[hub-durable-…]" label. A full-width rule marks
+	// where each starts: "To <agent>" on the right for what is sent, "<agent> Result"
+	// on the left for what comes back.
 	const textOf = (content: string | readonly { type: string; text?: string }[]) => typeof content === "string" ? content : content.map(part => part.type === "text" ? part.text ?? "" : "").join("");
-	pi.registerMessageRenderer("hub-durable-input", (message, options) => {
+	pi.registerMessageRenderer("hub-durable-input", (message, options, theme) => {
 		const box = new Container();
+		const label = sendLabel(agentOf(message.details));
+		box.addChild({ invalidate() {}, render: (width: number) => [labelRule(width, label, "right", text => theme.fg("dim", text), text => theme.fg("muted", text))] });
 		box.addChild(new Markdown(textOf(message.content), options.outputPad, 1, getMarkdownTheme()));
 		return box;
 	});
@@ -354,7 +368,8 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	});
 	pi.registerMessageRenderer("hub-durable-result", (message, options, theme) => {
 		const box = new Container();
-		box.addChild({ invalidate() {}, render: (width: number) => [resultRule(width, RESULT_LABEL, text => theme.fg("dim", text), text => theme.fg("accent", text))] });
+		const label = resultLabel(agentOf(message.details));
+		box.addChild({ invalidate() {}, render: (width: number) => [labelRule(width, label, "left", text => theme.fg("dim", text), text => theme.fg("accent", text))] });
 		box.addChild(new Markdown(textOf(message.content), options.outputPad, 1, getMarkdownTheme()));
 		return box;
 	});

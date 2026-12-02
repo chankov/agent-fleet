@@ -364,8 +364,9 @@ globalThis.fetch = (input, init) => {
 			enter('Finalize the integrated group. Review both editor results once and report the decision.');
 			await wait('group-results-returned');
 			await wait('Durable Hub · accepted');
-			// Results are marked by a rule with the agent's name, not by labelled boxes.
-			assert.match(screen(), /─ Operator Result ──/);
+			// Sent messages and results are marked by rules with the agent's name, not by labelled boxes.
+			assert.match(screen(), /^\s*── Operator Result ─/m);
+			assert.match(screen(), /─ To Operator ──\s*$/m);
 			assert.doesNotMatch(screen(), /\[hub-durable-(input|result|activity)\]/);
 			const store = join(agentDir,'fleet-durable',readdirSync(join(agentDir,'fleet-durable'))[0]);
 			const records = readdirSync(store).filter(name=>name.endsWith('.command.json')).map(name=>JSON.parse(readFileSync(join(store,name),'utf8')));
