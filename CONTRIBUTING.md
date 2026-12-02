@@ -86,9 +86,14 @@ for local runs. The serial phases stay serial. Local `test:portability` runs
 the tests that cover alternate and symlinked temporary roots. Linux CI also
 runs the entire fast lane against a symlinked root.
 
-`npm run test:full` builds one npm archive alongside the source checks.
-Package integration tests start after the archive is ready and use independent
-workspaces. The Python watchdog runs alongside the Node phases. Running one
+`npm run test:full` builds one npm archive for the installed-package tests.
+With at least three test slots, the full runner starts checkout setup tests
+and serial fast integrations while packaging. Specialised source checks
+start once the checkout setup tests finish. The type checks and serial
+tarball integrations start once the archive is ready. The remaining Node
+tests use the slots freed by the serial integrations. Archive consumers use
+independent workspaces. With one or two slots, the Node phases use a single
+lane. The Python watchdog runs alongside the Node phases. Running one
 package test directly builds its own fixture.
 
 ```bash

@@ -17,7 +17,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { getTestPackage } from "./helpers/test-package.js";
+import { extractCurrentTestPackage, getTestPackage } from "./helpers/test-package.js";
 
 import { collectModelTargets } from "../lib/doctor.js";
 
@@ -101,7 +101,7 @@ test("extracted tarball installs working System 1 workspaces", async (t) => {
     const { archive } = getTestPackage({ root, directory: fixture });
     const extracted = join(fixture, "node_modules", "@chankov", "agent-fleet");
     mkdirSync(extracted, { recursive: true });
-    execFileSync("tar", ["-xzf", archive, "--strip-components=1", "-C", extracted]);
+    extractCurrentTestPackage({ archive, directory: extracted });
 
     const hubRoot = join(extracted, ".pi", "harnesses", "agent-hub");
     for (const file of ["drift-runtime.ts", "drift-system1.ts", "drift-judge.ts", "drift-system1-policy.ts", "system1-activity.ts", "system1-runtime.ts", "system1-report.ts", "watchdog-evaluation.ts", "dispatch-triage-contract.ts", "dispatch-triage-state.ts", "dispatch-triage-policy.ts", "dispatch-triage-runtime.ts", "dispatch-triage-eval.ts", "system1-communication-store.ts", "ui/system1-communication.ts", "tools/dispatch-triage.ts"]) {
@@ -156,7 +156,7 @@ test("extracted tarball installs working System 1 workspaces", async (t) => {
 
     const defaultWs = join(fixture, "default");
     mkdirSync(defaultWs);
-    execFileSync(process.execPath, [cli, "setup", "--workspace", defaultWs, "--preset", "default", "--features", "none", "--yes"], { encoding: "utf8" });
+    execFileSync(process.execPath, [cli, "setup", "--workspace", defaultWs, "--preset", "default", "--features", "none", "--json", "--yes"], { encoding: "utf8" });
     materializeRuntimeDependencies(defaultWs);
     const agenticSmoke = spawnSync(process.execPath, ['--import', join(root,'bin/test/helpers/system1-no-network.js'), '--experimental-strip-types', '--input-type=module', '-e', `
       import assert from 'node:assert/strict';
@@ -237,7 +237,7 @@ test("extracted tarball installs working System 1 workspaces", async (t) => {
 
     const fullWs = join(fixture, "full");
     mkdirSync(fullWs);
-    execFileSync(process.execPath, [cli, "setup", "--workspace", fullWs, "--preset", "full", "--features", "none", "--yes"], { encoding: "utf8" });
+    execFileSync(process.execPath, [cli, "setup", "--workspace", fullWs, "--preset", "full", "--features", "none", "--json", "--yes"], { encoding: "utf8" });
     materializeRuntimeDependencies(fullWs);
     const fullDesired = JSON.parse(readFileSync(join(fullWs, ".ai", "agent-fleet.json"), "utf8"));
     assert.notEqual(fullDesired.features?.system1, true);
@@ -257,7 +257,7 @@ test("extracted tarball installs working System 1 workspaces", async (t) => {
     }, null, 2)}\n`;
     mkdirSync(join(system1Ws, ".ai"), { recursive: true });
     writeFileSync(join(system1Ws, ".ai", "system1.json"), humanConfigText);
-    execFileSync(process.execPath, [cli, "setup", "--workspace", system1Ws, "--preset", "default", "--features", "system1", "--yes"], { encoding: "utf8" });
+    execFileSync(process.execPath, [cli, "setup", "--workspace", system1Ws, "--preset", "default", "--features", "system1", "--json", "--yes"], { encoding: "utf8" });
     materializeRuntimeDependencies(system1Ws);
     assert.equal(readFileSync(join(system1Ws, ".ai", "system1.json"), "utf8"), humanConfigText);
     const selected = JSON.parse(readFileSync(join(system1Ws, ".ai", "agent-fleet.json"), "utf8"));
@@ -284,7 +284,7 @@ test("extracted tarball installs working System 1 workspaces", async (t) => {
 
     const triageWs = join(fixture, "task-triage");
     mkdirSync(triageWs);
-    execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs, "--preset", "default", "--features", "none", "--yes"], { encoding: "utf8" });
+    execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs, "--preset", "default", "--features", "none", "--json", "--yes"], { encoding: "utf8" });
     assert.equal(existsSync(join(triageWs, ".ai/task-triage.json")), false);
     const triagePreview = JSON.parse(execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs,
       "--preset", "default", "--features", "system1-task-triage", "--dry-run", "--json"], { encoding: "utf8" }));
@@ -296,7 +296,7 @@ test("extracted tarball installs working System 1 workspaces", async (t) => {
     assert.match(noConsent.stderr, /--task-triage-consent/);
     assert.equal(existsSync(join(triageWs, ".ai/task-triage.json")), false);
     execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs, "--preset", "default",
-      "--features", "system1-task-triage", "--task-triage-consent", "--yes"], { encoding: "utf8" });
+      "--features", "system1-task-triage", "--task-triage-consent", "--json", "--yes"], { encoding: "utf8" });
     const triageConfigPath = join(triageWs, ".ai/system1.json");
     const humanTriage = readFileSync(triageConfigPath, "utf8");
     assert.equal(JSON.parse(humanTriage).consumers.taskTriage.remoteContextApproved, true);
@@ -336,7 +336,7 @@ test("extracted tarball installs working System 1 workspaces", async (t) => {
     assert.match(noEditor.fix, /install the editor role definition: run agent-fleet setup \(the Hub brings all three roles, persona:researcher, persona:reviewer, persona:editor\), or add agents\/editor\.md; doctor never changes them/);
     assert.doesNotMatch(noEditor.fix, /\/af-agents-|--items/);
     writeFileSync(installedEditor, editorText);
-    execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs, "--preset", "default", "--features", "none", "--yes"], { encoding: "utf8" });
+    execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs, "--preset", "default", "--features", "none", "--json", "--yes"], { encoding: "utf8" });
     assert.equal(readFileSync(triageConfigPath, "utf8"), humanTriage, "disable preserves the human config");
     const disabled = runtimeStatus();
     assert.equal(disabled.status, 0, disabled.stderr);

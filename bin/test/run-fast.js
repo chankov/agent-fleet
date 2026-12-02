@@ -159,7 +159,11 @@ export const fastTestFiles = [
 // The snapshot tests exercise a production 1500ms deadline; the other files
 // launch many real Git/SDK subprocesses. Isolate these integration scenarios
 // from parallel CPU contention without changing any production time budget.
+const fullOnlyBoundedFiles = [
+  ".pi/harnesses/agent-hub/proactive-observer.test.ts",
+];
 const deadlineSensitiveFiles = new Set([
+  ...fullOnlyBoundedFiles,
   // Owned Unix/WS bootstrap fixtures retain production connection/write deadlines.
   ".pi/agent-fleet/scripts/fleet-codex-bootstrap-integration.test.ts",
   ".pi/agent-fleet/scripts/fleet-codex-bootstrap.test.ts",
@@ -172,15 +176,18 @@ const deadlineSensitiveFiles = new Set([
   // Spawns the real Pi CLI with the production Hub (custom-message prompt delivery).
   ".pi/harnesses/agent-hub/hub-system-prompt-pi.integration.test.ts",
 ]);
-export function selectFastTestFiles({ full = false } = {}) {
-  const missing = missingNamedTests(fastTestFiles.map(file => resolve(root, file)));
+export function selectFastTestFiles({ full = false, phase } = {}) {
+  const candidates = full ? [...fastTestFiles, ...fullOnlyBoundedFiles] : fastTestFiles;
+  const missing = missingNamedTests(candidates.map(file => resolve(root, file)));
   if (missing.length) throw new Error(`Missing fast-lane tests: ${missing.join(", ")}`);
-  if (!full) return fastTestFiles;
-  const specialized = new Set(selectFullSpecializedTestFiles());
-  return fastTestFiles.filter(file => !specialized.has(file));
+  if (phase && !["bounded", "parallel"].includes(phase)) throw new Error(`Unknown fast test phase: ${phase}`);
+  const specialized = full ? new Set(selectFullSpecializedTestFiles()) : new Set();
+  return candidates.filter(file =>
+    !specialized.has(file) && (!phase || deadlineSensitiveFiles.has(file) === (phase === "bounded")));
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const files = selectFastTestFiles({ full: process.argv.includes("--full") });
+  const phase = process.argv.find(arg => arg.startsWith("--phase="))?.slice("--phase=".length);
+  const files = selectFastTestFiles({ full: process.argv.includes("--full"), phase });
   console.log(`Fast lane: ${files.length} focused test files.`);
   const phases = [
     { name: "bounded integrations", concurrency: 1, files: files.filter(file => deadlineSensitiveFiles.has(file)) },

@@ -12,9 +12,9 @@ export interface RoleAttemptIdentity {
 	operationId: string;
 	attemptId: string;
 	backend: "pi-durable-1.6.1";
-	role: "researcher" | "reviewer";
+	role: "researcher" | "reviewer" | "editor";
 	/** Exact admitted built-in subset. Not authority and not a search grant. */
-	catalog: readonly AdmittedReadOnlyTool[];
+	catalog: readonly AdmittedRoleTool[];
 	practices: readonly string[];
 	model: { provider: string; modelId: string };
 	scope: readonly string[];
@@ -35,6 +35,13 @@ export interface RoleToolHooks {
 }
 
 export type AdmittedReadOnlyTool = "read" | "grep" | "find" | "ls";
+export type AdmittedRoleTool = AdmittedReadOnlyTool | "write";
+export const EDITOR_CATALOG = Object.freeze(['read', 'write'] as const);
+export function admittedRoleCatalog(role: unknown, value: unknown): readonly AdmittedRoleTool[] {
+	if (role !== 'editor') return admittedReadOnlyCatalog(value);
+	if (Array.isArray(value) && value.length === 2 && EDITOR_CATALOG.every((name, i) => value[i] === name)) return EDITOR_CATALOG;
+	throw Error('unadmitted_role_catalog');
+}
 export type PilotRole = RoleAttemptIdentity['role'];
 export const PILOT_SUBMIT_RESULT_TOOL = "submit_result";
 export const PILOT_SUBMIT_RESULT_PREFIX = "pilot-submit-result:";
@@ -52,7 +59,7 @@ export function pilotResultAssertionIds(resultContract: string): readonly string
 
 export function admittedPilotRole(value: unknown): PilotRole {
 	if (value === undefined || value === 'researcher') return 'researcher';
-	if (value === 'reviewer') return value;
+	if (value === 'reviewer' || value === 'editor') return value;
 	throw Error('unadmitted_role');
 }
 
@@ -99,7 +106,7 @@ export function admittedReadOnlyCatalog(value: unknown): readonly AdmittedReadOn
 	throw Error('unadmitted_role_catalog');
 }
 
-export function leasedRoleTools(catalog: readonly AdmittedReadOnlyTool[]): readonly AdmittedReadOnlyTool[] {
+export function leasedRoleTools(catalog: readonly AdmittedRoleTool[]): readonly AdmittedRoleTool[] {
 	return catalog.filter(tool => !Object.hasOwn(REFUSED_SEARCH_TOOLS, tool));
 }
 
@@ -134,7 +141,7 @@ export interface RoleToolFrame extends RoleToolBinding {
 	isError: boolean;
 	text: string;
 	/** Descriptor metadata from a successful exact read. Not a new path grant. */
-	readEvidence?: { path: string; sha256: string; bytes: number } | null;
+	readEvidence?: { path: string; sha256: string; bytes: number; fileVersion?: string } | null;
 	/** Structured SDK tool details. Model prose is not this object. */
 	resultDetails?: { specialistResult?: unknown } | null;
 	sdk: { name: "@earendil-works/pi-agent-core"; version: "1.6.1" };

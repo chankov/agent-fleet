@@ -5,13 +5,13 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { runToolCall } from "@earendil-works/pi-agent-core";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
-import { createAgentSessionServices, createAgentSessionFromServices, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { admittedReadOnlyCatalog, canonicalToolArguments, PILOT_SUBMIT_RESULT_TOOL, REFUSED_SEARCH_TOOLS, signRoleTool, type RoleToolFrame, type RoleToolRequest } from './durable-role-protocol.ts';
+import { createAgentSessionServices, createAgentSessionFromServices, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { admittedRoleCatalog, canonicalToolArguments, PILOT_SUBMIT_RESULT_TOOL, REFUSED_SEARCH_TOOLS, signRoleTool, type RoleToolFrame, type RoleToolRequest } from './durable-role-protocol.ts';
 import { bindPilotEvidenceResult, PILOT_SPECIALIST_RESULT_DESCRIPTION, specialistResultSchema, specialistResultTool } from './specialist-result.ts';
 import { validateBoundAssertionIds } from './return-contract.js';
 import { admitDurableRoleExtensions, durablePilotGuard } from './safety-routing.ts';
 
-import { identifyRoleReadTarget, openRoleReadTarget, ROLE_READ_TARGET_UNAVAILABLE, supportsRoleReadTarget, type ReadTarget } from './durable-role-read-target.ts';
+import { fileVersion, identifyRoleReadTarget, openRoleReadTarget, ROLE_READ_TARGET_UNAVAILABLE, supportsRoleReadTarget, type ReadTarget } from './durable-role-read-target.ts';
 
 if (!supportsRoleReadTarget()) throw Error(ROLE_READ_TARGET_UNAVAILABLE);
 const cwd = realpathSync.native(process.cwd());
@@ -20,7 +20,7 @@ if (guardFlag === -1) throw Error('durable_role_extensions_unsupported');
 const guard = durablePilotGuard([process.argv[guardFlag + 1] ?? '']);
 const inspectionFlag = process.argv.indexOf('--inspection-extensions');
 const inspectionExtensions = inspectionFlag === -1 ? undefined : admitDurableRoleExtensions(JSON.parse(process.argv[inspectionFlag + 1] ?? ''));
-if (inspectionExtensions && (inspectionExtensions.mode !== 'inspection' || inspectionExtensions.extensions[0] !== guard)) throw Error('durable_role_extensions_unsupported');
+if (inspectionExtensions && (inspectionExtensions.mode === 'guard' || inspectionExtensions.extensions[0] !== guard)) throw Error('durable_role_extensions_unsupported');
 const boundFlag = process.argv.indexOf('--bound-assertion-ids');
 const inspectionBoundIds = !inspectionExtensions ? undefined : boundFlag === -1 ? undefined : (() => {
 	const parsed = JSON.parse(process.argv[boundFlag + 1] ?? '');
@@ -31,17 +31,18 @@ const modelRuntime = await ModelRuntime.create({
 	credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false,
 });
 const services = await createAgentSessionServices({ cwd, modelRuntime, settingsManager: SettingsManager.inMemory({}, { projectTrusted: false }), resourceLoaderOptions: {
-	additionalExtensionPaths: inspectionExtensions ? inspectionExtensions.extensions.slice(0, 2) : [guard], noExtensions: true, noContextFiles: true,
+	additionalExtensionPaths: inspectionExtensions ? inspectionExtensions.extensions.slice(0, -1) : [guard], noExtensions: true, noContextFiles: true,
 	noSkills: true, noThemes: true, noPromptTemplates: true, disabledBuiltinExtensions: ['mcp'],
 } });
 const loaded = services.resourceLoader.getExtensions();
-const expectedLoaded = inspectionExtensions ? inspectionExtensions.extensions.slice(0, 2) : [guard];
+const expectedLoaded = inspectionExtensions ? inspectionExtensions.extensions.slice(0, -1) : [guard];
 if (services.diagnostics.some(d => d.type === 'error') || loaded.errors.length || loaded.extensions.length !== expectedLoaded.length ||
 	expectedLoaded.some((path, index) => loaded.extensions[index]?.resolvedPath !== path || !loaded.extensions[index]?.handlers.get('tool_call')?.length)) {
 	throw Error(inspectionExtensions ? 'Required inspection extensions did not load' : 'Required Damage Control extension did not load');
 }
 const catalogFlag = process.argv.indexOf('--admitted-catalog');
-const requested = admittedReadOnlyCatalog(catalogFlag === -1 ? undefined : process.argv[catalogFlag + 1]?.split(','));
+const editor = inspectionExtensions?.mode === 'editor';
+const requested = admittedRoleCatalog(process.argv[process.argv.indexOf('--role') + 1], catalogFlag === -1 ? undefined : process.argv[catalogFlag + 1]?.split(','));
 const contractFlag = process.argv.indexOf('--pilot-result-contract');
 const pilotResultIds = contractFlag === -1 ? undefined : validateBoundAssertionIds(JSON.parse(process.argv[contractFlag + 1] ?? ''));
 if (pilotResultIds && (!pilotResultIds.length || inspectionExtensions)) throw Error('invalid_pilot_result_contract');
@@ -77,7 +78,16 @@ const sdkCatalogTools = requested.includes('grep') ? [
 	headless(createGrepToolDefinition(cwd, { operations: { isDirectory: refuseWalk } })),
 	headless(createFindToolDefinition(cwd, { operations: { exists: refuseWalk, glob: refuseWalk } })),
 	headless(createLsToolDefinition(cwd, { operations: { exists: refuseWalk, stat: refuseWalk, readdir: refuseWalk } })),
-] : [headlessRead];
+] : editor ? [headlessRead, headless(createWriteToolDefinition(cwd, {operations: {
+	// Exact existing files only. The descriptor was pinned before approval.
+	mkdir: async () => {},
+	async writeFile(path, content) {
+		const {handle} = readSource(path);
+		await handle.truncate(0);
+		await handle.writeFile(content);
+		await handle.sync();
+	},
+}}))] : [headlessRead];
 const admittedReads = new Map<string, { path: string; sha256: string; bytes: number }>();
 const submitResult = inspectionExtensions ? specialistResultTool({
 	boundIds: inspectionBoundIds,
@@ -122,7 +132,7 @@ await write({
 	extensions: inspectionExtensions ? inspectionExtensions.extensions : loaded.extensions.map(extension => extension.resolvedPath), pid: process.pid,
 });
 
-async function snapshotEvidence(handle: FileHandle, signal?: AbortSignal): Promise<Buffer> {
+async function snapshotEvidence(handle: FileHandle, signal?: AbortSignal) {
 	const before = await handle.stat({ bigint: true });
 	if (before.size < 0n || before.size > 8n * 1024n * 1024n) throw Error('Guarded evidence exceeds the 8 MiB file limit');
 	const bytes = Buffer.alloc(Number(before.size));
@@ -135,7 +145,7 @@ async function snapshotEvidence(handle: FileHandle, signal?: AbortSignal): Promi
 	const after = await handle.stat({ bigint: true });
 	if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw Error('Guarded evidence changed during read');
 	signal?.throwIfAborted();
-	return bytes;
+	return {bytes, version: fileVersion(after)};
 }
 
 async function exactScopedPath(scope: readonly string[], raw: unknown) {
@@ -151,7 +161,7 @@ async function executeTool(request: RoleToolRequest & { seq: number }) {
 	seq = request.seq;
 	const refusedSearch = Object.hasOwn(REFUSED_SEARCH_TOOLS, request.tool) ? REFUSED_SEARCH_TOOLS[request.tool as keyof typeof REFUSED_SEARCH_TOOLS] : undefined;
 	const isSubmit = request.tool === PILOT_SUBMIT_RESULT_TOOL && descriptorResult;
-	const admittedTool = isSubmit || (request.tool === 'read' && requested.includes('read'));
+	const admittedTool = isSubmit || (editor && request.tool === 'write' && requested.includes('write')) || (request.tool === 'read' && requested.includes('read'));
 	let argumentText = '';
 	try { argumentText = canonicalToolArguments(request.arguments); }
 	catch { argumentText = ''; }
@@ -160,6 +170,7 @@ async function executeTool(request: RoleToolRequest & { seq: number }) {
 	const researchRead = requested.includes('grep') && request.tool === 'read';
 	const readKeys = new Set(['path', 'offset', 'limit']);
 	const argumentMismatch = isSubmit ? request.path !== PILOT_SUBMIT_RESULT_TOOL || !argumentText
+		: editor && request.tool === 'write' ? keys.join(',') !== 'content,path' || typeof request.arguments.content !== 'string' || pathArgument !== request.path
 		: researchRead ? !argumentText || keys.some(key => !readKeys.has(key)) || pathArgument !== request.path
 		: !argumentText || keys.some(key => key !== 'path') || pathArgument !== request.path;
 	const guardPinned = request.access === 'guard-pinned-file' && researchRead;
@@ -208,14 +219,14 @@ async function executeScopedTool(request: RoleToolRequest & { seq: number }, exa
 			if (!pinned || args.path !== pinned.path) throw Error('Missing authorized SDK target');
 			if (request.holdMs) await delay(request.holdMs, undefined, { signal });
 			signal?.throwIfAborted();
-			const handle = await openRoleReadTarget(pinned);
+			const handle = await openRoleReadTarget(pinned, request.tool === 'write' ? 'write' : 'read');
 			try {
 				signal?.throwIfAborted();
 				// Use the very same bounded byte snapshot for SDK content and its
 				// result evidence, not a second read of mutable descriptor contents.
-				const snapshot = descriptorResult ? await snapshotEvidence(handle, signal) : undefined;
-				activeRead = { path: pinned.path, handle, snapshot };
-				const metadata = snapshot ? { path: request.path, sha256: createHash('sha256').update(snapshot).digest('hex'), bytes: snapshot.length } : null;
+				const snapshot = descriptorResult && request.tool === 'read' ? await snapshotEvidence(handle, signal) : undefined;
+				activeRead = { path: pinned.path, handle, snapshot: snapshot?.bytes };
+				const metadata = snapshot ? { path: request.path, sha256: createHash('sha256').update(snapshot.bytes).digest('hex'), bytes: snapshot.bytes.length, ...(editor ? {fileVersion: snapshot.version} : {}) } : null;
 				executed = true;
 				const outcome = await sdkTool.execute(id, args, signal);
 				readEvidence = metadata;
@@ -254,6 +265,7 @@ async function executeScopedTool(request: RoleToolRequest & { seq: number }, exa
 	});
 	if (!outcome.isError && executed && !denied) {
 		if (isSubmit) resultDetails = outcome.result.details ?? null;
+		if (request.tool === 'write') admittedReads.delete(request.path);
 		if (readEvidence) admittedReads.set(request.path, readEvidence);
 	}
 	const text = outcome.result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');

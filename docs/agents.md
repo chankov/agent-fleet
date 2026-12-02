@@ -31,6 +31,24 @@ practices.
 - An unknown role, unknown practice, or practice the role cannot use is refused
   before anything starts. So is a [retired persona name](#retired-personas).
 
+### Local Durable worker permissions
+
+The active backend and the assignment mode determine which tools a role can actually run. This table describes the local Durable worker. Peers and standalone workflow scripts have their own execution paths.
+
+| Tool or integration | Researcher | Inspection reviewer | Editor |
+| --- | --- | --- | --- |
+| `read` | Reads a guard-approved file through a pinned file descriptor | Same read path inside the inspection sandbox | Reads exact files in the assignment scope |
+| `grep`, `find`, `ls` | Calls return a refusal before traversing the filesystem | Same restriction | Outside the tool catalog |
+| `write`, `edit` | Outside the tool catalog | Outside the tool catalog | `write` replaces an existing scoped file. `edit` is unavailable |
+| `submit_result` | Returns findings through the research result | Can submit evidence from successful reads in this attempt | Reports each written file with evidence from a subsequent guarded read |
+| `bash` and external commands | Outside the tool catalog | Shell-based active checks require a different execution path | Outside the tool catalog |
+| MCP servers and browser tools | No MCP or browser tool in the worker | Same restriction | Outside the tool catalog |
+| Pi extensions | Bundled Damage Control guard | Fixed guard and stage checks with structured result handling | Bundled Damage Control guard and structured result handling |
+
+The local editor requires Linux descriptor support and enforced native write isolation. Supply existing regular files by exact project-relative paths. Directory grants, new files, symbolic links, hard-linked files and Git or Pi state paths are refused. Local Durable role dispatch refuses an explicit peer bridge request before launch.
+
+A stored result can be observed after restart. Running another tool requires a current attachment and a newly admitted attempt. The public recovery command checks whether the interrupted worker had already claimed execution before it permits a replacement.
+
 ## Practices
 
 A practice supplies method and expected evidence and points the worker at existing

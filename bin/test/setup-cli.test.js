@@ -57,10 +57,10 @@ test("A7 fresh non-interactive setup, ephemeral desired flags, dry-run, migratio
 
   const original = JSON.stringify({ schemaVersion: 1, preset: "full", features: { telegram: false, browser: false } }, null, 2) + "\n";
   writeFileSync(desiredPath, original);
-  result = setup(fresh, "--preset", "default", "--features", "none", "--yes");
+  result = setup(fresh, "--preset", "default", "--features", "none", "--json", "--yes");
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(desiredPath, "utf8"), original, "CLI overrides are ephemeral without --save-desired");
-  result = setup(fresh, "--preset", "default", "--features", "none", "--save-desired", "--yes");
+  result = setup(fresh, "--preset", "default", "--features", "none", "--save-desired", "--json", "--yes");
   assert.equal(result.status, 0, result.stderr);
   assert.notEqual(readFileSync(desiredPath, "utf8"), original);
 
@@ -70,14 +70,14 @@ test("A7 fresh non-interactive setup, ephemeral desired flags, dry-run, migratio
   assert.equal(existsSync(join(preview, ".ai")), false, "dry-run writes nothing and needs no --yes");
 
   const legacy = workspace(); writeState(legacy);
-  result = setup(legacy, "--yes");
+  result = setup(legacy, "--json", "--yes");
   assert.equal(result.status, 1); assert.match(result.stderr, /first migration requires --migrate/);
-  result = setup(legacy, "--migrate", "--preset", "default", "--features", "none", "--yes");
+  result = setup(legacy, "--migrate", "--preset", "default", "--features", "none", "--json", "--yes");
   assert.equal(result.status, 0, result.stderr);
 
-  result = run(["install", "--workspace", workspace(), "--preset", "default", "--features", "none", "--yes"]);
+  result = run(["install", "--workspace", workspace(), "--preset", "default", "--features", "none", "--json", "--yes"]);
   assert.equal(result.status, 0, result.stderr); assert.match(result.stderr, /deprecated; use setup/);
-  result = run(["install", "--workspace", workspace(), "--items", "skill:any", "--yes"]);
+  result = run(["install", "--workspace", workspace(), "--items", "skill:any", "--json", "--yes"]);
   assert.equal(result.status, 0, result.stderr); // legacy install aliases retain raw-item compatibility.
 });
 
@@ -128,35 +128,32 @@ test("task-triage selection is previewable but --yes alone never consents to rem
   assert.equal(preview.taskTriageProvider?.write, false, "missing provider template is included in the exact plan");
   assert.equal(existsSync(join(ws, ".ai")), false, "dry-run does not mutate the workspace");
 
-  result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--yes");
+  result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--json", "--yes");
   assert.equal(result.status, 1);
   assert.match(result.stderr, /--task-triage-consent/);
   assert.equal(existsSync(join(ws, ".ai/agent-fleet.json")), false, "refused selection is not persisted");
   assert.equal(existsSync(join(ws, ".ai/task-triage.json")), false, "no active consumer after refusal");
 
-  result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--task-triage-consent", "--yes");
+  result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--task-triage-consent", "--json", "--yes");
   assert.equal(result.status, 0, result.stderr);
   const configPath = join(ws, ".ai/system1.json");
-  const providerPath = join(ws, ".ai/system1.json");
-  const providerOriginal = readFileSync(providerPath, "utf8");
-  assert.equal(JSON.parse(providerOriginal).version, 2);
-  assert.equal(JSON.parse(providerOriginal).mode, "auto");
   const original = readFileSync(configPath, "utf8");
-  assert.deepEqual(JSON.parse(original).consumers.taskTriage, {
+  const config = JSON.parse(original);
+  assert.equal(config.version, 2);
+  assert.equal(config.mode, "auto");
+  assert.deepEqual(config.consumers.taskTriage, {
     mode: "experimental", remoteContextApproved: true, questionVersion: "task-triage/questions/v1", policyVersion: "task-triage/policy/v1",
     limits: { maxTaskBytes: 40960, maxStateBytes: 65536, maxCallsPerSession: 100, timeoutMs: 2000 },
   });
   assert.equal(existsSync(join(ws,".ai/task-triage.json")),false);
-  result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--yes");
+  result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--json", "--yes");
   assert.equal(result.status, 0, result.stderr, "existing valid consent permits idempotent setup");
   assert.equal(readFileSync(configPath, "utf8"), original);
-  assert.equal(readFileSync(providerPath, "utf8"), providerOriginal);
-  result = run(["update", "--workspace", ws, "--preset", "default", "--features", "system1-task-triage", "--yes"]);
+  result = run(["update", "--workspace", ws, "--preset", "default", "--features", "system1-task-triage", "--json", "--yes"]);
   assert.equal(result.status, 0, result.stderr, "update alias honors previously approved consent without changing human config");
   assert.equal(readFileSync(configPath, "utf8"), original);
-  assert.equal(readFileSync(providerPath, "utf8"), providerOriginal);
   writeFileSync(configPath, '{"version":1,"mode":"off","remoteContextApproved":false}\n');
-  result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--task-triage-consent", "--yes");
+  result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--task-triage-consent", "--json", "--yes");
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(configPath, "utf8"), '{"version":1,"mode":"off","remoteContextApproved":false}\n', "explicit off never flips silently");
 });
@@ -167,7 +164,7 @@ test("task-triage setup preserves a human-owned off provider byte-for-byte", con
   const providerPath = join(ws, ".ai/system1.json");
   const off = '{"version":1,"mode":"off","provider":"typesafe","model":"jev-1.13.0","apiKeyEnv":"TYPESAFE_API_KEY"}\n';
   writeFileSync(providerPath, off);
-  const result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--task-triage-consent", "--yes");
+  const result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--task-triage-consent", "--json", "--yes");
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(providerPath, "utf8"), off);
 });
@@ -194,18 +191,18 @@ test('adding a missing task section previews semantic before/after and warns of 
 
 test("deselecting task triage records an effective off switch without rewriting human config", (context) => {
   const ws = workspace(); context.after(() => rmSync(ws, { recursive: true, force: true }));
-  let result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--task-triage-consent", "--yes");
+  let result = setup(ws, "--preset", "default", "--features", "system1-task-triage", "--task-triage-consent", "--json", "--yes");
   assert.equal(result.status, 0, result.stderr);
   const configPath = join(ws, ".ai/system1.json");
   const before = readFileSync(configPath, "utf8");
   let state = JSON.parse(readFileSync(join(ws, ".ai/agent-fleet-state.json"), "utf8"));
   assert.equal(state.taskTriageSelected, true);
-  result = setup(ws, "--preset", "default", "--features", "none", "--yes");
+  result = setup(ws, "--preset", "default", "--features", "none", "--json", "--yes");
   assert.equal(result.status, 0, result.stderr);
   state = JSON.parse(readFileSync(join(ws, ".ai/agent-fleet-state.json"), "utf8"));
   assert.equal(state.taskTriageSelected, false);
   assert.equal(readFileSync(configPath, "utf8"), before, "human config is preserved when the feature is disabled");
-  result = run(["update", "--workspace", ws, "--preset", "default", "--features", "none", "--yes"]);
+  result = run(["update", "--workspace", ws, "--preset", "default", "--features", "none", "--json", "--yes"]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(readFileSync(join(ws, ".ai/agent-fleet-state.json"), "utf8")).taskTriageSelected, false);
   assert.equal(readFileSync(configPath, "utf8"), before, "update cannot silently reactivate the saved opt-in");
@@ -221,7 +218,7 @@ test("setup preserves an existing configured overrides file byte-for-byte", (con
   writeFileSync(join(ws, "README.md"), "# Project\n");
   mkdirSync(join(ws, "docs"));
 
-  const result = setup(ws, "--preset", "default", "--features", "none", "--yes");
+  const result = setup(ws, "--preset", "default", "--features", "none", "--json", "--yes");
 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(overridesPath, "utf8"), original);

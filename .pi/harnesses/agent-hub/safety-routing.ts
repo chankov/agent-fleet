@@ -49,13 +49,22 @@ function sameExtension(value: unknown, expected: string): boolean {
 	catch { return false; }
 }
 
+export function isDurableEditorExtensionSet(extensions: readonly string[]): boolean {
+	const [guard, , result] = durableInspectionExtensions();
+	return extensions.length === 2 && sameExtension(extensions[0], guard) && sameExtension(extensions[1], result);
+}
+
 /** Pilot keeps one guard. Inspection is only the exact canonical triple, in order. */
 export function admitDurableRoleExtensions(extensions?: readonly string[]):
 	| { mode: 'guard'; guard: string; extensions?: readonly [string] }
+	| { mode: 'editor'; guard: string; extensions: readonly [string, string] }
 	| { mode: 'inspection'; guard: string; extensions: readonly [string, string, string] } {
 	const [guard, stage, result] = durableInspectionExtensions();
 	if (extensions === undefined) return { mode: 'guard', guard };
 	if (extensions.length === 1 && sameExtension(extensions[0], guard)) return { mode: 'guard', guard, extensions: [guard] };
+	if (extensions.length === 2 && sameExtension(extensions[0], guard) && sameExtension(extensions[1], result)) {
+		return { mode: 'editor', guard, extensions: [guard, result] };
+	}
 	if (extensions.length === 3 && sameExtension(extensions[0], guard) && sameExtension(extensions[1], stage) && sameExtension(extensions[2], result)) {
 		return { mode: 'inspection', guard, extensions: [guard, stage, result] };
 	}

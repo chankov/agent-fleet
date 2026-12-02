@@ -8,7 +8,7 @@ import { setImmediate as nextTick } from 'node:timers/promises';
 import { currentDurableLocalRole, durableLocalRoleForToolCall, withDurableLocalRole } from './durable-local-role-context.ts';
 import { bindRoleAttempt, inspectDurablePredecessor, prepareDurableContinuation, reserveDurableSuccessor, roleAttemptStorePath, runResearcherReadAttempt } from './durable-role-attempt.ts';
 import { durableHubStoreAddress, privateDirectory, worktreeIdentity } from './durable-entry-store.ts';
-import { identifyRoleReadTarget, openRoleReadTarget, supportsRoleReadTarget } from './durable-role-read-target.ts';
+import { identifyRoleReadTarget, openRoleReadTarget, supportsRoleReadTarget, validDurableEditorFile } from './durable-role-read-target.ts';
 import { spawnPiAgent, type SpawnPiAgentOptions } from './spawn.ts';
 import { createInheritedRoleToolChannel, signRoleTool, verifyRoleToolFrame, type RoleAttemptIdentity, type RoleToolFrame } from "./durable-role-protocol.ts";
 import { bindPilotEvidenceResult, bindResolvedEvidenceResult, specialistResultSchema } from "./specialist-result.ts";
@@ -23,6 +23,20 @@ const identity = (attemptId: string): RoleAttemptIdentity => ({
 	operationId: "operation", attemptId, backend: "pi-durable-1.6.1", role: "researcher", practices: ["research"],
 	catalog: ['read'], model: { provider: "fixture", modelId: "offline" }, scope: ["notes.txt"], inputRevision: 'a'.repeat(64), inputDigest: "abc",
 	resultContract: "one finding", authority: false,
+});
+
+test('Durable editor admits only existing exact single-link files in the worktree', t => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'fleet-editor-grant-')));
+	t.after(() => rmSync(root, {recursive: true, force: true}));
+	mkdirSync(join(root, 'src'));
+	writeFileSync(join(root, 'src', 'target'), 'original');
+	symlinkSync('src', join(root, 'alias'));
+	assert.equal(validDurableEditorFile(root, 'src/target'), true);
+	for (const name of ['', '.', 'src', 'src/*', '../src/target', 'alias/target', 'missing', join(root, 'src/target')]) {
+		assert.equal(validDurableEditorFile(root, name), false, name);
+	}
+	fs.linkSync(join(root,'src/target'), join(root,'second-name'));
+	assert.equal(validDurableEditorFile(root, 'src/target'), false);
 });
 
 test('Durable research selection keeps Legacy when disabled and fences an unprepared catalog', () => {

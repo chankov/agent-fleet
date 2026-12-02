@@ -23,6 +23,10 @@ import { normalizeSystem1Config } from '../lib/system1/config-v2.js';
 import { linuxUserNamespaceSandboxAvailable } from './write-isolation.ts';
 import { supportsRoleReadTarget } from './durable-role-read-target.ts';
 
+for (const scenario of ['editor-permissions', 'editor-crash', 'editor-bridge', 'editor-approval', 'editor-allow', 'editor-overwritten', 'editor-replaced'] as const) {
+	test(`Durable role permissions: ${scenario}`, { timeout: 120_000 }, t => exercise(t, false, scenario));
+}
+
 for (const scenario of ['recover-before-claim', 'recover-after-claim'] as const) {
 	test(`public Durable recovery ${scenario}`, { timeout: 110_000 }, async t => exercise(t, false, scenario));
 }
@@ -50,6 +54,12 @@ test('A1: disabled Durable selection keeps the Legacy continuation port', { time
 test('A1: normal Durable ingress runs spawn_research on the supervised worker catalog', { timeout: 110_000 }, async t => {
 	await exercise(t, false, 'a1-research');
 });
+
+for (const role of ['researcher', 'reviewer'] as const) {
+	test(`Step 4: Durable ${role} reads its source and cannot write it through the worker catalog`, { timeout: 110_000 }, async t => {
+		await exercise(t, false, false, tmpdir(), { role, id: `permissions-${role}`, probeWrite: true });
+	});
+}
 
 test('A3: four normal ingress results survive Hub restart; uncertain work is fenced', { timeout: 180_000 }, async t => {
 	for (const assignment of [

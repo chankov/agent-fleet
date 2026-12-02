@@ -30,6 +30,7 @@ export interface CommandContext {
 	handleConfig(args: string, ctx: ExtensionContext): Promise<void>;
 	handleAudit(ctx: ExtensionContext, args?: string): Promise<void>;
 	handleHubReport(args: string, ctx: ExtensionContext): Promise<void>;
+	handleHubTiming(args: string, ctx: ExtensionContext): Promise<void>;
 	handleZoom(args: string, ctx: ExtensionContext): Promise<void>;
 	handleDispatchPolicy(args: string, ctx: ExtensionContext): Promise<void>;
 	handleWatchdog(args: string, ctx: ExtensionContext): Promise<void>;

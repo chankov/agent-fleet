@@ -1,6 +1,6 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, statfsSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, statfsSync } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 
 // Linux-only pilot. The host supplies trusted procfs; the SDK never sees these
 // descriptor paths. File contents can change; this binds the file object only.
@@ -35,6 +35,10 @@ export function supportsRoleReadTarget(): boolean {
 			} finally { closeSync(reopened); }
 		} finally { closeSync(root); }
 	} catch { return false; }
+}
+
+export function fileVersion(stat: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }): string {
+	return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
 }
 
 function identity(stat: { dev: bigint; ino: bigint }): string {
@@ -82,8 +86,20 @@ export function identifyRoleReadTarget(path: string): Promise<ReadTarget> {
 	});
 }
 
+/** Exact, single-link project file. Never grant a directory or Fleet/Git state. */
+export function validDurableEditorFile(cwd: string, name: string): boolean {
+	if (!name || name !== name.trim() || isAbsolute(name) || /[\\*?{}\[\]\x00-\x1f]/.test(name) ||
+		name.split('/').some(part => !part || ['.', '..', '.pi', '.git'].includes(part))) return false;
+	try {
+		const path = resolve(cwd, name);
+		if (realpathSync.native(path) !== path) return false;
+		const stat = lstatSync(path);
+		return stat.isFile() && stat.nlink === 1;
+	} catch { return false; }
+}
+
 /** After Damage Control: match the recorded directory chain and opened leaf. */
-export function openRoleReadTarget(target: ReadTarget): Promise<FileHandle> {
+export function openRoleReadTarget(target: ReadTarget, mode: 'read' | 'write' = 'read'): Promise<FileHandle> {
 	return walk(target.path, async (at, directories) => {
 		const pinned = pins.get(target);
 		if (!pinned || pinned.directories.length !== directories.length || directories.some((dir, i) => dir !== pinned.directories[i])) {
@@ -91,10 +107,10 @@ export function openRoleReadTarget(target: ReadTarget): Promise<FileHandle> {
 		}
 		const preOpen = lstatSync(at, { bigint: true });
 		if (!preOpen.isFile() || identity(preOpen) !== pinned.file) throw Error('Authorized SDK target changed');
-		const handle = await open(at, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		const handle = await open(at, (mode === 'write' ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 		try {
 			const stat = await handle.stat({ bigint: true });
-			if (!stat.isFile() || pins.get(target) !== pinned || identity(stat) !== pinned.file) throw Error('Authorized SDK target changed');
+			if ((mode === 'write' && stat.nlink !== 1n) || !stat.isFile() || pins.get(target) !== pinned || identity(stat) !== pinned.file) throw Error('Authorized SDK target changed');
 			return handle;
 		} catch (error) {
 			await handle.close();

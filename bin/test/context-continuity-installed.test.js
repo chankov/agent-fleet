@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {resolvePiTestRuntime} from './helpers/pi-runtime.js';
-import {getTestPackage} from './helpers/test-package.js';
+import {extractCurrentTestPackage,getTestPackage} from './helpers/test-package.js';
 import {configuredConcurrency} from './helpers/node-test-rerun.js';
 const root=fileURLToPath(new URL('../..',import.meta.url));
 test('installed D7 package runs real CLI and common native adapter against fake provider without source-tree runtime imports',{timeout:120000},()=>{
@@ -17,7 +17,7 @@ test('installed D7 package runs real CLI and common native adapter against fake 
   for(const file of ['context-continuity-child.ts','context-continuity-broker.ts','context-continuity-client.ts','context-continuity.ts','context-compaction-runtime.ts','context-compaction-monitor.ts','specialist-result.ts','specialist-result-receipt.ts','review-continuity.ts'])assert.ok(pack.files.some(f=>f.path===`.pi/harnesses/agent-hub/${file}`),file);
   assert.ok(pack.files.some(f=>f.path==='.pi/harnesses/lib/system1/config-context-compaction.js'));
   assert.ok(pack.files.some(f=>f.path==='.pi/harnesses/lib/context-compaction-policy.js'));
-  const extracted=join(dir,'package');mkdirSync(extracted);execFileSync('tar',['-xzf',archive,'--strip-components=1','-C',extracted]);
+  const extracted=join(dir,'package');mkdirSync(extracted);extractCurrentTestPackage({archive,directory:extracted});
   // Test-only fixtures, not runtime dependencies. Production imports resolve solely
   // inside the extracted tarball; no source-tree symlink or import is installed.
   const hub=join(extracted,'.pi/harnesses/agent-hub');

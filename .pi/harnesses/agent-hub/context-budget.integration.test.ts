@@ -87,7 +87,7 @@ test("live Hub and af-context use the same extracted prompt and ledger before a 
 	assert.match(source, /function buildHubSystemPrompt\(\): \{ systemPrompt: string \} \{[\s\S]*assembleHubPrompt\(hubPromptCtx\)[\s\S]*lastHubLedger = built\.ledger/);
 	assert.match(contextUiSource, /deps\.buildHubSystemPrompt\(\);[\s\S]*ledger: deps\.getPromptLedger\(\)/);
 	assert.match(source, /before_agent_start"[\s\S]*turnHandlers\.beforeAgentStart/);
-	assert.match(turnLifecycleSource, /beforeAgentStart\(\) \{ resetTurn\(\); return ports\.buildPrompt\(\); \}/);
+	assert.match(turnLifecycleSource, /beforeAgentStart\(\) \{ resetTurn\(true\); return ports\.buildPrompt\(\); \}/);
 	assert.doesNotMatch(source, /return \{ systemPrompt: built\.systemPrompt,[\s\S]{0,40}ledger/);
 });
 

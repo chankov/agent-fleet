@@ -31,7 +31,7 @@ import { applyModelOverride, clampDelegateDepth, DELEGATE_TREE_SPAWN_BUDGET, fal
 import { contextOverflowDiagnostic, shouldRecycleSession } from "./run-budget.js";
 import { estimatePromptTokens, resolveContextWindow, shouldRecycleBeforeSpawn } from "./context-window.js";
 import { quarantineIfUnusable } from "./session-health.js";
-import { requireSafetyHarness } from "./safety-routing.ts";
+import { requireSafetyHarness, isDurableEditorExtensionSet } from "./safety-routing.ts";
 import { currentDurableLocalRole } from "./durable-local-role-context.ts";
 import { currentRecoveryAttempt } from "./no-progress.ts";
 import { selectDurableInspectionReviewer } from "./dispatch-native-spawn.ts";
@@ -48,6 +48,7 @@ export function sessionObserverAssignment(config: ProactiveConfig | null | undef
 	return isProactiveSpecialist(personaKey) && config && isCaptureEnabled(config) ? { ...assignment, config } : undefined;
 }
 
+import { validDurableEditorFile } from './durable-role-read-target.ts';
 import {remoteReview,type ReviewContext} from "./worktree-review.ts";
 
 export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: boolean, requestedContract?: Omit<TaskResumeInput, "previous">): Promise<PreparedNativeRun | NativeDispatchResult> {
@@ -66,8 +67,12 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
  const isolatedReview = activeCheck && base.access?.reviewMode === "run-checks";
  const operatorReview = activeCheck && base.access?.reviewMode === "operator-current-state";
  const operatorCargoIsolation = operatorReview && process.platform === "linux" && !!process.env[REVIEW_TEST_IMAGE_ENV]?.trim();
- const declaredToolList = base.access?.tools ?? state.def.tools;
- const permissions = inspection ? declaredToolList : requestedContract?.permissions ?? declaredToolList;
+ const durableEditor = !!currentDurableLocalRole() && personaKey === 'editor' && base.access?.writable === true;
+ const allowedTools = base.access?.tools ?? state.def.tools;
+ const requestedPermissions = requestedContract?.permissions ?? allowedTools;
+ const requestedTools = typeof requestedPermissions === 'string' ? requestedPermissions.split(',') : requestedPermissions;
+ const declaredToolList = durableEditor ? ['read', 'write'].filter(name => allowedTools.split(',').includes(name) && requestedTools.includes(name)).join(',') : allowedTools;
+ const permissions = inspection || durableEditor ? declaredToolList : requestedContract?.permissions ?? declaredToolList;
  const admittedCwd=ctx.cwd||process.cwd();
  const payloadSnapshot=JSON.stringify([task,scopeGlobs,inputArtifacts]);
 	// The assignment's practices select a practice-level model before the role default (D9).
@@ -110,7 +115,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
   taskId:requestedContract?.taskId??task,instructions:requestedContract?.instructions??task,
   boundAssertionIds:requestedContract?.boundAssertionIds,
   scope:requestedContract?.scope??scopeGlobs,deliverables:requestedContract?.deliverables,
-  artifacts:requestedContract?.artifacts??inputArtifacts.map(a=>a.path),permissions:inspection ? declaredToolList : requestedContract?.permissions??state.def.tools,
+  artifacts:requestedContract?.artifacts??inputArtifacts.map(a=>a.path),permissions:inspection || durableEditor ? declaredToolList : requestedContract?.permissions??state.def.tools,
  }));
 	let resumeAllowed = resumeContract.resumeAllowed && !!state.sessionFile && existsSync(state.sessionFile);
 	if (resumeAllowed) copyFileSync(state.sessionFile!, agentSessionFile);
@@ -266,18 +271,26 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 		const recovery = currentRecoveryAttempt();
 		const bound = recovery?.taskId === durableOwner.taskId && recovery.toolCallId === durableOwner.toolCallId && recovery.bindDispatch(base.dispatchId);
 		if (!bound) return { ...await base.finishRun('durable_reviewer_binding_unavailable: physical dispatch id was not bound to the reserved operation before effects. Nothing started.', 1), lifecycle: { launched: false, closeSeen: false } };
-		const selected = selectDurableInspectionReviewer({
-			role: personaKey, inspection, linked: linkedReview, queued: false,
-			tools: effectiveTools.split(',').filter(Boolean), extensions,
-			boundedOutput: Boolean(boundedOutput), filesystem: Boolean(deterministicTools), delegated: delegationActive,
-		});
-		if (selected !== 'durable') return { ...await base.finishRun(selected.fence, 1), lifecycle: { launched: false, closeSeen: false } };
-		durableInspection = true;
+		if (durableEditor) {
+			const supported = !stageConfirmation && !linkedReview && !delegationActive && !boundedOutput && !deterministicTools &&
+				effectiveTools === 'read,write,submit_result' && isDurableEditorExtensionSet(extensions);
+			if (!supported || !scopeGlobs.length || !scopeGlobs.every(path => validDurableEditorFile(admittedCwd, path))) {
+				return base.finishRun('Durable editor requires exact existing project files and its guarded read/write catalog. Nothing started.', 1);
+			}
+		} else {
+			const selected = selectDurableInspectionReviewer({
+				role: personaKey, inspection, linked: linkedReview, queued: false,
+				tools: effectiveTools.split(',').filter(Boolean), extensions,
+				boundedOutput: Boolean(boundedOutput), filesystem: Boolean(deterministicTools), delegated: delegationActive,
+			});
+			if (selected !== 'durable') return { ...await base.finishRun(selected.fence, 1), lifecycle: { launched: false, closeSeen: false } };
+			durableInspection = true;
+		}
 	}
  let runPrompt = deps.appendDeclaredScope(deps.appendInputArtifacts(task, inputArtifacts), scopeGlobs) + "\n\n" + SPECIALIST_RESULT_INSTRUCTION;
 	let writeIsolation: WriteIsolationRequest | undefined;
 	let writeIsolationPolicy;
-	if (assist['write-isolation'] || activeCheck || durableInspection) {
+	if (assist['write-isolation'] || activeCheck || durableInspection || durableEditor) {
 		const artifactRoot = safePathWithin(base.sessionDir, "artifacts");
 		const tempRoot = safePathWithin(base.evidenceDir, "runtime-tmp");
 		mkdirSync(artifactRoot, { recursive: true, mode: 0o700 });
@@ -377,6 +390,6 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 		resumeAllowed,
 		replacementSystemPrompt,
 		runPrompt,
-		durableInspection,
+		durableInspection, durableEditor,
 	};
 }

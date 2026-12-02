@@ -726,6 +726,7 @@ export function createDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		let durableOwner: DurableLocalRoleCall | undefined;
 		try { durableOwner = durableLocalRoleForToolCall(id); }
 		catch { return refusal(d, requested, params.task, 'not_started', 'Durable role admission changed; no dispatch started.', 'not_started'); }
+		if (durableOwner && params.backend === 'coms') return refusal(d, requested, params.task, 'durable_bridge_unsupported', 'durable_bridge_unsupported: peer execution has no local Durable tool lease. Nothing started.', 'durable_bridge_unsupported');
 		if (durableOwner && params.after !== undefined) return refusal(d, requested, params.task, 'durable_reviewer_queue_unsupported', 'durable_reviewer_queue_unsupported: deferred after queue is fail-closed pending parity. Nothing started.', 'durable_reviewer_queue_unsupported');
 		let queue: { leave: () => void } | null = null;
 		if (params.after !== undefined) {
@@ -783,7 +784,13 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		try { durableOwner = durableLocalRoleForToolCall(id); }
 		catch { return refusal(d, agent, params.task, 'not_started', 'Durable role admission changed; no dispatch started.', 'not_started'); }
 		const durablePersona = d.state.getAgentStates().get(agent)?.def;
-		if (durableOwner && !(durablePersona && isReviewerRole(agent) && isInspectionAccess(dispatchAccess(durablePersona, params.review_mode)))) return refusal(d, agent, params.task, 'durable_reviewer_mode_unsupported', 'durable_reviewer_mode_unsupported: only an exact read-only inspection reviewer continues to native preparation; other modes stay fail-closed pending parity. Nothing started.', 'durable_reviewer_mode_unsupported');
+		if (durableOwner) {
+			const access = durablePersona && dispatchAccess(durablePersona, params.review_mode);
+			const editor = agent === 'editor' && access?.writable && params.scope?.length;
+			if (!editor && !(isReviewerRole(agent) && isInspectionAccess(access))) {
+				return refusal(d, agent, params.task, 'durable_reviewer_mode_unsupported', 'Durable dispatch requires an editor with explicit file scope or an inspection reviewer. Nothing started.', 'durable_reviewer_mode_unsupported');
+			}
+		}
         if (independentReview && params.review_base === undefined && params.review_head === undefined && isReviewPersona(agent) && (!params.review_mode || params.review_mode === "changes") && !needsComsWriter(d, agent, params) && !params.review_reason && !params.deliverables?.length && !/(?:USER|ORCHESTRATOR)_ANSWER:/.test(params.task) && !d.state.getActiveWritableDispatches() && !d.state.getActiveWriters?.().length && d.state.getProcessState && !d.state.getProcessState().independentRuntimeRequired) {
             const state=d.state.getProcessState();
             let cached=null;

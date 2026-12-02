@@ -20,6 +20,15 @@ export function prepareSharedTestPackage(root, directory) {
   writeFileSync(join(directory, metadataFile), JSON.stringify({ source, metadata }), { mode: 0o600 });
 }
 
+// Current-release scenarios only need the root package. Historical upgrade
+// scenarios extract the full archive so their three-way merge bases exist.
+export function extractCurrentTestPackage({ archive, directory }) {
+  execFileSync("tar", [
+    "-xzf", archive, "-C", directory, "--strip-components=1",
+    "--exclude=package/.versions", "--exclude=package/.versions/*",
+  ]);
+}
+
 function packTestPackage({ root, directory, dryRun = false, env = process.env, timeout = 120_000 }) {
   const args = ["pack", "--ignore-scripts", "--json", ...(dryRun ? ["--dry-run"] : ["--pack-destination", directory])];
   // Historical release snapshots make the JSON file listing exceed Node's default buffer.

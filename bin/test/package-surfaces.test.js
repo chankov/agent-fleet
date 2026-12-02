@@ -183,7 +183,8 @@ test("task-triage tests have a separate guarded registration included in the ful
   const registered = selectPhaseTestFiles("task-triage");
   for (const file of ["task-triage-config.test.ts", "task-triage-state.test.ts", "task-triage-policy.test.ts", "task-triage-obligations.test.ts",
     "task-triage-authorization.test.ts", "task-triage-runtime.test.ts", "task-triage-effects.integration.test.ts", "task-triage-pressure.integration.test.ts",
-    "task-triage-persisted-compaction.integration.test.ts", "task-triage-real-pi.integration.test.ts"]) assert.ok(registered.some(path => path.endsWith(`/${file}`)), file);
+    "task-triage-persisted-compaction.integration.test.ts", "task-triage-pi-resume.integration.test.ts",
+    "task-triage-real-pi.integration.test.ts"]) assert.ok(registered.some(path => path.endsWith(`/${file}`)), file);
   assert.ok(fullTestCommands.installed.some(command => command.includes("test:task-triage")));
   assert.ok(registered.every(file => !file.includes("user-run")));
 });

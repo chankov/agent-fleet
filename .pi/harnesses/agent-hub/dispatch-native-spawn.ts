@@ -187,10 +187,11 @@ function createSpawnCallbacks(run: PreparedNativeRun, drift: DriftRuntime, usage
 
 const ROLE_THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
-/** Admitted inspection reviewer only. Never falls back to Legacy spawn. */
-async function launchDurableInspectionReviewer(run: PreparedNativeRun, owner: DurableLocalRoleCall): Promise<NativeSpawnOutcome['res']> {
+/** Runs the catalog admitted at preparation under the original Fleet attempt. */
+async function launchDurableRole(run: PreparedNativeRun, owner: DurableLocalRoleCall): Promise<NativeSpawnOutcome['res']> {
 	const fence = (reason: string): SpawnPiAgentResult => ({ output: '', stderr: reason, exitCode: 1, spawnError: reason, modelUsed: run.model, toolCallsStarted: 0, lifecycle: { launched: false, closeSeen: false } });
-	if (run.durableInspection !== true) return fence('durable_reviewer_preparation_unsupported: this run was not admitted as the exact inspection reviewer. Nothing started.');
+	const editor = run.durableEditor === true && run.personaKey === 'editor' && run.access?.writable === true;
+	if (!editor && run.durableInspection !== true) return fence('durable_reviewer_preparation_unsupported: this run was not admitted as the exact inspection reviewer. Nothing started.');
 	const recovery = currentRecoveryAttempt();
 	if (!recovery || recovery.taskId !== owner.taskId || recovery.toolCallId !== owner.toolCallId || !recovery.bindDispatch(run.dispatchId)) {
 		return fence('durable_reviewer_binding_unavailable: physical dispatch id was not bound to the reserved operation before launch. Nothing started.');
@@ -214,11 +215,11 @@ async function launchDurableInspectionReviewer(run: PreparedNativeRun, owner: Du
 		operationId: recovery.operationId, attemptId: recovery.attemptId,
 		practices: run.resumeContract.practices?.length ? run.resumeContract.practices : ['review'],
 		model: { provider, modelId }, scope: run.scopeGlobs, prompt: run.runPrompt,
-		resultContract: 'fleet-structured-result', role: 'reviewer', catalog: [...RESEARCH_SDK_CATALOG],
-		signal: owner.signal, instructions: run.replacementSystemPrompt, extensions: run.extensions,
-		thinkingLevel, runBudgetMs: run.turnBudget.agentTurnMs, readAccess: 'guard-pinned-file',
+		resultContract: 'fleet-structured-result', role: editor ? 'editor' : 'reviewer', catalog: editor ? ['read','write'] : [...RESEARCH_SDK_CATALOG],
+		signal: owner.signal, instructions: editor ? run.replacementSystemPrompt + '\nUse read and write on the assigned exact files. Read back each written file, list it in changed_files and evidence, then call submit_result last.' : run.replacementSystemPrompt, extensions: run.extensions,
+		thinkingLevel, runBudgetMs: run.turnBudget.agentTurnMs, readAccess: editor ? 'exact-scope' : 'guard-pinned-file', modelTextCompletion: editor,
 		boundAssertionIds: run.resumeContract.boundAssertionIds,
-		pilotNativeIsolation: { enabled: true, tempPaths: [scratch] },
+		pilotNativeIsolation: { enabled: true, tempPaths: [scratch], ...(editor ? {allowlist: [...run.scopeGlobs]} : {}) },
 		onToolProcess: process => { run.state.proc = process; },
 	}, {
 		signal: owner.signal,
@@ -313,7 +314,7 @@ export async function runPreparedNative(run: PreparedNativeRun): Promise<NativeS
 	const res = await deps.providerSemaphore.run(model, async () => {
   if(!run.nativeAdmitted())return {output:'Native admission changed while queued; no child started.',stderr:'',exitCode:143,modelUsed:model,toolCallsStarted:0,lifecycle:{launched:false,closeSeen:false}};
 		const durableOwner = currentDurableLocalRole();
-		if (durableOwner) return launchDurableInspectionReviewer(run, durableOwner);
+		if (durableOwner) return launchDurableRole(run, durableOwner);
 		let result = await deps.spawnPiAgentWithModelFallback(spawnOptions, originalModelFallback, callbacks);
 		if (!result.spawnError && isCorruptSessionExit({ code: result.exitCode, output: result.output, stderr: result.stderr })) {
 			const quarantine = forceQuarantineSession(agentSessionFile, deps.getSessionHealthIo());

@@ -241,37 +241,10 @@ test("Pi loads the guarded agent-hub extension stack through jiti", () => {
 	assertExtensionStackLoaded(runExtensionStack(repoRoot));
 });
 
-test("Hub tool schemas avoid regex lookaround rejected by Azure", () => {
-	const workspace = mkdtempSync(join(tmpdir(), "agent-hub-azure-schema-"));
-	try {
-		const capturePath = join(workspace, "tools.json");
-		const probePath = join(workspace, "probe.ts");
-		writeFileSync(probePath, `
-import { writeFileSync } from "node:fs";
-export default function (pi) {
-  pi.on("session_start", () => {
-    writeFileSync(process.env.TOOL_CAPTURE, JSON.stringify(pi.getAllTools().map(tool => ({ name: tool.name, parameters: tool.parameters }))));
-  });
-}
-`);
-		assertExtensionStackLoaded(runExtensionStack(repoRoot, ["-e", probePath, "--solo"], { TOOL_CAPTURE: capturePath }));
-		const tools = JSON.parse(readFileSync(capturePath, "utf8"));
-		assert.ok(tools.some((tool: any) => tool.name === "spawn_research"));
-		// Azure validates every supplied tool, even tools the model never calls.
-		function assertPortablePatterns(schema: any, path: string): void {
-			if (!schema || typeof schema !== "object") return;
-			if (typeof schema.pattern === "string") {
-				assert.doesNotMatch(schema.pattern, /\(\?(?:[=!]|<[=!])/, `${path}.pattern must not use regex lookaround`);
-			}
-			for (const [key, value] of Object.entries(schema)) assertPortablePatterns(value, `${path}.${key}`);
-		}
-		for (const tool of tools) assertPortablePatterns(tool.parameters, `${tool.name}.parameters`);
-	} finally {
-		rmSync(workspace, { recursive: true, force: true });
-	}
-});
-
-test("Hub fleet, verification, coms, and Herdr schemas stay compact without changing their fields", () => {
+type CapturedToolSchema = { name: string; description: string; parameters: any };
+let capturedToolSchemas: CapturedToolSchema[] | undefined;
+function readToolSchemas() {
+	if (capturedToolSchemas) return capturedToolSchemas;
 	const workspace = mkdtempSync(join(tmpdir(), "agent-hub-schema-runtime-"));
 	try {
 		const capturePath = join(workspace, "tools.json");
@@ -280,45 +253,61 @@ test("Hub fleet, verification, coms, and Herdr schemas stay compact without chan
 import { writeFileSync } from "node:fs";
 export default function (pi) {
   pi.on("session_start", () => {
-    const tools = pi.getAllTools().map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
+    const tools = pi.getAllTools().map(({ name, description, parameters }) => ({ name, description, parameters }));
     writeFileSync(process.env.TOOL_CAPTURE, JSON.stringify(tools));
   });
 }
 `);
-		const result = spawnSync(piExecutable, ["--mode", "rpc", "--no-session", "--no-extensions", ...extensionPaths.flatMap(extensionPath => ["-e", extensionPath]), "-e", probePath, "--solo"], {
-			cwd: repoRoot, encoding: "utf8", env: { ...process.env, PI_OFFLINE: "1", TOOL_CAPTURE: capturePath },
-		});
-		assertExtensionStackLoaded(result);
-		const tools = JSON.parse(readFileSync(capturePath, "utf8"));
-		const names = ["dispatch_agent", "spawn_research", "set_assertions", "update_assertion", "get_assertions", "coms_list", "coms_send", "coms_get", "coms_await", "herdr_spawn_peer", "herdr_spawn_pane", "herdr_read_pane", "herdr_close_pane", "herdr_notify"];
-		const selected = tools.filter((tool: any) => names.includes(tool.name));
-		assert.equal(selected.length, names.length);
-		// The opt-in triage trace adds two fields; keep the original budget for
-		// the existing schema and bound the new fields independently.
-		const dispatch = selected.find((tool: any) => tool.name === "dispatch_agent");
-		const { triage_id, triage_reason, worktree, review_head, review_base, review_mode, parallel, practices, after, ...baseProperties } = dispatch.parameters.properties;
-		assert.ok(triage_id && triage_reason, "triage trace fields must be present");
-        assert.ok(review_mode && JSON.stringify(review_mode).length < 400, "explicit current-state review field remains separately bounded");
-		assert.ok(worktree && review_head && JSON.stringify([worktree,review_head]).length < 180, "linked checkout and expected commit are bounded");
-		assert.ok(parallel && JSON.stringify(parallel).length < 120, "parallel writer flag (2026-11-11) is separately bounded");
-		assert.ok(practices && JSON.stringify(practices).length < 260, "role practices (PLAN-11-01) are separately bounded");
-		assert.ok(after && JSON.stringify(after).length < 120, "dependent assignments (PLAN-11-01 D13) are separately bounded");
-		const research = selected.find((tool: any) => tool.name === "spawn_research");
-		const { practices: researchPractices, ...researchBase } = research.parameters.properties;
-		assert.ok(researchPractices && JSON.stringify(researchPractices).length < 120, "research practices are separately bounded");
-		const baseTools = selected.map((tool: any) => tool === dispatch ? {
-			...tool, parameters: { ...tool.parameters, properties: baseProperties },
-		} : tool === research ? { ...tool, parameters: { ...tool.parameters, properties: researchBase } } : tool);
-		assert.ok(JSON.stringify(baseTools).length < 8_000, `compact baseline schemas=${JSON.stringify(baseTools).length}`);
-		// +100 over the earlier 8,500 for the separately bounded parallel flag (2026-11-11),
-		// +350 for the separately bounded role practices and +100 for `after` (PLAN-11-01).
-		assert.ok(JSON.stringify(selected).length < 9_130, `compact serialized schemas=${JSON.stringify(selected).length}`);
-		for (const [name, fields] of [["dispatch_agent", ["triage_id", "triage_reason", "agent", "practices", "task", "artifacts", "scope", "deliverables", "scope_mode", "watchdog", "review_reason", "private_config_files", "verifier_sources", "worktree", "review_head", "review_base", "review_mode", "parallel", "after", "backend"]], ["spawn_research", ["task", "practices", "persona", "model", "artifacts", "read_scope", "goal", "expected_result"]], ["set_assertions", ["plan_step", "assertions"]], ["coms_send", ["target", "prompt", "handoff_token", "conversation_id", "response_schema", "reply_timeout_ms"]], ["herdr_spawn_peer", ["name", "runner", "persona", "no_persona", "model", "read_only", "direction"]]] as const) {
-			const tool = selected.find((entry: any) => entry.name === name);
-			assert.deepEqual(Object.keys(tool.parameters.properties), fields, `${name} accepted fields`);
-		}
+		assertExtensionStackLoaded(runExtensionStack(repoRoot, ["-e", probePath, "--solo"], { TOOL_CAPTURE: capturePath }));
+		capturedToolSchemas = JSON.parse(readFileSync(capturePath, "utf8")) as CapturedToolSchema[];
+		return capturedToolSchemas;
 	} finally {
 		rmSync(workspace, { recursive: true, force: true });
+	}
+}
+
+test("Hub tool schemas avoid regex lookaround rejected by Azure", () => {
+	const tools = readToolSchemas();
+	assert.ok(tools.some(tool => tool.name === "spawn_research"));
+	// Azure validates every supplied tool, even tools the model never calls.
+	function assertPortablePatterns(schema: any, path: string): void {
+		if (!schema || typeof schema !== "object") return;
+		if (typeof schema.pattern === "string") {
+			assert.doesNotMatch(schema.pattern, /\(\?(?:[=!]|<[=!])/, `${path}.pattern must not use regex lookaround`);
+		}
+		for (const [key, value] of Object.entries(schema)) assertPortablePatterns(value, `${path}.${key}`);
+	}
+	for (const tool of tools) assertPortablePatterns(tool.parameters, `${tool.name}.parameters`);
+});
+
+test("Hub fleet, verification, coms, and Herdr schemas stay compact without changing their fields", () => {
+	const tools = readToolSchemas();
+	const names = ["dispatch_agent", "spawn_research", "set_assertions", "update_assertion", "get_assertions", "coms_list", "coms_send", "coms_get", "coms_await", "herdr_spawn_peer", "herdr_spawn_pane", "herdr_read_pane", "herdr_close_pane", "herdr_notify"];
+	const selected = tools.filter((tool: any) => names.includes(tool.name));
+	assert.equal(selected.length, names.length);
+	// The opt-in triage trace adds two fields; keep the original budget for
+	// the existing schema and bound the new fields independently.
+	const dispatch = selected.find((tool: any) => tool.name === "dispatch_agent");
+	const { triage_id, triage_reason, worktree, review_head, review_base, review_mode, parallel, practices, after, ...baseProperties } = dispatch.parameters.properties;
+	assert.ok(triage_id && triage_reason, "triage trace fields must be present");
+	assert.ok(review_mode && JSON.stringify(review_mode).length < 400, "explicit current-state review field remains separately bounded");
+	assert.ok(worktree && review_head && JSON.stringify([worktree,review_head]).length < 180, "linked checkout and expected commit are bounded");
+	assert.ok(parallel && JSON.stringify(parallel).length < 120, "parallel writer flag (2026-11-11) is separately bounded");
+	assert.ok(practices && JSON.stringify(practices).length < 260, "role practices (PLAN-11-01) are separately bounded");
+	assert.ok(after && JSON.stringify(after).length < 120, "dependent assignments (PLAN-11-01 D13) are separately bounded");
+	const research = selected.find((tool: any) => tool.name === "spawn_research");
+	const { practices: researchPractices, ...researchBase } = research.parameters.properties;
+	assert.ok(researchPractices && JSON.stringify(researchPractices).length < 120, "research practices are separately bounded");
+	const baseTools = selected.map((tool: any) => tool === dispatch ? {
+		...tool, parameters: { ...tool.parameters, properties: baseProperties },
+	} : tool === research ? { ...tool, parameters: { ...tool.parameters, properties: researchBase } } : tool);
+	assert.ok(JSON.stringify(baseTools).length < 8_000, `compact baseline schemas=${JSON.stringify(baseTools).length}`);
+	// +100 over the earlier 8,500 for the separately bounded parallel flag (2026-11-11),
+	// +350 for the separately bounded role practices and +100 for `after` (PLAN-11-01).
+	assert.ok(JSON.stringify(selected).length < 9_130, `compact serialized schemas=${JSON.stringify(selected).length}`);
+	for (const [name, fields] of [["dispatch_agent", ["triage_id", "triage_reason", "agent", "practices", "task", "artifacts", "scope", "deliverables", "scope_mode", "watchdog", "review_reason", "private_config_files", "verifier_sources", "worktree", "review_head", "review_base", "review_mode", "parallel", "after", "backend"]], ["spawn_research", ["task", "practices", "persona", "model", "artifacts", "read_scope", "goal", "expected_result"]], ["set_assertions", ["plan_step", "assertions"]], ["coms_send", ["target", "prompt", "handoff_token", "conversation_id", "response_schema", "reply_timeout_ms"]], ["herdr_spawn_peer", ["name", "runner", "persona", "no_persona", "model", "read_only", "direction"]]] as const) {
+		const tool = selected.find((entry: any) => entry.name === name);
+		assert.deepEqual(Object.keys(tool.parameters.properties), fields, `${name} accepted fields`);
 	}
 });
 
@@ -651,14 +640,9 @@ export default function (pi) {
 			await new Promise(resolve => setTimeout(resolve, 20));
 		}
 		await rpc.waitForNotification("Context reached 70%; pausing the tool loop for automatic compaction.", 10_000);
-		const abortReadyDeadline = Date.now() + 10_000;
-		while (!(existsSync(eventPath) && readFileSync(eventPath, "utf8").includes('"type":"provider_aborted"'))) {
-			if (Date.now() >= abortReadyDeadline) break;
-			await new Promise(resolve => setTimeout(resolve, 20));
-		}
-		if (!(existsSync(eventPath) && readFileSync(eventPath, "utf8").includes('"type":"provider_aborted"'))) {
-			await rpc.waitForNotification("Automatic context compaction started.", 10_000);
-		}
+		// Preemption can prevent the provider call altogether. Both branches
+		// start compaction, and the fixture keeps its summary gated until input is queued.
+		await rpc.waitForNotification("Automatic context compaction started.", 10_000);
 		assert.equal((await rpc.request({ type: "prompt", message: "deferred-after-pressure" })).success, true,
 			"input arriving during recovery is handled rather than rejected as streaming");
 		writeFileSync(gatePath, "queued");

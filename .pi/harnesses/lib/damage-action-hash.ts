@@ -11,9 +11,12 @@ function canonical(value:any,seen=new Set<object>()):any{
   return Object.fromEntries(Object.keys(value).sort().filter(k=>value[k]!==undefined).map(k=>[k,canonical(value[k],seen)]));
  }finally{seen.delete(value);}
 }
+export function canonicalDamageTarget(input:unknown):string {
+ return sha(JSON.stringify(canonical(input)));
+}
 /** Full JSON input identity is independent of object-key order, not of field values. */
-export function damageActionHashes(operation:string,input:unknown):{target:string;legacyTargets:readonly string[]}{
- const target=sha(JSON.stringify(canonical(input))),legacy=new Set<string>();
+export function damageActionHashes(operation:string,input:unknown):{target:string;targetEncoding:'canonical-json';legacyTargets:readonly string[]}{
+ const target=canonicalDamageTarget(input),legacy=new Set<string>();
  // Compatibility for the previously unwired v1 helpers' raw JSON hashes.
  // Only the small, known native scalar argument shapes are enumerated.
  const fields=operation==='bash'?['command','timeout']:operation==='write'?['path','content']:operation==='edit'?['path','oldText','newText']:[];
@@ -24,5 +27,5 @@ export function damageActionHashes(operation:string,input:unknown):{target:strin
    visit([],keys);
   }
  }
- return {target,legacyTargets:Object.freeze([...legacy].filter(h=>h!==target).sort())};
+ return {target,targetEncoding:'canonical-json',legacyTargets:Object.freeze([...legacy].filter(h=>h!==target).sort())};
 }

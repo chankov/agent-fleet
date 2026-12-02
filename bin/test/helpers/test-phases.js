@@ -61,6 +61,7 @@ export const testPhases = {
       ".pi/harnesses/agent-hub/task-triage-effects.integration.test.ts",
       ".pi/harnesses/agent-hub/task-triage-pressure.integration.test.ts",
       ".pi/harnesses/agent-hub/task-triage-persisted-compaction.integration.test.ts",
+      ".pi/harnesses/agent-hub/task-triage-pi-resume.integration.test.ts",
       ".pi/harnesses/agent-hub/task-triage-real-pi.integration.test.ts",
     ],
     stripTypes: true,

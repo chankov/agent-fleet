@@ -43,6 +43,7 @@
     "af-dispatch-policy",
     "af-handoff",
     "af-hub-report",
+    "af-hub-timing",
     "af-models",
     "af-poll",
     "af-recover",

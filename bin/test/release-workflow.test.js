@@ -64,7 +64,7 @@ test("npm test defaults to a fast local lane while the full suite remains availa
   assert.ok(fullTestCommands.source.some(command => command.join(" ") === "npm run test:file-discovery -- --full"));
   assert.ok(selectPhaseTestFiles("file-discovery", { full: true })
     .includes(".pi/harnesses/agent-hub/dispatch-triage.test.ts"));
-  assert.ok(fullTestCommands.installed.some(command => command.includes("bin/test/run-full.js")));
+  assert.deepEqual(fullTestCommands.full, ["node", "bin/test/run-full.js"]);
   const fastRunner = readFileSync(new URL("./run-fast.js", import.meta.url), "utf8");
   assert.ok(fastRunner.includes('"bin/test/features.test.js"'));
   assert.ok(fastRunner.includes('".pi/harnesses/agent-hub/proactive-config.test.ts"'));
@@ -77,6 +77,20 @@ test("the full lane assigns every fast or specialised test file to one phase", (
   const specialised = selectFullSpecializedTestFiles();
   const remaining = selectFullTestFiles();
   const files = [...fullFast, ...specialised, ...remaining];
+  const combinedFast = [
+    ...selectFastTestFiles({ full: true, phase: "bounded" }),
+    ...selectFastTestFiles({ full: true, phase: "parallel" }),
+  ];
+  const combinedFull = [
+    ...selectFullTestFiles({ phase: "tarball" }),
+    ...selectFullTestFiles({ phase: "setup" }),
+    ...selectFullTestFiles({ phase: "remaining" }),
+  ];
+  assert.deepEqual(combinedFast.sort(), [...fullFast].sort());
+  assert.deepEqual(combinedFull.sort(), [...remaining].sort());
+  const observer = ".pi/harnesses/agent-hub/proactive-observer.test.ts";
+  assert.ok(selectFastTestFiles({ full: true, phase: "bounded" }).includes(observer));
+  assert.ok(!standaloneFast.includes(observer));
   const covered = new Set(files);
   assert.equal(covered.size, files.length, "test files must not run twice");
   for (const file of standaloneFast) assert.ok(covered.has(file), file);
@@ -85,6 +99,7 @@ test("the full lane assigns every fast or specialised test file to one phase", (
   }
   assert.ok(remaining.includes("bin/test/package-surfaces.test.js"));
   assert.ok(remaining.includes("bin/test/setup-tty.test.js"));
+  assert.ok(selectFullTestFiles({ phase: "setup" }).includes("bin/test/setup-tty.test.js"));
   assert.ok(specialised.includes(".pi/harnesses/lib/system1/config-file-discovery.test.js"));
   assert.ok(fullTestCommands.source.some(command => command.includes("test:damage-relay")));
   assert.match(packageJson.scripts["test:damage-relay"], /run-node-phase\.js --phase=damage-relay/);

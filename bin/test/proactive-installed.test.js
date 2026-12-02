@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { getTestPackage } from './helpers/test-package.js';
+import { extractCurrentTestPackage, getTestPackage } from './helpers/test-package.js';
 const repo=fileURLToPath(new URL('../..',import.meta.url));
 // The 12 shipped proactive runtime files (closure + manifest). Explicit so a
 // new runtime file or a dropped .mjs worker fails loudly instead of drifting.
@@ -39,7 +39,7 @@ function packAndExtract(dir){
  }
  const files=new Set(release.metadata.files.map(f=>f.path));
  const extracted=join(dir,'package');mkdirSync(extracted);
- execFileSync('tar',['-xzf',release.archive,'--strip-components=1','-C',extracted]);
+ extractCurrentTestPackage({archive:release.archive,directory:extracted});
  return {files,extracted};
 }
 
@@ -49,7 +49,7 @@ function realSetup(extracted,ws,args=[]){
  mkdirSync(ws,{recursive:true});
  const env=scrubbedEnv({PI_OFFLINE:'1'});
  assertNoRemoteKeys(env,'setup');
- const out=execFileSync(process.execPath,[join(extracted,'bin/cli.js'),'setup','--workspace',ws,'--preset','default','--features','none','--yes',...args],{encoding:'utf8',timeout:120000,env});
+ const out=execFileSync(process.execPath,[join(extracted,'bin/cli.js'),'setup','--workspace',ws,'--preset','default','--features','none','--json','--yes',...args],{encoding:'utf8',timeout:120000,env});
  return out;
 }
 

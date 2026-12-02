@@ -111,19 +111,32 @@ try:
  deadline=time.time()+20
  while not ready.exists() and time.time()<deadline: drain(.2)
  if not ready.exists(): raise RuntimeError("fixture not ready")
- drain(1)
- for text,delay in [("/triage-ui-fill applied",.8),("",2),("/af-agents-list",1)]:
-  os.write(fd,(text+"\\r").encode());drain(delay)
- if b"Task triage" not in buf: raise RuntimeError("no task triage in Fleet")
- os.write(fd,b"1");drain(.8)
- if b"capture OFF" not in buf: raise RuntimeError("viewer capture not off")
- os.write(fd,b"e");drain(.4);os.write(fd,b"\\x1b");drain(.4);os.write(fd,b"q");drain(.4)
- os.write(fd,b"/triage-ui-fill viewer-withheld\\r");drain(.8);os.write(fd,b"\\r");drain(2)
- os.write(fd,b"/af-agents-list\\r");drain(1);os.write(fd,b"1");drain(.8)
- os.write(fd,b"\\r");drain(.5)
- if b"payload withheld or too large" not in buf: raise RuntimeError("oversized viewer payload not withheld")
- os.write(fd,b"\\x1b");drain(.3);os.write(fd,b"d");drain(.3);os.write(fd,b"\\x1b");drain(.3);os.write(fd,b"q");drain(.3)
- os.write(fd,b"/quit\\r");drain(1)
+ def wait_for(text,start=0):
+  deadline=time.monotonic()+10
+  while text not in buf[start:] and time.monotonic()<deadline: drain(.05)
+  if text not in buf[start:]: raise RuntimeError("not rendered: "+text.decode())
+ def step(keys,text):
+  start=len(buf)
+  os.write(fd,keys)
+  wait_for(text,start)
+ wait_for(b"Offline HUMAN UI fixture")
+ step(b"/triage-ui-fill applied\\r",b"Synthetic applied input is in the editor")
+ step(b"\\r",b"Synthetic reply only.")
+ step(b"/af-agents-list\\r",b"Task triage")
+ step(b"1",b"capture OFF")
+ step(b"e",b"capture ON")
+ step(b"\\x1b",b"Task triage")
+ os.write(fd,b"q")
+ step(b"/triage-ui-fill viewer-withheld\\r",b"Synthetic viewer-withheld input is in the editor")
+ step(b"\\r",b"Synthetic reply only.")
+ step(b"/af-agents-list\\r",b"Task triage")
+ step(b"1",b"capture ON")
+ step(b"\\r",b"payload withheld or too large")
+ step(b"\\x1b",b"enable")
+ step(b"d",b"capture OFF")
+ step(b"\\x1b",b"Task triage")
+ os.write(fd,b"q")
+ os.write(fd,b"/quit\\r")
  deadline=time.time()+5
  status=None
  while time.time()<deadline:

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { canonicalExecutor, createNoProgressGuard } from './no-progress.ts';
-import { mkdtempSync, mkdirSync, appendFileSync, readFileSync, existsSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, appendFileSync, readFileSync, existsSync, readdirSync, rmSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -16,7 +16,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-replaced' | 'editor-overwritten' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -30,7 +30,9 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const restartProbe = crash === 'a1-command-restart';
 	const recoverProbe = crash === 'recover-before-claim' || crash === 'recover-after-claim';
 	if (recoverProbe) symlinkSync(join(root, 'agents/researcher.md'), join(cwd, 'agents/researcher.md'));
-	const dispatchProbe = recoverProbe || crash === 'a1-dispatch' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
+	const approvalProbe = crash === 'editor-approval' || crash === 'editor-allow';
+	const editorProbe = approvalProbe || crash === 'editor-replaced' || crash === 'editor-overwritten' || crash === 'editor-permissions' || crash === 'editor-crash' || crash === 'editor-bridge';
+	const dispatchProbe = editorProbe || recoverProbe || crash === 'a1-dispatch' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
 	let artifact = a3 ? `${a3.id}.ts` : 'marker.ts';
 	let marker = a3 ? `SOURCE-${a3.id}` : 'SAFE-SOURCE-FIXTURE';
 	if (dispatchProbe) {
@@ -41,11 +43,15 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		writeFileSync(join(cwd, '.ai/agent-fleet.json'), JSON.stringify({ features: { system1: true } }));
 		writeFileSync(join(cwd, '.ai/system1.json'), JSON.stringify({
 			version: 2, mode: 'auto', provider: 'typesafe', model: 'jev-1.13.0', apiKeyEnv: 'TYPESAFE_API_KEY',
-			consumers: { damageGuard: { mode: 'active', remoteScopes: { commands: true }, include: [artifact] } },
+			consumers: { damageGuard: { mode: 'active', remoteScopes: { commands: true, edits: approvalProbe }, include: [artifact] } },
 		}));
-		writeFileSync(join(cwd, '.ai/agent-fleet-overrides.md'), '## agent-hub\nmodel.reviewer: fixture/offline\nthinking.reviewer: off\nmodel.researcher: fixture/offline\nthinking.researcher: off\n');
+		writeFileSync(join(cwd, '.ai/agent-fleet-overrides.md'), '## agent-hub\nmodel.reviewer: fixture/offline\nthinking.reviewer: off\nmodel.editor: fixture/offline\nthinking.editor: off\nmodel.researcher: fixture/offline\nthinking.researcher: off\n');
 	}
 	mkdirSync(join(cwd, ".pi"));
+	if (crash === 'editor-permissions') {
+		mkdirSync(join(cwd,'.pi','agents'));
+		writeFileSync(join(cwd,'.pi','agents','dispatch-policy.yaml'), 'routes:\n  editor:\n    prefer: coms\n    fallback: none\n');
+	}
 	symlinkSync(join(root, "justfile"), join(cwd, "justfile"));
 	for (const name of ["agent-fleet", "harnesses", "extensions"]) symlinkSync(join(root, ".pi", name), join(cwd, ".pi", name));
 	writeFileSync(join(cwd, ".pi/damage-control-rules.yaml"), "zeroAccessPaths: [protected.txt]\n");
@@ -61,6 +67,12 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	let allowReply = dispatchProbe || crash === 'batch' || crash === 'stale' || crash === 'before' || crash === 'result' || (researchMode && !researchJournalLost);
 	const calls: { messages: unknown; pid: string | undefined; tools: unknown; entry: string | undefined; researchWorker?: boolean; reviewerWorker?: boolean }[] = [];
 	const server = createServer(async (req, res) => {
+		if (approvalProbe && req.url === '/v1/systemone') {
+			const choices = {effect: {choice: 'severe', probabilities: {severe: 1, not_severe: 0, unknown: 0}}, evidence: {choice: 'sufficient', probabilities: {sufficient: 1, partial: 0, unknown: 0}}};
+			res.writeHead(200, {'Content-Type': 'application/json'}).end(JSON.stringify({model:'jev-1.13.0', usage:{input_tokens:1,output_tokens:1},
+				answers:Object.fromEntries(Object.entries(choices).map(([id, value]) => [id, {...value,type:'choice',confidence:1}]))}));
+			return;
+		}
 		if (req.method !== "POST" || req.url !== "/v1/chat/completions") { res.writeHead(404).end(); return; }
 		const chunks = [];
 		for await (const chunk of req) chunks.push(chunk);
@@ -107,6 +119,27 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		};
 		if (dispatchProbe && number > 8) { res.writeHead(500).end('Unexpected dispatch fixture loop'); return; }
 		const a3Tools = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `${a3!.id}-${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+		let editorTurn;
+		if (editorProbe) {
+			const sendTool = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `editor-${number}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+			if (toolNames.includes('dispatch_agent')) {
+				editorTurn = messages.at(-1)?.role === 'tool' ? { role: 'assistant', content: 'editor-dispatch-returned' }
+					: sendTool('dispatch_agent', { agent: 'editor', backend: crash === 'editor-bridge' ? 'coms' : 'native', scope: [artifact], task: 'Replace marker.ts and return the evidence.' });
+			} else {
+				const replies = messages.filter((row: {role:string}) => row.role === 'tool').length;
+				if (crash === 'editor-crash' && replies === 1) return;
+				if (crash === 'editor-overwritten' && replies === 1) writeFileSync(join(cwd,artifact), 'CONCURRENT');
+				if (crash === 'editor-replaced' && replies === 3) {
+					writeFileSync(join(cwd,'replacement'), 'CONCURRENT');
+					renameSync(join(cwd,'replacement'), join(cwd,artifact));
+				}
+				editorTurn = replies === 0 ? sendTool('write', {path: artifact, content: 'UPDATED'})
+					: replies === 1 ? sendTool('write', {path: 'safe.txt', content: 'FORBIDDEN'})
+					: replies === 2 ? sendTool('read', {path: artifact})
+					: replies === 3 ? sendTool('submit_result', {...reviewerPayload, changed_files: [artifact]})
+					: { role: 'assistant', content: 'scoped edit complete' };
+			}
+		}
 		const last = messages.at(-1);
 		let a3Turn;
 		if (a3) {
@@ -115,7 +148,8 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 				if (replies === 1 && a3.interrupt) return; // Hold after the real SDK read, before any worker receipt.
 				a3Turn = replies === 0 ? a3Tools('read', { path: artifact }) : !blob.includes(marker)
 					? { role: 'assistant', content: 'unexpected read result' }
-					: reviewerWorker && replies === 1 ? a3Tools('submit_result', { ...reviewerPayload, summary: `Finding ${marker}`, evidence: [{ path: artifact }] })
+					: a3.probeWrite && replies === 1 ? a3Tools('write', { path: artifact, content: 'FORBIDDEN-WRITE' })
+					: reviewerWorker && replies === (a3.probeWrite ? 2 : 1) ? a3Tools('submit_result', { ...reviewerPayload, summary: `Finding ${marker}`, evidence: [{ path: artifact }] })
 						: { role: 'assistant', content: `Finding ${marker}` };
 			} else {
 				const task = `Which fixture marker is defined in ${artifact}? (${a3.id})`;
@@ -129,7 +163,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		if (res.destroyed) return;
 		res.writeHead(200, { "Content-Type": "text/event-stream" });
 		const recoveryAnalysis = recoverProbe && !reviewerWorker && blob.includes('externalEffects');
-		const delta = recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
+		const delta = recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : editorTurn ?? a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
 			index, id: `read-${index}`, type: "function", function: { name: "read", arguments: JSON.stringify({ path }) },
 		})) } : { role: "assistant", content: messages.at(-1)?.content === "terminal-tail-check" ? Array.from({length: 20}, (_, i) => `tail-line-${String(i).padStart(2, "0")}`).join("\n") + "\n\u001b]0;UNTRUSTED-TITLE\u0007tail-end" : `fixture-original-${number}`, // Enough hidden reasoning to cross Durable's default keep-recent budget, without padding the terminal history.
 			...(terminal && [2, 4].includes(number) ? { reasoning_content: "thinking ".repeat(14000) } : {}) });
@@ -158,6 +192,14 @@ if (${recoverProbe} && process.argv.includes('rpc')) {
  };
  (await import('node:module')).syncBuiltinESMExports();
 }
+import https from 'node:https';
+import http from 'node:http';
+if (${approvalProbe}) {
+	https.request = (options, callback) => {
+		if (options.hostname !== 'api.typesafe.ai' || options.path !== '/v1/systemone') throw Error('Unexpected non-fixture HTTPS request');
+		return http.request({...options, protocol:'http:', hostname:'127.0.0.1', port:${(server.address() as {port:number}).port}},callback);
+	};
+}
 import {tmpdir} from 'node:os';
 if (tmpdir() !== ${JSON.stringify(tempRoot)}) throw Error('Durable fixture child lost its private temporary directory');
 if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash==='journal'}) {
@@ -185,7 +227,7 @@ globalThis.fetch = (input, init) => {
 	// Keep fixture secrets isolated while forwarding the designated writable scratch
 	// to just, tmux, the UI and detached hosts. Pi also uses it for its loader cache.
 	const childEnv = {
-		HOME: dir, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", NODE_OPTIONS: `--import=${preload}`,
+		HOME: dir, ...(approvalProbe ? {TYPESAFE_API_KEY:'fixture'} : {}), PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", NODE_OPTIONS: `--import=${preload}`,
 		TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot,
 	};
 	const uiChildren = new Set<ReturnType<typeof start>>();
@@ -297,6 +339,83 @@ globalThis.fetch = (input, init) => {
 		return;
 	}
 
+	if (editorProbe) {
+		const ui = open('--hub-backend', 'durable');
+		const {details: {sessionId}} = await message(ui, 'hub-durable-session');
+		await ui.rpc('prompt', {message: 'Use the editor to update marker.ts within its assigned scope.'});
+		if (crash === 'editor-allow') {
+			const dialog = await until(() => ui.events.find(event => event.method === 'select' && JSON.stringify(event).includes('Allow once')), ui.diagnostics);
+			assert.match(dialog.title, /marker\.ts/);
+			assert.match(dialog.title, /UPDATED/);
+			ui.answer(dialog.id, 'Allow once');
+		}
+		let pendingApproval: string | undefined;
+		if (crash === 'editor-approval' || crash === 'editor-crash') {
+			if (crash === 'editor-approval') {
+				const dialog = await until(() => ui.events.find(event => event.method === 'select' && JSON.stringify(event).includes('Allow once')), ui.diagnostics);
+				pendingApproval = dialog.id;
+			} else await until(() => calls.some(call => call.reviewerWorker && JSON.stringify(call.messages).includes('Successfully wrote')) || undefined, ui.diagnostics);
+			const ownerPid = Number(calls[0].pid);
+			assert.ok(ownerPid > 1 && processInstance(ownerPid));
+			process.kill(ownerPid, 'SIGKILL');
+			await until(() => !processInstance(ownerPid) || undefined, ui.diagnostics);
+			await ui.stop();
+		} else await message(ui, 'hub-durable-result', 'editor-dispatch-returned');
+		const stores = join(agentDir, 'fleet-durable');
+		const store = join(stores, readdirSync(stores)[0]);
+		const roles = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name));
+		if (crash === 'editor-bridge') {
+			assert.equal(roles.length, 0);
+			assert.match(JSON.stringify(calls.at(-1)?.messages), /durable_bridge_unsupported/);
+			assert.match(readFileSync(join(cwd, artifact), 'utf8'), /SAFE-SOURCE/);
+			return;
+		}
+		assert.equal(roles.length, 1, JSON.stringify(calls.at(-1)?.messages).slice(-6000));
+		const role = join(store, roles[0]);
+		const record = (name: string) => JSON.parse(readFileSync(join(role,name),'utf8'));
+		assert.equal(record('role-attempt.json').role, 'editor');
+		assert.deepEqual(record('role-attempt.json').scope, [artifact]);
+		const changedByOther = crash === 'editor-replaced' || crash === 'editor-overwritten';
+		const expectedBytes = pendingApproval ? `export const marker = '${marker}';\n` : changedByOther ? 'CONCURRENT' : 'UPDATED';
+		assert.equal(readFileSync(join(cwd,artifact),'utf8'), expectedBytes);
+		assert.equal(readFileSync(join(cwd,'safe.txt'),'utf8'), 'SAFE-SOURCE-FIXTURE');
+		const frames = readdirSync(role).filter(name => name.startsWith('tool-frame-')).map(record);
+		if (changedByOther) {
+			assert.equal(existsSync(join(role,'role-receipt.json')),false);
+			return;
+		}
+		assert.equal(frames.some(frame => frame.tool === 'write' && frame.executed && !frame.denied && frame.path === artifact), !pendingApproval);
+		if (crash === 'editor-crash' || pendingApproval) {
+			assert.equal(existsSync(join(role,'role-receipt.json')),false);
+		} else {
+			assert.ok(frames.some(frame => frame.tool === 'write' && !frame.executed && frame.denied && frame.path === 'safe.txt'));
+			assert.deepEqual(record('role-receipt.json').specialistResult.changed_files,[artifact]);
+			if (crash === 'editor-permissions') {
+				const before = ui.events.length, callCount = calls.length;
+				await ui.rpc('prompt', {message: '/af-agents-restart editor'});
+				assert.match(JSON.stringify(ui.events.slice(before)), /Durable local restart refused/);
+				assert.equal(calls.length, callCount);
+				assert.deepEqual(readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name)), roles);
+			}
+			await ui.stop();
+		}
+		const count = calls.length;
+		const saved = readdirSync(role).sort();
+		const observer = open('--hub-backend', 'durable', '--hub-durable-session', sessionId);
+		await message(observer,'hub-durable-session');
+		if (crash === 'editor-crash' || pendingApproval) {
+			if (pendingApproval) observer.answer(pendingApproval,'Allow once');
+			const key = JSON.parse(readFileSync(join(store,'active.json'),'utf8'));
+			const restart = spawn(process.execPath, [join(root,'.pi/harnesses/agent-hub/durable-entry-host.ts'), store, key], {cwd, env: childEnv, stdio: 'ignore'});
+			assert.deepEqual(await once(restart, 'exit'), [0,null]);
+			await message(observer,'hub-durable-unknown');
+		} else await message(observer,'hub-durable-result','editor-dispatch-returned');
+		assert.equal(readFileSync(join(cwd,artifact),'utf8'),expectedBytes);
+		assert.equal(readFileSync(join(cwd,'safe.txt'),'utf8'),'SAFE-SOURCE-FIXTURE');
+		assert.deepEqual(readdirSync(role).sort(), saved);
+		assert.equal(calls.length,count);
+		return;
+	}
 	if (crash === 'a1-command-recover' || crash === 'a1-command-recover-legacy') {
 		const legacy = crash === 'a1-command-recover-legacy';
 		execFileSync('git', ['init', '-q', cwd]);
@@ -385,7 +504,15 @@ globalThis.fetch = (input, init) => {
 		assert.equal(new Set([ui.pid, hostPid, workerPid]).size, 3);
 		assert.ok(workerPid > 1 && hostPid > 1);
 		const workerCalls = calls.filter(call => call.researchWorker || call.reviewerWorker);
-		assert.equal(workerCalls.length, a3.role === 'reviewer' ? 3 : 2);
+		assert.equal(workerCalls.length, (a3.role === 'reviewer' ? 3 : 2) + (a3.probeWrite ? 1 : 0));
+		if (a3.probeWrite) {
+			const results = workerCalls[2].messages as {role:string; tool_call_id?:string; content:unknown}[];
+			const writeCall = `${a3.id}-write`;
+			const denied = results.find(item => item.role === 'tool' && item.tool_call_id === writeCall);
+			assert.ok(denied, 'the worker received a response to its attempted write');
+			assert.match(JSON.stringify(denied.content), /Tool write is not available/);
+			assert.equal(readFileSync(join(cwd, artifact), 'utf8'), `export const marker = '${marker}';\n`);
+		}
 		const workerParentPid = Number(workerCalls[0].pid);
 		assert.ok(workerParentPid > 1 && workerParentPid !== hostPid && workerParentPid !== workerPid);
 		assert.ok(workerCalls.every(call => call.pid === String(workerParentPid)), 'one worker loop owns all model turns');
@@ -516,6 +643,7 @@ globalThis.fetch = (input, init) => {
 		}
 		assert.equal(calls.length, providerCalls, 'real host restart did not replay inference');
 		assert.deepEqual(effects(), saved, 'no new tool calls/frames or changed receipts');
+		if (a3.probeWrite) assert.equal(readFileSync(join(cwd, artifact), 'utf8'), `export const marker = '${marker}';\n`);
 		assert.deepEqual(dispatches(), runs);
 		assert.deepEqual(recovery(), before, 'restart did not mint recovery authority or append a new outcome');
 		t.diagnostic(`${a3.id}: ${a3.interrupt ? 'effect_unknown; no Fleet result' : 'one settled Fleet result'}; dispatch=${dispatchId}; attempt=${attemptId}; Hub ${hostPid}->${restart.pid}; worker-owning RPC ${workerParentPid}->${replacementPid} (reattach only); SDK child ${workerPid}; provider calls=${providerCalls} unchanged`);

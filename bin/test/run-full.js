@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { globSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fastTestFiles } from "./run-fast.js";
+import { selectFastTestFiles } from "./run-fast.js";
 import { selectFullSpecializedTestFiles } from "./helpers/test-phases.js";
 import { configuredConcurrency } from "./helpers/node-test-rerun.js";
 
@@ -240,29 +240,45 @@ const fullTestPatterns = [
   ".pi/harnesses/agent-hub/proactive-*.test.ts",
 ];
 
-export function selectFullTestFiles() {
+// These fixtures have nested Pi processes and deadline-sensitive tar extraction.
+const boundedTarballTests = new Set([
+  "bin/test/context-continuity-installed.test.js",
+  "bin/test/proactive-installed.test.js",
+]);
+
+// These longer installer scenarios use private workspaces and the checkout
+// CLI, so they can run while the distribution archive is being built.
+const earlySetupTests = new Set([
+  "bin/test/setup-cli.test.js",
+  "bin/test/setup-tty.test.js",
+]);
+
+export function selectFullTestFiles({ phase } = {}) {
+  if (phase && !["tarball", "setup", "remaining"].includes(phase)) throw new Error(`Unknown full test phase: ${phase}`);
   // Specialised phases own their tests, including overlaps with fast.
-  const covered = new Set([...fastTestFiles, ...selectFullSpecializedTestFiles()]);
+  const covered = new Set([...selectFastTestFiles({ full: true }), ...selectFullSpecializedTestFiles()]);
   const files = new Set(fullTestPatterns.flatMap(pattern => {
     const matches = globSync(pattern, { cwd: root }).sort();
     if (matches.length === 0) throw new Error(`No full-lane tests match ${pattern}`);
     return matches;
   }));
-  return [...files].filter(file => !covered.has(file));
+  return [...files].filter(file => {
+    if (covered.has(file)) return false;
+    if (phase === "tarball") return boundedTarballTests.has(file);
+    if (phase === "setup") return earlySetupTests.has(file);
+    if (phase === "remaining") return !boundedTarballTests.has(file) && !earlySetupTests.has(file);
+    return true;
+  });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const files = selectFullTestFiles();
-  // Extracting the tarball and starting real Pi processes compete for disk and CPU.
-  // These deadline-sensitive fixtures run serially.
-  const boundedTarballTests = new Set([
-    "bin/test/context-continuity-installed.test.js",
-    "bin/test/proactive-installed.test.js",
-  ]);
+  const phase = process.argv.find(arg => arg.startsWith("--phase="))?.slice("--phase=".length);
+  const files = selectFullTestFiles({ phase });
   const phases = [
     { name: "bounded tarball integrations", concurrency: 1, files: files.filter(file => boundedTarballTests.has(file)) },
     // AF_TEST_CONCURRENCY lowers (or raises) this phase only; the default is 4.
-    { name: "remaining default-environment tests", concurrency: configuredConcurrency(), files: files.filter(file => !boundedTarballTests.has(file)) },
+    { name: phase === "setup" ? "checkout setup tests" : "remaining default-environment tests",
+      concurrency: configuredConcurrency(), files: files.filter(file => !boundedTarballTests.has(file)) },
   ];
   for (const phase of phases) {
     if (phase.files.length === 0) continue;

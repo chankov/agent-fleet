@@ -7,7 +7,7 @@ import {DAMAGE_ASSIGNMENT_ENV} from '../lib/damage-guard-port.ts';
 
 /** In-process correlation only; supplying these values does not authorize a lease. */
 export type DurableDamageAttempt = Readonly<{
- role:'researcher'|'reviewer';taskId:string;dispatchId:string;operationId:string;attemptId:string;
+ role:'researcher'|'reviewer'|'editor';taskId:string;dispatchId:string;operationId:string;attemptId:string;
 }>;
 
 /** Trusted parent factory. Each open owns partial-registration cleanup on failure. */

@@ -109,6 +109,7 @@ import { reportHubSyncTiming, startHubSyncTiming, stopHubSyncTiming, withHubSync
 import { buildWatchdogReport, buildProactiveReport, commandProactiveLabels, readProactiveReport, formatWatchdogStatus, readWatchdogEvents } from "./system1-report.ts";
 import { createProcessState, normalizeProcessState, processAllowsPersona, processOpenObligations, evaluateProcessObligations, latestProcessState, processAuditRecord, processTaskIdentityConflicts, processPreEffectGate, missingProcessRoleRecoveryHints, activeAdditionRecoveryHints, taskTransitionRecoveryHint, taskTransitionPromptNotice, latestDeclaredBudgetTier, transitionToolDecision, latestPendingTaskTransition, nestedRepositoriesInUse, TASK_TRANSITION_ENTRY_TYPE, type ProcessObligationState, type ProcessVerdict } from "./process-obligations.ts";
 import { registerHubReport } from "./commands/hub-report.ts";
+import { registerHubTiming } from "./commands/hub-timing.ts";
 import { registerZoom } from "./commands/zoom.ts";
 import { registerDispatchPolicy } from "./commands/dispatch-policy.ts";
 import { registerAgentModel } from "./commands/agent-model.ts";
@@ -1407,6 +1408,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
    }
 			const key = state.def.name.toLowerCase();
 			const peerRestart = () => {
+				if (state.lastBackend !== "coms") return undefined;
 				const access = dispatchAccess(state.def);
 				if (!mayRouteToComs(key) || (access.writable === false && !isInspectionAccess(access)) ||
 					isolatedWriterAgents.has(key) || effectiveProcessStage(processState, 'confirmation')) return undefined;
@@ -1610,6 +1612,16 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		handleConfig: async (args, ctx) => {
 			widgetCtx = ctx;
 			await openFleetConfig(ctx, args);
+		},
+		handleHubTiming: async (args, ctx) => {
+			const action = args.trim();
+			if (action === "start") startHubSyncTiming();
+			else if (action === "stop") stopHubSyncTiming();
+			else if (action && action !== "report") {
+				ctx.ui.notify("Usage: /af-hub-timing [start|report|stop]", "warning");
+				return;
+			}
+			ctx.ui.notify(reportHubSyncTiming(), "info");
 		},
 		handleHubReport: async (args, ctx) => {
 			widgetCtx = ctx;
@@ -1830,16 +1842,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	registerConfig(pi, commandCtx);
 	registerWatchdog(pi, commandCtx);
 	registerHubReport(pi, commandCtx);
-	pi.registerCommand('af-hub-timing', {
-		description: 'Local Hub sync timings (start, report, stop); no input or output payloads',
-		handler: async (args, ctx) => {
-			const action = args.trim();
-			if (action === 'start') startHubSyncTiming();
-			else if (action === 'stop') stopHubSyncTiming();
-			else if (action && action !== 'report') { ctx.ui.notify('Usage: /af-hub-timing [start|report|stop]', 'warning'); return; }
-			ctx.ui.notify(reportHubSyncTiming(), 'info');
-		},
-	});
+	registerHubTiming(pi, commandCtx);
 	registerZoom(pi, commandCtx);
 	registerAgentModel(pi, commandCtx);
 	registerAgentModelThinking(pi, commandCtx);

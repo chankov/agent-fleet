@@ -1,3 +1,4 @@
+import {canonicalDamageTarget} from '../lib/damage-action-hash.ts';
 import {createHash} from "node:crypto";
 import {isAbsolute} from "node:path";
 import {isRelayOperation} from "../lib/exact-permission-port.ts";
@@ -26,7 +27,7 @@ export type ActionPresentationRefusal = "invalid_schema" | "unsafe_text" | "inpu
 export const unsafeActionText = (v: string) => containsActionSourceSecret(v) || /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(v)
  || /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(v);
 /** Full, schema-checked human view; redaction/truncation would hide what is authorized, so refuse instead. */
-export function actionPresentation(action: {operation:string; target:string; cwd?:string}, presentation?: ActionPresentation, onRefusal?: (reason: ActionPresentationRefusal) => void): string | null {
+export function actionPresentation(action: {operation:string; target:string; cwd?:string; targetEncoding?:'canonical-json'}, presentation?: ActionPresentation, onRefusal?: (reason: ActionPresentationRefusal) => void): string | null {
  let unsafe = false;
  const refuse = (reason: ActionPresentationRefusal = "invalid_schema"): null => { onRefusal?.(unsafe ? "unsafe_text" : reason); return null; };
  if (!presentation || typeof presentation.cwd !== "string" || !isAbsolute(presentation.cwd) || presentation.cwd !== action.cwd
@@ -69,7 +70,8 @@ export function actionPresentation(action: {operation:string; target:string; cwd
  if (Object.keys(row).some(k => !allowed.includes(k))) return refuse();
  try {
   const serialized = JSON.stringify(input);
-  if (createHash("sha256").update(serialized).digest("hex") !== action.target) return refuse("input_binding_mismatch");
+  const digest = action.targetEncoding === 'canonical-json' ? canonicalDamageTarget(input) : createHash("sha256").update(serialized).digest("hex");
+  if (digest !== action.target) return refuse("input_binding_mismatch");
   // Escape non-ASCII code units as JSON data as well, so rendering cannot hide or reorder input.
   const shown = JSON.stringify(input, null, 2).replace(/[\u007f-\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
   const cwd = JSON.stringify(presentation.cwd).replace(/[\u007f-\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);

@@ -1,6 +1,6 @@
 import { resultFromToolEvent, SPECIALIST_EVIDENCE_FILE_ENV } from "./specialist-result-receipt.ts";
 import type { SpecialistResult } from "./specialist-result.ts";
-import { admittedPilotRole, admittedReadOnlyCatalog, createInheritedRoleToolChannel, leasedRoleTools, type DurableRoleToolChannel } from './durable-role-protocol.ts';
+import { admittedPilotRole, admittedRoleCatalog, createInheritedRoleToolChannel, leasedRoleTools, type DurableRoleToolChannel } from './durable-role-protocol.ts';
 import { createContextContinuityBroker } from './context-continuity-broker.ts';
 import { openContextOwner, revokeContextOwner } from './context-continuity-owners.ts';
 import { CONTEXT_CHANNEL_ENV, parseContextChannel } from './context-continuity-client.ts';
@@ -129,7 +129,7 @@ export interface SpawnPiAgentOptions {
 	 */
 	durableRoleTool?: {
 		storeDir: string;
-		role?: 'researcher' | 'reviewer';
+		role?: 'researcher' | 'reviewer' | 'editor';
 		catalog?: readonly string[];
 		/** Reviewer-only. Does not add a Damage Control tool or a file grant. */
 		pilotResultAssertionIds?: readonly string[];
@@ -273,20 +273,22 @@ async function spawnPiAgentUnchecked(
  const inherited=nativeChildEnv(process.env,opts.env),roots=sessionRootsFromEnv(inherited);
  const durable = opts.durableRoleTool;
  const unsupportedDurable = (): SpawnPiAgentResult => ({output:'',stderr:'Unsupported runtime configuration for the fixture-only Durable role child',exitCode:1,spawnError:'durable_role_tool_parity_unproven',modelUsed:opts.model,toolCallsStarted:0,lifecycle:{launched:false,closeSeen:false}});
- let durableCatalog: ReturnType<typeof admittedReadOnlyCatalog> | undefined;
+ let durableCatalog: ReturnType<typeof admittedRoleCatalog> | undefined;
  let durableRole: ReturnType<typeof admittedPilotRole> | undefined;
  let durableGuard: string | undefined;
  if (durable) {
   let durableAdmission: ReturnType<typeof admitDurableRoleExtensions>;
-  try { durableCatalog = admittedReadOnlyCatalog(durable.catalog); durableRole = admittedPilotRole(durable.role); durableAdmission = admitDurableRoleExtensions(opts.extensions); durableGuard = durableAdmission.guard; }
+  try { durableCatalog = admittedRoleCatalog(durable.role, durable.catalog); durableRole = admittedPilotRole(durable.role); durableAdmission = admitDurableRoleExtensions(opts.extensions); durableGuard = durableAdmission.guard; }
   catch { return unsupportedDurable(); }
   const pilotResultIds = durable.pilotResultAssertionIds;
-  const inspection = durableAdmission.mode === 'inspection';
+  const inspection = durableAdmission.mode !== 'guard';
+  const editor = durableRole === 'editor';
   const leasedCatalog = leasedRoleTools(durableCatalog);
   if (roots?.mode === 'targeted' || opts.resume || opts.tools !== durableCatalog.join(',') ||
    (opts.damageRegistration && leasedCatalog.some(tool => !opts.damageRegistration!.tools.includes(tool))) ||
    (pilotResultIds && (inspection || durableRole !== 'reviewer' || !opts.writeIsolation || !opts.damageRegistration || !durableCatalog?.includes('read') || pilotResultIds.some(id => typeof id !== 'string'))) ||
-   (inspection && (!durable.inspectionExtensions || durable.inspectionExtensions.length !== 3 || durable.inspectionExtensions.some((path, index) => path !== durableAdmission.extensions?.[index]) || durableRole !== 'reviewer' || durableCatalog.join(',') !== 'read,grep,find,ls' || !opts.writeIsolation || !opts.damageRegistration || pilotResultIds || !validInspectionBoundIds(durable.boundAssertionIds))) ||
+   (editor !== (durableAdmission.mode === 'editor')) ||
+   (inspection && (!durable.inspectionExtensions || durable.inspectionExtensions.length !== durableAdmission.extensions!.length || durable.inspectionExtensions.some((path, index) => path !== durableAdmission.extensions?.[index]) || (!editor && (durableRole !== 'reviewer' || durableCatalog.join(',') !== 'read,grep,find,ls')) || !opts.writeIsolation || !opts.damageRegistration || pilotResultIds || !validInspectionBoundIds(durable.boundAssertionIds))) ||
    (!inspection && durable.inspectionExtensions) ||
    (durableRole === 'reviewer' && (!opts.writeIsolation || !opts.damageRegistration)) || opts.discoveryRegistration || opts.physicalAttempt ||
    opts.toolWatchdog || opts.boundedOutputDir || opts.assignedEvidenceFile || opts.runtimeTestObserver || opts.specialistResultTool) return unsupportedDurable();
@@ -422,7 +424,7 @@ async function spawnPiAgentUnchecked(
 	}
 	const durableLaunchArgs = durableGuard ? [
 		fileURLToPath(new URL('./durable-role-tool-child.ts', import.meta.url)),
-		'--admitted-guard', durableGuard, '--admitted-catalog', durableCatalogKey ?? 'read',
+		'--role', durableRole!, '--admitted-guard', durableGuard, '--admitted-catalog', durableCatalogKey ?? 'read',
 		...(opts.durableRoleTool?.pilotResultAssertionIds ? ['--pilot-result-contract', JSON.stringify(opts.durableRoleTool.pilotResultAssertionIds)] : []),
 		...(opts.durableRoleTool?.inspectionExtensions ? ['--inspection-extensions', JSON.stringify(opts.durableRoleTool.inspectionExtensions), '--bound-assertion-ids', JSON.stringify(opts.durableRoleTool.boundAssertionIds ?? null)] : []),
 	] : [];

@@ -3,20 +3,20 @@ import type { ChildProcess } from 'node:child_process';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { AssistantEntry, Harness, createRegistry } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { durableHubStoreAddress, privateDirectory, publishRecord, worktreeIdentity } from './durable-entry-store.ts';
-import { admittedPilotRole, admittedReadOnlyCatalog, canonicalToolArguments, leasedRoleTools, PILOT_SUBMIT_RESULT_TOOL, pilotResultAssertionIds, REFUSED_SEARCH_TOOLS, RESEARCH_SDK_CATALOG, sameIdentity, verifyRoleToolFrame, type AdmittedReadOnlyTool, type DurableRoleToolChannel, type RoleAttemptIdentity, type RoleToolFrame } from "./durable-role-protocol.ts";
+import { admittedPilotRole, admittedRoleCatalog, canonicalToolArguments, leasedRoleTools, PILOT_SUBMIT_RESULT_TOOL, pilotResultAssertionIds, REFUSED_SEARCH_TOOLS, RESEARCH_SDK_CATALOG, sameIdentity, verifyRoleToolFrame, type AdmittedRoleTool, type DurableRoleToolChannel, type RoleAttemptIdentity, type RoleToolFrame } from "./durable-role-protocol.ts";
 import { bindPilotEvidenceResult, PILOT_SPECIALIST_RESULT_DESCRIPTION, specialistResultSchema, type PilotAdmittedEvidence, type SpecialistResult } from "./specialist-result.ts";
 import { resultFromToolEvent } from "./specialist-result-receipt.ts";
 import { spawnPiAgent, type SpawnPiAgentResult } from "./spawn.ts";
 import type { WriteIsolationRequest } from "./write-isolation.ts";
 import type { DamageSpawnRegistration } from './damage-guard-owners.ts';
-import { ROLE_READ_TARGET_UNAVAILABLE, supportsRoleReadTarget } from './durable-role-read-target.ts';
+import { fileVersion, ROLE_READ_TARGET_UNAVAILABLE, supportsRoleReadTarget, validDurableEditorFile } from './durable-role-read-target.ts';
 import { admitDurableRoleExtensions } from './safety-routing.ts';
 import { validateBoundAssertionIds } from './return-contract.js';
 import { assertProfileModel, readActiveProfile, withProfileWork, type ActiveModelProfile } from './policy/profile-runtime.ts';
@@ -38,7 +38,7 @@ export interface ResearcherReadAttempt {
 	prompt: string;
 	resultContract: string;
 	/** Defaults to the existing researcher read pilot. Reviewer is a distinct identity. */
-	role?: 'researcher' | 'reviewer';
+	role?: 'researcher' | 'reviewer' | 'editor';
 	/** Exact built-in catalog. The pilot supports only read. */
 	catalog?: readonly string[];
 	signal?: AbortSignal;
@@ -78,6 +78,7 @@ export interface ResearcherReadAuthority {
 
 export type ResearcherReadResult = {
 	executionClaimed?: boolean;
+	editorReadback?: ReadonlyMap<string, string>;
 	status: 'answered' | 'guard_denied' | 'cancelled' | 'budget_stop' | 'effect_unknown' | 'conflict' | 'parity_unproven';
 	reason?: string;
 	text?: string;
@@ -116,7 +117,7 @@ function attemptIdentity(input: ResearcherReadAttempt): RoleAttemptIdentity {
 	if (input.runBudgetMs !== undefined && !validRoleRunBudget(input.runBudgetMs)) throw Error('Invalid prepared run budget');
 	const admittedExtensions = input.extensions === undefined ? undefined : admitDurableRoleExtensions(input.extensions);
 	const extensionDigest = admittedExtensions?.extensions ?? [];
-	const inspection = admittedExtensions?.mode === 'inspection';
+	const inspection = admittedExtensions && admittedExtensions.mode !== 'guard';
 	const boundAssertionIds = inspection ? input.boundAssertionIds === undefined ? null : validateBoundAssertionIds(input.boundAssertionIds) : undefined;
 	const preparation = input.instructions !== undefined || input.thinkingLevel !== undefined || input.runBudgetMs !== undefined || extensionDigest.length || inspection
 		? { preparationDigest: createHash('sha256').update(JSON.stringify([input.instructions ?? null, input.thinkingLevel ?? 'off', input.runBudgetMs ?? 40_000, ...extensionDigest, ...(inspection ? [boundAssertionIds] : [])])).digest('hex') }
@@ -127,7 +128,7 @@ function attemptIdentity(input: ResearcherReadAttempt): RoleAttemptIdentity {
 		project: input.project, worktree: worktreeIdentity(input.cwd), hubSession: input.hubSession, taskId: input.taskId,
 		inputRevision: input.inputRevision,
 		dispatchId: input.dispatchId, operationId: input.operationId, attemptId: input.attemptId,
-		backend: 'pi-durable-1.6.1', role: admittedPilotRole(input.role), catalog: admittedReadOnlyCatalog(input.catalog),
+		backend: 'pi-durable-1.6.1', role: admittedPilotRole(input.role), catalog: admittedRoleCatalog(input.role, input.catalog),
 		practices: [...input.practices], model: { ...input.model },
 		scope: [...input.scope], inputDigest: createHash('sha256').update(input.prompt).digest('hex'),
 		resultContract: input.resultContract, authority: false,
@@ -200,7 +201,7 @@ export function inspectDurablePredecessor(input: DurablePredecessor): 'bound_not
 			!Array.isArray(marker.scope) || !marker.scope.every(value => typeof value === 'string') ||
 			typeof marker.model?.provider !== 'string' || typeof marker.model?.modelId !== 'string' ||
 			typeof marker.resultContract !== 'string') return 'unverified';
-		admittedReadOnlyCatalog(marker.catalog);
+		admittedRoleCatalog(marker.role, marker.catalog);
 		const claim = readAttemptRecord<{ attemptId?: string; retiredAttemptId?: string }>(claimPath(storeDir));
 		if (claim?.retiredAttemptId === input.attemptId && !claim.attemptId && !hasExecutionState(storeDir)) return 'retired';
 		if (claim) return claim.attemptId === input.attemptId ? 'claimed' : 'unverified';
@@ -262,7 +263,7 @@ export function observeResearcherReadAttempt(input: ResearcherReadAttempt): Obse
 		const inspection = Object.hasOwn(expected, 'boundAssertionIds');
 		const boundIds = inspection ? expected.boundAssertionIds === null ? undefined : expected.boundAssertionIds : pilotResultAssertionIds(expected.resultContract);
 		if (inspection || boundIds) {
-			if (expected.role !== 'reviewer' || receipt.status !== 'answered' || receipt.acceptance !== false ||
+			if ((expected.role !== 'editor' && expected.role !== 'reviewer') || receipt.status !== 'answered' || receipt.acceptance !== false ||
 				!receipt.specialistResult || !Array.isArray(receipt.specialistResult.evidence)) return { status: 'conflict' };
 			// Validate saved data using the original result contract, without reopening
 			// evidence paths or treating a transport receipt as runtime verification.
@@ -332,9 +333,9 @@ export function bindRoleAttempt(storeDir: string, identity: RoleAttemptIdentity)
 
 /** Unselected parent Durable loop. Never resumes a store and never falls back to a Legacy model run. */
 export function runResearcherReadAttempt(request: ResearcherReadAttempt, authority: ResearcherReadAuthority): Promise<ResearcherReadResult> {
-	let catalog: readonly AdmittedReadOnlyTool[], role: RoleAttemptIdentity['role'], pilotIds: readonly string[] | undefined;
+	let catalog: readonly AdmittedRoleTool[], role: RoleAttemptIdentity['role'], pilotIds: readonly string[] | undefined;
 	try {
-		catalog = admittedReadOnlyCatalog(request.catalog); role = admittedPilotRole(request.role);
+		catalog = admittedRoleCatalog(request.role, request.catalog); role = admittedPilotRole(request.role);
 		pilotIds = pilotResultAssertionIds(request.resultContract);
 	} catch (error) { return Promise.resolve({ status: 'parity_unproven', reason: (error as Error).message, parentPid: process.pid, replayed: false }); }
 	if (pilotIds && role !== 'reviewer') {
@@ -348,10 +349,14 @@ export function runResearcherReadAttempt(request: ResearcherReadAttempt, authori
 		const prepared = request.extensions;
 		const admittedExtensions = admitDurableRoleExtensions(prepared);
 		guard = admittedExtensions.guard;
-		inspection = admittedExtensions.mode === 'inspection';
+		inspection = admittedExtensions.mode !== 'guard';
+		if ((role === 'editor') !== (admittedExtensions.mode === 'editor')) throw Error('editor mode mismatch');
 		extensions = prepared === undefined ? undefined : Object.freeze(admittedExtensions.extensions);
 		if (inspection) {
-			if (pilotIds || role !== 'reviewer' || catalog.join(',') !== RESEARCH_SDK_CATALOG.join(',') || request.readAccess !== 'guard-pinned-file') {
+			const supported = role === 'editor'
+				? request.readAccess === 'exact-scope' && request.scope.length > 0 && request.scope.every(path => validDurableEditorFile(request.cwd, path))
+				: role === 'reviewer' && catalog.join(',') === RESEARCH_SDK_CATALOG.join(',') && request.readAccess === 'guard-pinned-file';
+			if (pilotIds || !supported) {
 				return Promise.resolve({ status: 'parity_unproven', reason: 'durable_inspection_contract_unsupported', parentPid: process.pid, replayed: false });
 			}
 			inspectionBoundIds = request.boundAssertionIds === undefined ? undefined : validateBoundAssertionIds(request.boundAssertionIds);
@@ -367,7 +372,7 @@ export function runResearcherReadAttempt(request: ResearcherReadAttempt, authori
 	const input: ResearcherReadAttempt = {
 		...request, role, catalog, extensions, model: { ...request.model }, scope: [...request.scope], practices: [...request.practices],
 		pilotNativeIsolation: isolation && {
-			enabled: isolation.enabled, allowlist: paths(isolation.allowlist), runtimePaths: paths(isolation.runtimePaths),
+			enabled: isolation.enabled, allowlist: role === 'editor' ? [...request.scope] : paths(isolation.allowlist), runtimePaths: paths(isolation.runtimePaths),
 			artifactPaths: paths(isolation.artifactPaths), tempPaths: paths(isolation.tempPaths),
 			privateSharedMemory: isolation.privateSharedMemory,
 			privateProjectLocks: isolation.privateProjectLocks,
@@ -375,7 +380,7 @@ export function runResearcherReadAttempt(request: ResearcherReadAttempt, authori
 	};
 	const damage = authority?.damageRegistration;
 	const authoritySignal = authority?.signal;
-	const physicalCatalog = role === 'reviewer';
+	const physicalCatalog = role !== 'researcher';
 	let pilotState: ReturnType<typeof snapshotPilotState> | undefined;
 	const admitted = () => {
 		try {
@@ -454,6 +459,9 @@ export function runResearcherReadAttempt(request: ResearcherReadAttempt, authori
 			return { status: 'parity_unproven', reason: 'pilot_result_unproven', parentPid: process.pid, childPid: result.childPid, replayed: false };
 		}
 		if ((result.status === 'answered' || result.status === 'guard_denied') && typeof result.text === 'string' && (!requireResult || (result.status === 'answered' && result.specialistResult))) {
+			if (role === 'editor' && !editorReadbackCurrent(input.cwd, result)) {
+				return {status: 'parity_unproven', reason: 'editor_worktree_changed', parentPid: process.pid, replayed: false};
+			}
 			const receipt: RoleAttemptReceipt = {
 				version: 1, identity, status: result.status, text: result.text,
 				...(result.specialistResult ? { specialistResult: result.specialistResult, acceptance: false as const } : {}),
@@ -466,19 +474,35 @@ export function runResearcherReadAttempt(request: ResearcherReadAttempt, authori
 	}).then(result => executionClaimed ? { ...result, executionClaimed } : result);
 }
 
-function correlatedPilotResult(frames: readonly RoleToolFrame[], boundIds: readonly string[] | undefined): SpecialistResult | undefined {
+function editorReadbackCurrent(cwd: string, result: ResearcherReadResult): boolean {
+	try {
+		return !!result.specialistResult && result.specialistResult.changed_files.every(path =>
+			validDurableEditorFile(cwd, path) && result.editorReadback?.get(path) === fileVersion(lstatSync(resolve(cwd, path), {bigint: true})));
+	} catch { return false; }
+}
+
+function correlatedPilotResult(frames: readonly RoleToolFrame[], boundIds: readonly string[] | undefined, editor: boolean): SpecialistResult | undefined {
 	const submits = frames.filter(frame => frame.tool === PILOT_SUBMIT_RESULT_TOOL && !frame.isError && !frame.denied);
 	if (submits.length !== 1) return undefined;
 	const submitted = submits[0];
 	const admitted = new Map<string, PilotAdmittedEvidence>();
+	const written = new Map<string, string>();
+	if (editor && submitted !== frames.at(-1)) return undefined;
 	for (const frame of frames) {
 		if (frame === submitted) break;
+		if (editor && frame.tool === 'write' && frame.executed && !frame.isError) {
+			admitted.delete(frame.path);
+			if (typeof frame.arguments.content !== 'string') return undefined;
+			written.set(frame.path, createHash('sha256').update(frame.arguments.content).digest('hex'));
+		}
 		if (frame.tool !== 'read' || frame.isError || frame.denied) continue;
 		if (!frame.readEvidence || frame.readEvidence.path !== frame.path) return undefined;
 		admitted.set(frame.path, frame.readEvidence);
 	}
 	try {
 		const bound = bindPilotEvidenceResult(submitted.arguments, boundIds, [...admitted.values()]);
+		if (editor && (bound.changed_files.length !== written.size || bound.changed_files.some(path => !written.has(path)) ||
+			[...written].some(([path, hash]) => !bound.changed_files.includes(path) || !bound.evidence.some(item => item.path === path && item.sha256 === hash)))) return undefined;
 		const correlated = resultFromToolEvent(true, submitted.arguments, PILOT_SUBMIT_RESULT_TOOL, { details: submitted.resultDetails }, false);
 		if (!correlated || JSON.stringify(correlated) !== JSON.stringify(bound)) return undefined;
 		return correlated;
@@ -526,8 +550,9 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 	const registry = createRegistry();
 	const { catalog: catalogToolsExpected, role } = identity;
 	const researchCatalog = catalogToolsExpected.length === RESEARCH_SDK_CATALOG.length && RESEARCH_SDK_CATALOG.every((name, index) => catalogToolsExpected[index] === name);
-	const sdkTool = (name: AdmittedReadOnlyTool) => {
+	const sdkTool = (name: AdmittedRoleTool) => {
 		const definition = name === 'read' ? createReadToolDefinition(input.cwd)
+			: name === 'write' ? createWriteToolDefinition(input.cwd)
 			: name === 'grep' ? createGrepToolDefinition(input.cwd)
 			: name === 'find' ? createFindToolDefinition(input.cwd)
 			: createLsToolDefinition(input.cwd);
@@ -556,7 +581,7 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 			return run;
 		},
 	});
-	const searchTools = researchCatalog ? [sdkTool('grep'), sdkTool('find'), sdkTool('ls')] : [];
+	const searchTools = role === 'editor' ? [sdkTool('write')] : researchCatalog ? [sdkTool('grep'), sdkTool('find'), sdkTool('ls')] : [];
 	let opening: Promise<DurableRoleToolChannel> | undefined;
 	async function ownedChild() {
 		if (roleChannel) return roleChannel;
@@ -592,7 +617,7 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 				},
 					durableRoleTool: { storeDir: input.storeDir, role, catalog: catalogToolsExpected,
 					...(pilotIds ? { pilotResultAssertionIds: pilotIds } : {}),
-					...(extensionAdmission.mode === 'inspection' ? { inspectionExtensions: extensionAdmission.extensions, boundAssertionIds: identity.boundAssertionIds ?? null } : {}),
+					...(extensionAdmission.mode !== 'guard' ? { inspectionExtensions: extensionAdmission.extensions, boundAssertionIds: identity.boundAssertionIds ?? null } : {}),
 					attempt: { role, taskId: identity.taskId, dispatchId: identity.dispatchId, operationId: identity.operationId, attemptId: identity.attemptId }, attach(channel) {
 					attached = channel;
 					const fence = () => childLifetime.abort();
@@ -618,7 +643,7 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 		const catalog = await attachedChannel.catalog;
 		const directChild = !input.pilotNativeIsolation;
 		const expectedExtensions = extensionAdmission.extensions ?? [input.guard];
-		const expectedSdkTools = pilotIds || extensionAdmission.mode === 'inspection' ? [...catalogToolsExpected, PILOT_SUBMIT_RESULT_TOOL] : [...catalogToolsExpected];
+		const expectedSdkTools = pilotIds || extensionAdmission.mode !== 'guard' ? [...catalogToolsExpected, PILOT_SUBMIT_RESULT_TOOL] : [...catalogToolsExpected];
 		if (catalog.tools.length !== expectedSdkTools.length || expectedSdkTools.some(name => !catalog.tools.includes(name)) ||
 			catalog.extensions.length !== expectedExtensions.length || expectedExtensions.some((path, index) => catalog.extensions[index] !== path) ||
 			!Number.isSafeInteger(catalog.pid) || catalog.pid <= 0 || (directChild && catalog.pid !== observed.pid)) {
@@ -631,12 +656,12 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 		return attachedChannel;
 	}
 	let toolQueue: Promise<unknown> = Promise.resolve();
-	function roleTool(tool: AdmittedReadOnlyTool | typeof PILOT_SUBMIT_RESULT_TOOL, path: string, toolArguments: Readonly<Record<string, unknown>> = { path }) {
+	function roleTool(tool: AdmittedRoleTool | typeof PILOT_SUBMIT_RESULT_TOOL, path: string, toolArguments: Readonly<Record<string, unknown>> = { path }) {
 		const run = toolQueue.then(() => roleToolNow(tool, path, toolArguments));
 		toolQueue = run.then(() => undefined, () => undefined);
 		return run;
 	}
-	async function roleToolNow(tool: AdmittedReadOnlyTool | typeof PILOT_SUBMIT_RESULT_TOOL, path: string, toolArguments: Readonly<Record<string, unknown>> = { path }) {
+	async function roleToolNow(tool: AdmittedRoleTool | typeof PILOT_SUBMIT_RESULT_TOOL, path: string, toolArguments: Readonly<Record<string, unknown>> = { path }) {
 			childSignal.throwIfAborted();
 			if (!admitted()) throw Error('Live role admission changed');
 			const started = join(input.storeDir, 'tool-started.json');
@@ -676,7 +701,7 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 		return { catalogTools, shutdowns: roleChannel?.sessionShutdowns ?? 0, toolPids };
 	}
 	const extensionAdmission = admitDurableRoleExtensions(input.extensions);
-	const inspectionChild = extensionAdmission.mode === 'inspection';
+	const inspectionChild = extensionAdmission.mode !== 'guard';
 	const resultIds = inspectionChild ? identity.boundAssertionIds === null ? undefined : identity.boundAssertionIds : pilotIds;
 	const submit = pilotIds || inspectionChild ? defineTool({
 		name: PILOT_SUBMIT_RESULT_TOOL,
@@ -691,7 +716,7 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 			return run;
 		},
 	}) : undefined;
-	const extension = defineExtension({ name: role === 'reviewer' ? 'fleet-reviewer-catalog' : 'fleet-researcher-read', tools: submit ? [tool, ...searchTools, submit] : [tool, ...searchTools] });
+	const extension = defineExtension({ name: role === 'researcher' ? 'fleet-researcher-read' : `fleet-${role}-catalog`, tools: submit ? [tool, ...searchTools, submit] : [tool, ...searchTools] });
 	registry.install(extension);
 	// Pi Durable 1.6.1 uses streamSimple for turns and completeSimple for
 	// compaction. No other model or credential operation is enabled in the pilot.
@@ -733,7 +758,7 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 		if (childSignal.aborted) return { status: 'parity_unproven', reason: launchRefusal ?? 'incomplete_transport', childPid, parentPid, replayed: false, session: sessionFacts() };
 		// Incomplete calls and execution errors outrank denials; any denial outranks success.
 		const errorFrame = frames.find(item => item.isError && !item.denied);
-		const denialFrame = frames.find(item => item.denied && !(input.modelTextCompletion && (item.tool === 'read' || Object.hasOwn(REFUSED_SEARCH_TOOLS, item.tool))));
+		const denialFrame = frames.find(item => item.denied && !(input.modelTextCompletion && (item.tool === 'read' || (role === 'editor' && item.tool === 'write') || Object.hasOwn(REFUSED_SEARCH_TOOLS, item.tool))));
 		const frame = errorFrame ?? denialFrame ?? frames.at(-1);
 		if (input.modelTextCompletion && !frames.length && !duplicateTool && settled.status === 'done' && settled.type === 'input') {
 			const entry = await root.commit(tx => tx.entry(AssistantEntry, settled.answer), context);
@@ -768,13 +793,15 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 		if (input.pilotNativeIsolation && (closed.writeIsolation?.applied !== true || closed.writeIsolation.failClosed !== true)) {
 			return { status: 'parity_unproven', reason: 'pilot_sandbox_not_applied', frame, childPid, parentPid, replayed: false, session: sessionFacts() };
 		}
-		const specialistResult = (pilotIds || inspectionChild) && !denialFrame ? correlatedPilotResult(frames, resultIds) : undefined;
+		const specialistResult = (pilotIds || inspectionChild) && !denialFrame ? correlatedPilotResult(frames, resultIds, role === 'editor') : undefined;
 		if ((pilotIds || inspectionChild) && !specialistResult) {
 			return { status: 'parity_unproven', reason: 'pilot_result_unproven', frame, childPid, parentPid, replayed: false, session: sessionFacts() };
 		}
 		return {
 			status: denialFrame ? "guard_denied" : "answered",
 			...(specialistResult ? { specialistResult } : {}),
+			...(role === 'editor' ? {editorReadback: new Map(frames.flatMap(frame => frame.readEvidence?.fileVersion
+				? [[frame.path, frame.readEvidence.fileVersion] as const] : []))} : {}),
 			text: answer.content.flatMap(block => block.type === "text" ? [block.text] : []).join(""),
 			frame, childPid, supervisionPid: input.pilotNativeIsolation ? supervisionPid : undefined, parentPid, replayed: false,
 			nativeIsolation: closed.writeIsolation ? {
