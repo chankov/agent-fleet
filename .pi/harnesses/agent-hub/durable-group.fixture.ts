@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { readDurableAssignments } from './durable-assignment-ledger.ts';
+import { DatabaseSync } from 'node:sqlite';
 import { evaluateProcessObligations, latestProcessState } from './process-obligations.ts';
 import { revisionOf } from './scope-gate.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,7 +18,7 @@ function batch(id: number, tools: Tool[]) {
 	})) };
 }
 
-export function groupFixture(agentDir: string) {
+export function groupFixture(agentDir: string, cwd: string) {
 	function attempts() {
 		const root = join(agentDir, 'fleet-durable');
 		if (!existsSync(root)) return [];
@@ -67,10 +67,10 @@ export function groupFixture(agentDir: string) {
 				const path = /GROUP-FILE=(left\.ts|right\.ts)/.exec(JSON.stringify(history))?.[1];
 				if (!path) throw Error('Editor received no fixture assignment');
 				if (path === paths[0] && !outputs.length) {
-					// The first editor cannot finish before the second has written its
-					// real receipt. A serial implementation fails this check.
+					// The first editor cannot start writing before the second has written
+					// its file. A serial implementation fails this check.
 					const deadline = performance.now() + 30_000;
-					while (!attempts().some(row => row.receipt && row.identity.scope.includes(paths[1]))) {
+					while (!existsSync(join(cwd, paths[1])) || readFileSync(join(cwd, paths[1]), 'utf8') !== updated(paths[1])) {
 						if (performance.now() > deadline) return {role:'assistant',content:'Second editor never completed concurrently'};
 						await delay(40);
 					}
@@ -92,11 +92,16 @@ export function groupFixture(agentDir: string) {
 			throw Error('Unexpected public group fixture catalog: ' + tools.join(','));
 		},
 		verify(cwd: string, sessionFile: string, reviewed: boolean, detail: () => string) {
-			const roles = attempts();
-			assert.equal(roles.length, reviewed ? 4 : 3, detail());
-			const owner = { ...roles[0].identity, agentDirectory: agentDir, cwd };
-			const ledger = readDurableAssignments(owner);
-			assert.equal(ledger.length, roles.length, JSON.stringify(ledger));
+			// Every role runs natively, so no Durable SDK worker store exists; the
+			// assignment ledger in the Durable store records the group.
+			assert.equal(attempts().length, 0, detail());
+			const stores = join(agentDir, 'fleet-durable');
+			const db = new DatabaseSync(join(stores, readdirSync(stores)[0], 'assignments.sqlite'), { readOnly: true });
+			const rows = db.prepare('SELECT id, task, admission, outcome FROM assignments ORDER BY sequence').all();
+			db.close();
+			const ledger = rows.map(row => ({ ...JSON.parse(String(row.admission)),
+				...(row.outcome === null ? { state: 'running' } : JSON.parse(String(row.outcome))), id: String(row.id), taskId: String(row.task) }));
+			assert.equal(ledger.length, reviewed ? 4 : 3, JSON.stringify(ledger));
 			const researcher = ledger.find(row => row.role === 'researcher');
 			assert.ok(researcher?.parallel && researcher.dispatchId);
 			const editorsLedger = ledger.filter(row => row.role === 'editor');
@@ -111,16 +116,12 @@ export function groupFixture(agentDir: string) {
 			if (reviewed) {
 				const review = ledger.find(row => row.role === 'reviewer');
 				assert.deepEqual(review?.dependencies, [researcher.id, ...editorsLedger.map(row => row.id)]);
-				assert.equal(state.integratedReview?.proof?.owner.taskId, owner.taskId);
+				assert.equal(state.integratedReview?.proof?.owner.taskId, review?.taskId);
 			}
-			assert.equal(roles.filter(row => row.identity.role === 'researcher' && row.receipt).length, 1);
-			assert.equal(new Set(roles.map(row => row.identity.dispatchId)).size, roles.length);
-			const editors = roles.filter(row => row.identity.role === 'editor');
-			assert.equal(editors.length, 2);
+			assert.equal(new Set(ledger.map(row => row.dispatchId)).size, ledger.length, 'one dispatch per assignment');
 			for (const path of paths) {
 				assert.equal(readFileSync(join(cwd,path),'utf8'), updated(path));
-				const editor = editors.find(row => row.identity.scope.length === 1 && row.identity.scope[0] === path);
-				assert.deepEqual(editor?.receipt?.specialistResult.changed_files, [path]);
+				assert.deepEqual(editorsLedger.filter(row => JSON.stringify(row.scope) === JSON.stringify([path])).length, 1, JSON.stringify(editorsLedger));
 			}
 			if (!reviewed) return;
 			const artifacts = join(cwd, '.pi/agent-sessions/sessions');
@@ -141,8 +142,6 @@ export function groupFixture(agentDir: string) {
 			assert.equal(report.verification.exitCode, 0);
 			assert.equal(report.verification.inspectedRevision, proof.revision);
 			assert.deepEqual(report.verification.command.slice(0, 5), ['git', '--literal-pathspecs', 'diff', '--check', 'HEAD']);
-			const reviewer = roles.find(row => row.identity.role === 'reviewer');
-			assert.deepEqual(reviewer?.receipt?.specialistResult.evidence.map((entry: {path:string}) => entry.path), paths);
 		},
 	};
 	return fixture;

@@ -47,7 +47,7 @@ export function selectHubBackend(options: readonly string[], hub: boolean, env: 
 		} else forwarded.push(arg);
 	}
 	if (!hub) return { durable: false, forwarded };
-	const attach = forwarded.some(arg => flag(arg) === '--hub-durable-session');
+	const attach = forwarded.some(arg => flag(arg) === '--fleet-session');
 	const legacyHistory = forwarded.some(arg => LEGACY_HISTORY.includes(flag(arg)));
 	const ephemeral = forwarded.some(arg => EPHEMERAL.includes(flag(arg)));
 	if (attach && (legacyHistory || backend === 'legacy')) throw Error('Do not mix Durable attachment with legacy Hub history');

@@ -56,7 +56,7 @@
   "flags": [
     "color",
     "explicit",
-    "hub-durable-session",
+    "fleet-session",
     "name",
     "project",
     "purpose",

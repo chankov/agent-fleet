@@ -4,6 +4,7 @@ import { closeSync, fsyncSync, lstatSync, linkSync, mkdirSync, openSync, readFil
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { ModelThinkingLevel, UserMessage, Usage } from "@earendil-works/pi-ai";
 import type { UsageState } from "@earendil-works/pi-durable";
+import type { ActivitySummary } from "./durable-live.ts";
 
 export interface HubDurableCommand {
 	peerTools?: boolean;
@@ -21,14 +22,19 @@ export interface HubDurableCommand {
 	thinkingLevel?: ModelThinkingLevel;
 	display: boolean;
 	admittedAt: number;
+	/** The operator's other active tools, forwarded to the attached session and its guards. */
+	operatorTools?: OperatorToolSpec[];
 }
+
+/** Name, description and JSON Schema of an active session tool. Never a grant by itself. */
+export interface OperatorToolSpec { name: string; description: string; parameters: Record<string, unknown> }
 
 export interface CompactProjection { head: number; summary: string; retained: number[] }
 
 export type HubDurableReceipt = (
 	| { submissionId: number; inputEntry?: number; answerEntry?: number; text: string; usage: Usage; conversationUsage: UsageState }
 	| { submissionId: number; summary: string; conversationUsage: UsageState }
-	| { submissionId?: number; inputEntry?: number; failure: string; conversationUsage?: UsageState }) & { projection?: CompactProjection };
+	| { submissionId?: number; inputEntry?: number; failure: string; conversationUsage?: UsageState }) & { projection?: CompactProjection; activity?: ActivitySummary[] };
 
 export function digest(value: string): string {
 	return createHash("sha256").update(value).digest("hex");
@@ -47,7 +53,7 @@ export function isOutsideWorktree(path: string, worktree: string): boolean {
 
 /** Stable address used by the live Hub and passive readers. No directory creation. */
 export function durableHubStoreAddress(agentDirectory: string, checkout: string, project: string, sessionId: string) {
-	if (typeof sessionId !== 'string' || !/^[a-f0-9-]{36}$/i.test(sessionId)) throw Error('Invalid --hub-durable-session identity');
+	if (typeof sessionId !== 'string' || !/^[a-f0-9-]{36}$/i.test(sessionId)) throw Error('Invalid --fleet-session identity');
 	const agentDir = realpathSync(agentDirectory);
 	const worktree = realpathSync(checkout);
 	if (!isOutsideWorktree(agentDir, worktree)) throw Error('Durable Hub requires a Pi agent directory outside the worktree');

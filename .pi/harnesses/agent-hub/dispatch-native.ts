@@ -244,7 +244,9 @@ async function dispatchNative(deps: NativeDispatchDeps, args: Omit<NativeDispatc
 	}
 	// A parallel writer and a read-only active check are sandboxed whatever the profile says;
 	// isolation forces native and refuses coms.
-	const isolate = deps.isolationRequested?.(args.agentName) === true || access?.activeCheck === true;
+	// A Durable editor writes only inside its scope, enforced by the same OS sandbox.
+	const isolate = deps.isolationRequested?.(args.agentName) === true || access?.activeCheck === true ||
+		(!!currentDurableLocalRole() && access?.writable === true);
 	const assistSnapshot = isolate ? { ...assist, "write-isolation": true } : assist;
 	const effectiveArgs: NativeDispatchArgs = { ...args, activeProfileSnapshot, assistSnapshot };
 	const durableOwner = currentDurableLocalRole();

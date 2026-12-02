@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { runToolCall } from '@earendil-works/pi-agent-core';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import type { DurableLocalRoleCall } from './durable-local-role-context.ts';
+import { SubmissionRefusal } from './durable-read-channel.ts';
 
 /** Private to a single UI submission. Only its owner can grant the handle;
  * abort the signal on UI detach, session replacement or request completion. */
@@ -17,8 +18,36 @@ export function createSubmissionRead(session: AgentSession, lifetime: AbortSigna
    assistantMessage: {role:'assistant',content:[call], api:agent.state.model.api, provider:agent.state.model.provider, model:agent.state.model.id, timestamp:Date.now(), stopReason:'toolUse', usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}},
    beforeToolCall: agent.beforeToolCall, afterToolCall: agent.afterToolCall });
   lifetime.throwIfAborted();
-  if (outcome.isError) throw Error('Guarded read denied or unavailable');
+  if (outcome.isError) {
+   const refusal = outcome.result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n').trim();
+   throw refusal ? new SubmissionRefusal(refusal) : Error('Guarded read denied or unavailable');
+  }
   return outcome.result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
+ };
+}
+
+export type SubmissionToolContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
+export interface SubmissionToolOutcome { content: SubmissionToolContent[]; isError: boolean }
+
+/** Runs one active session tool with the session's own before/after hooks (Damage Control and
+ * Hub gates), exactly as the Legacy operator would. Its model-facing result, a refusal included,
+ * is returned as the tool produced it. */
+export function createSubmissionTool(session: AgentSession, lifetime: AbortSignal) {
+ return async (name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<SubmissionToolOutcome> => {
+  const active = AbortSignal.any([lifetime, signal]);
+  active.throwIfAborted();
+  const agent = session.agent;
+  const tools = agent.state.tools.filter(tool => tool.name === name);
+  if (!session.extensionRunner?.hasHandlers('tool_call') || session.resourceLoader.getExtensions().errors.length || tools.length !== 1 || !agent.beforeToolCall || !agent.afterToolCall) throw Error('Guarded tool unavailable');
+  // Arguments arrived as JSON over IPC.
+  const call = { type: 'toolCall' as const, id: randomUUID(), name, arguments: args as Parameters<typeof runToolCall>[0]['arguments'] };
+  const outcome = await runToolCall(call, { tools, context: agent.state, signal: active,
+   assistantMessage: {role:'assistant',content:[call], api:agent.state.model.api, provider:agent.state.model.provider, model:agent.state.model.id, timestamp:Date.now(), stopReason:'toolUse', usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}},
+   beforeToolCall: agent.beforeToolCall, afterToolCall: agent.afterToolCall });
+  active.throwIfAborted();
+  const content = outcome.result.content.flatMap((part): SubmissionToolContent[] =>
+   part.type === 'text' ? [{ type: 'text', text: part.text }] : part.type === 'image' ? [{ type: 'image', data: part.data, mimeType: part.mimeType }] : []);
+  return { content, isError: outcome.isError === true };
  };
 }
 

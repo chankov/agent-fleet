@@ -296,9 +296,6 @@ export interface PreparedNativeRun extends NativeRunBase {
 	resumeAllowed: boolean;
 	replacementSystemPrompt: string;
 	runPrompt: string;
-	/** Set only after the exact inspection reviewer preparation was admitted. */
-	durableInspection?: boolean;
-	durableEditor?: boolean;
 }
 
 export interface NativeSpawnOutcome {

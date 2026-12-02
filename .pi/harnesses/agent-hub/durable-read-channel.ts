@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import type {ChildProcess} from 'node:child_process';
+import type {SubmissionToolOutcome} from './durable-session-read.ts';
 
 // An inherited IPC channel, not a named socket or persisted token. One child
 // per submission: knowing the request id cannot create another connection.
@@ -30,7 +31,15 @@ function researchLeaseMs(fleetRunMs: number): number {
  if (!Number.isSafeInteger(fleetRunMs) || fleetRunMs <= 0 || 2 * fleetRunMs + 60_000 > 0x7fff_ffff) throw Error('Invalid Fleet research deadline');
  return 2 * fleetRunMs + 60_000;
 }
-export function serveSubmissionRead(child: ChildProcess, request: string, read: (path:string, expiresAt:number)=>Promise<string>, lifetime: AbortSignal, research?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal)=>Promise<string>, fleetRunMs?: number, dispatch?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal, tool:SubmissionDispatchTool)=>Promise<string>) {
+/** An operator tool forwarded by name to the attached session. Only names admitted for this request are served. */
+export type SubmissionToolCall = (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<SubmissionToolOutcome>;
+const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
+/** A guard refused the call; `refusal` is the tool's own model-facing text. */
+export class SubmissionRefusal extends Error {
+ readonly refusal: string;
+ constructor(refusal: string) { super('Guarded read denied'); this.refusal = refusal; }
+}
+export function serveSubmissionRead(child: ChildProcess, request: string, read: (path:string, expiresAt:number)=>Promise<string>, lifetime: AbortSignal, research?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal)=>Promise<string>, fleetRunMs?: number, dispatch?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal, tool:SubmissionDispatchTool)=>Promise<string>, tool?: { names: ReadonlySet<string>; call: SubmissionToolCall }) {
  const researchCap = research && fleetRunMs !== undefined ? researchLeaseMs(fleetRunMs) : undefined;
  let queue = Promise.resolve();
  // Only dispatches explicitly opted into Fleet's parallel admission may overlap.
@@ -40,12 +49,14 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
  // including a lost receipt or a duplicate with conflicting arguments.
  const researchIds = new Set<string>();
  const dispatchIds = new Set<string>();
+ const toolIds = new Set<string>();
  const connection = new AbortController();
  const active = AbortSignal.any([lifetime, connection.signal]);
  const disconnected = () => { connection.abort(); child.off('message', receive); lifetime.removeEventListener('abort', close); };
  const close = () => { disconnected(); if (child.connected) child.disconnect(); };
  const receive = async (m:any) => {
   if (!m || m.request !== request || typeof m.id !== 'string' || (m.expiresAt !== undefined && !Number.isSafeInteger(m.expiresAt)) || active.aborted) return;
+  if (m.type === 'tool') { serveTool(m); return; }
   const researchCall = m.type === 'spawn_research';
   const classify = m.type === 'set_task_tier';
   const peerCall = Object.hasOwn(peerArguments, m.type);
@@ -70,6 +81,7 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
    // explicit earlier expiry still applies while queued as well as running.
    const expiresAt = Math.min(requestedExpiry, researchCall || dispatchCall ? Date.now()+researchCap! : receivedAt+30_000);
    let text:string|undefined;
+   let refusal:string|undefined;
    try {
     const remaining = expiresAt - Date.now();
     if (remaining > 0) {
@@ -81,11 +93,16 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
       if (signal.aborted || Date.now() >= expiresAt) text = undefined;
      } else text = await read(path, expiresAt);
     }
-   } catch { /* Return no paths, exception details or partial output. */ }
+   } catch (error) {
+    // Only a guard's model-facing refusal is returned; no exception details or partial output.
+    // Checked by shape: the SDK entry and the Hub load this module through different loaders.
+    const text = (error as {refusal?: unknown} | null)?.refusal;
+    if (m.type === 'read' && typeof text === 'string' && text) refusal = text.slice(0, 2000);
+   }
    if (child.connected && !active.aborted) {
     // Do not retry a possibly settled effect. A failed research reply ends
     // this live channel so the host can reject its pending request.
-    if (!researchCall && !dispatchCall) child.send({type:'receipt',request,id,text}, ()=>{});
+    if (!researchCall && !dispatchCall) child.send({type:'receipt',request,id,text,refusal}, ()=>{});
     else await new Promise<void>(resolve => {
      const sent = (error?: Error | null) => {
       try { if (error) close(); } finally { resolve(); }
@@ -100,6 +117,22 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
    void completed.then(() => parallel.delete(completed));
   } else queue = completed;
  };
+ // Operator tools are ordinary barriers in the same queue. Their result, refusal included,
+ // is the tool's own model-facing output; an exception returns no details.
+ const serveTool = (m:any) => {
+  const args = m.arguments && typeof m.arguments === 'object' && !Array.isArray(m.arguments) ? m.arguments as Record<string, unknown> : undefined;
+  if (!tool || typeof m.name !== 'string' || !TOOL_NAME.test(m.name) || !tool.names.has(m.name) || !args || !/^[0-9a-f-]{36}$/i.test(m.id) || toolIds.has(m.id)) return;
+  toolIds.add(m.id);
+  const previous = parallel.size ? Promise.all([queue, ...parallel]) : queue;
+  queue = previous.then(async () => {
+   if (!child.connected || active.aborted) return;
+   let result: SubmissionToolOutcome | undefined;
+   try { result = await tool.call(m.name, args, active); } catch { /* No exception details. */ }
+   if (child.connected && !active.aborted) await new Promise<void>(resolve => {
+    try { child.send({type:'receipt',request,id:m.id,result}, () => resolve()); } catch { resolve(); }
+   });
+  }).catch(() => {});
+ };
  child.on('message', receive);
  child.once('disconnect', disconnected);
  child.once('exit', disconnected);
@@ -110,8 +143,8 @@ export function requestSubmissionRead(request:string,path:string):Promise<string
  return new Promise((resolve,reject)=>{
   if (!process.connected || !process.send) return reject(Error('No attached read authority'));
   const id=randomUUID();
-  const end = (text?:string) => { clearTimeout(timer);process.off('message', receive);process.off('disconnect', gone); if(typeof text==='string') resolve(text);else reject(Error('Guarded read unavailable')); };
-  const receive=(m:any)=>{if(m?.type==='receipt' && m.id===id && m.request===request) end(m.text);};
+  const end = (text?:string, refusal?:unknown) => { clearTimeout(timer);process.off('message', receive);process.off('disconnect', gone); if(typeof text==='string') resolve(text);else reject(Error(typeof refusal==='string' && refusal ? refusal : 'Guarded read unavailable')); };
+  const receive=(m:any)=>{if(m?.type==='receipt' && m.id===id && m.request===request) end(m.text, m.refusal);};
   const gone=()=>end(); const timer=setTimeout(gone,30000);
   process.on('message',receive);process.once('disconnect',gone);
   process.send({type:'read',id,request,path,expiresAt:Date.now()+30000},(error: Error | null)=>{if(error) gone();});
@@ -138,5 +171,16 @@ export function requestSubmissionDispatch(request:string, args:Record<string, un
   const gone=()=>end();
   process.on('message',receive);process.once('disconnect',gone);
   process.send({type:tool,id,request,arguments:args,...meta},(error: Error | null)=>{if(error) gone();});
+ });
+}
+export function requestSubmissionTool(request:string, name:string, args:Record<string, unknown>):Promise<SubmissionToolOutcome> {
+ return new Promise((resolve,reject)=>{
+  if (!process.connected || !process.send) return reject(Error('No attached tool authority'));
+  const id=randomUUID();
+  const end = (result?:SubmissionToolOutcome) => { process.off('message', receive);process.off('disconnect', gone); if(result && Array.isArray(result.content)) resolve(result);else reject(Error('Guarded tool unavailable')); };
+  const receive=(m:any)=>{if(m?.type==='receipt' && m.id===id && m.request===request) end(m.result);};
+  const gone=()=>end();
+  process.on('message',receive);process.once('disconnect',gone);
+  process.send({type:'tool',id,request,name,arguments:args},(error: Error | null)=>{if(error) gone();});
  });
 }

@@ -30,6 +30,8 @@ const fullTestPatterns = [
   ".pi/harnesses/lib/context-budget-child-prompt.test.ts",
   ".pi/harnesses/agent-hub/durable-group.integration.test.ts",
   ".pi/harnesses/agent-hub/durable-format.test.ts",
+  ".pi/harnesses/agent-hub/durable-live.test.ts",
+  ".pi/harnesses/agent-hub/clipboard-images.test.ts",
   ".pi/harnesses/agent-hub/durable-entry.integration.test.ts",
   ".pi/harnesses/agent-hub/durable-lifecycle.integration.test.ts",
   ".pi/harnesses/agent-hub/durable-coms.integration.test.ts",

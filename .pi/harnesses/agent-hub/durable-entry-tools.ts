@@ -1,6 +1,8 @@
 import type { SubmissionDispatchTool } from './durable-read-channel.ts';
+import type { SubmissionToolOutcome } from './durable-session-read.ts';
+import type { OperatorToolSpec } from './durable-entry-store.ts';
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, bool, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 
 /** The caller supplies a request-scoped live Pi capability, never a cwd or
  * filesystem reader. Without that capability the registry must omit read. */
@@ -45,7 +47,7 @@ export function createDurableDispatchExtension(dispatchThroughSession: (args: Re
 	const classify = defineTool({
 		name: "set_task_tier",
 		description: "Classify the current Fleet task's spend and risk while retaining its authorized scope.",
-		parameters: obj({ tier: str(), risk: opt(str()), reason: opt(str()) }),
+		parameters: obj({ tier: union([lit('trivial'), lit('small'), lit('feature'), lit('project')]), risk: opt(union([lit('unknown'), lit('low'), lit('high')])), reason: opt(str()) }),
 		execute: async args => ({ output: [{ type: "text", text: await dispatchThroughSession(args, "set_task_tier") }] }),
 	});
 	const list = defineTool({
@@ -61,4 +63,18 @@ export function createDurableDispatchExtension(dispatchThroughSession: (args: Re
 		execute: async args => ({ output: [{ type: "text", text: await dispatchThroughSession(args, "coms_get") }] }),
 	});
 	return defineExtension({ name: "fleet-dispatch-agent", tools: peerTools ? [dispatch, classify, list, send, get] : [dispatch, classify] });
+}
+
+/** The operator's other active tools, each forwarded by name to the attached session, where its own
+ * guards (Damage Control and Hub gates) run as on Legacy. Not replay-safe: an interrupted call never reruns. */
+export function createDurableOperatorExtension(specs: readonly OperatorToolSpec[], call: (name: string, args: Record<string, unknown>) => Promise<SubmissionToolOutcome>) {
+	const tools = specs.map(spec => defineTool({
+		name: spec.name, description: spec.description, parameters: spec.parameters as ReturnType<typeof obj>,
+		replay: "unsafe", executionMode: "sequential",
+		execute: async (args: Record<string, unknown>) => {
+			const result = await call(spec.name, args);
+			return { output: result.content.length ? result.content : [{ type: "text" as const, text: result.isError ? `${spec.name} failed without output` : "(no output)" }], isError: result.isError };
+		},
+	}));
+	return defineExtension({ name: "fleet-operator-tools", tools });
 }

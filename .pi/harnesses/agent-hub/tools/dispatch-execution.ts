@@ -813,10 +813,14 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		catch { return refusal(d, agent, params.task, 'not_started', 'Durable role admission changed; no dispatch started.', 'not_started'); }
 		const durablePersona = d.state.getAgentStates().get(agent)?.def;
 		if (durableOwner) {
+			// Every Durable role runs natively, as on Legacy. Research uses spawn_research.
 			const access = durablePersona && dispatchAccess(durablePersona, params.review_mode);
-			const editor = isEditorRole(agent) && access?.writable && params.scope?.length;
-			if (!editor && !(isReviewerRole(agent) && isInspectionAccess(access))) {
-				return refusal(d, agent, params.task, 'durable_reviewer_mode_unsupported', 'Durable dispatch requires an editor with explicit file scope or an inspection reviewer. Nothing started.', 'durable_reviewer_mode_unsupported');
+			const editor = isEditorRole(agent) && access?.writable;
+			if (!editor && !isReviewerRole(agent)) {
+				return refusal(d, agent, params.task, 'durable_reviewer_mode_unsupported', 'Durable dispatch supports an editor or a reviewer. Use spawn_research for research. Nothing started.', 'durable_reviewer_mode_unsupported');
+			}
+			if (editor && !params.scope?.length) {
+				return refusal(d, agent, params.task, 'scope_required', 'A Durable editor writes only inside its scope. Give scope as project-relative files or directories; put new files inside a scoped directory. Nothing started.', 'scope_required');
 			}
 		}
 		let plannedGroup: ReturnType<typeof plannedReviewGroup> | undefined;

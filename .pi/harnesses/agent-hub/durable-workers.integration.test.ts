@@ -23,23 +23,21 @@ import { normalizeSystem1Config } from '../lib/system1/config-v2.js';
 import { linuxUserNamespaceSandboxAvailable } from './write-isolation.ts';
 import { supportsRoleReadTarget } from './durable-role-read-target.ts';
 
-for (const scenario of ['editor-permissions', 'editor-crash', 'editor-bridge', 'editor-approval', 'editor-allow', 'editor-overwritten', 'editor-replaced'] as const) {
+for (const scenario of ['editor-permissions', 'editor-crash', 'editor-bridge', 'editor-approval', 'editor-allow'] as const) {
 	test(`Durable role permissions: ${scenario}`, { timeout: 120_000 }, t => exercise(t, false, scenario));
 }
 
-for (const scenario of ['recover-before-claim', 'recover-after-claim'] as const) {
-	test(`public Durable recovery ${scenario}`, { timeout: 110_000 }, async t => exercise(t, false, scenario));
-}
+test('public Durable recovery refuses to continue an interrupted native reviewer', { timeout: 110_000 }, async t => exercise(t, false, 'recover-interrupted'));
 
-test('A1: normal Durable ingress settles a guarded inspection reviewer', { timeout: 110_000 }, async t => {
+test('A1: normal Durable ingress settles a native inspection reviewer', { timeout: 110_000 }, async t => {
 	await exercise(t, false, 'a1-dispatch');
 });
 
-test('A1: normal Durable inspection reviewer refuses a protected read without settling', { timeout: 110_000 }, async t => {
+test('A1: Damage Control refuses a native reviewer\'s protected read without settling', { timeout: 110_000 }, async t => {
 	await exercise(t, false, 'a1-dispatch-deny');
 });
 
-test('A1: Durable UI slash restart reserves a fresh guarded inspection worker', { timeout: 110_000 }, async t => {
+test('A1: Durable UI slash restart reruns the native reviewer without a Hub turn', { timeout: 110_000 }, async t => {
 	await exercise(t, false, 'a1-command-restart');
 });
 
@@ -51,7 +49,7 @@ test('A1: disabled Durable selection keeps the Legacy continuation port', { time
 	await exercise(t, false, 'a1-command-recover-legacy');
 });
 
-test('A1: normal Durable ingress runs spawn_research on the supervised worker catalog', { timeout: 110_000 }, async t => {
+test('A1: normal Durable ingress runs spawn_research on the native researcher catalog', { timeout: 110_000 }, async t => {
 	await exercise(t, false, 'a1-research');
 });
 
@@ -71,10 +69,6 @@ test('A3: four normal ingress results survive Hub restart; uncertain work is fen
 	] as const) {
 		await exercise(t, false, false, tmpdir(), assignment);
 	}
-});
-
-test('A3: independent worker fault fences the interrupted assignment', { timeout: 110_000 }, async t => {
-	await exercise(t, false, false, tmpdir(), { role: 'researcher', id: 'research-worker-fault', interrupt: true, workerFault: true });
 });
 
 test('A4 normal Durable ingress reads the plan, runs one real researcher and answers in three host turns', { timeout: 110_000 }, async t => {

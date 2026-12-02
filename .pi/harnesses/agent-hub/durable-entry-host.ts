@@ -9,8 +9,9 @@ import { AssistantEntry, CompactionEntry, Harness, createRegistry } from "@earen
 import { checkConversationSchema, checkStoreDefinition, openCompatibleConversation } from "./durable-format.ts";
 import { cancelPath, reconcilePath, stoppedPath, findFleetBinding, claimGeneration, processInstance, admissionPath, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
-import { createDurableDispatchExtension, createDurableReadExtension, createDurableResearchExtension } from "./durable-entry-tools.ts";
-import { requestSubmissionDispatch, requestSubmissionRead, requestSubmissionResearch } from "./durable-read-channel.ts";
+import { createDurableDispatchExtension, createDurableOperatorExtension, createDurableReadExtension, createDurableResearchExtension } from "./durable-entry-tools.ts";
+import { requestSubmissionDispatch, requestSubmissionRead, requestSubmissionResearch, requestSubmissionTool } from "./durable-read-channel.ts";
+import { LiveTracker, writeLive, type LiveSnapshot } from "./durable-live.ts";
 
 /**
  * Close a request whose host died without a receipt. The operator asked for it
@@ -135,7 +136,15 @@ async function run(dir: string, key: string): Promise<void> {
 			if (cancelled()) throw Error("Durable request cancelled");
 			return text;
 		}, command.peerTools) : undefined;
+		// Every other active operator tool, as on Legacy, through the session's own guards.
+		const operator = live && command.operatorTools?.length ? createDurableOperatorExtension(command.operatorTools, async (name, args) => {
+			if (cancelled()) throw Error("Durable request cancelled");
+			const result = await requestSubmissionTool(key, name, args);
+			if (cancelled()) throw Error("Durable request cancelled");
+			return result;
+		}) : undefined;
 		if (read) registry.install(read);
+		if (operator) registry.install(operator);
 		if (research) registry.install(research);
 		if (dispatch) registry.install(dispatch);
 		const modelLifetime = new AbortController();
@@ -161,11 +170,19 @@ async function run(dir: string, key: string): Promise<void> {
 		let result: HubDurableReceipt;
 		let monitor: NodeJS.Timeout | undefined;
 		let stopping: Promise<void> | undefined;
+		// Display only: a throttled projection of pi.live for the attached UI.
+		const livePath = join(dir, `${key}.live.json`);
+		const tracker = new LiveTracker();
+		let liveWatch: Awaited<ReturnType<Awaited<ReturnType<typeof harness.root>>["watch"]>> | undefined;
+		let liveTimer: NodeJS.Timeout | undefined;
+		let pending: LiveSnapshot | undefined;
+		let liveClosed = false;
+		const flush = () => { liveTimer = undefined; if (pending && !liveClosed) writeLive(livePath, pending); pending = undefined; };
 		try {
 			const root = await harness.root(context);
 			await root.configure({
 				cwd: process.cwd(), model: command.model, thinkingLevel: command.thinkingLevel,
-				instructions: command.instructions, extensions: [read, research, dispatch].flatMap(extension => extension ? [extension] : []),
+				instructions: command.instructions, extensions: [read, research, dispatch, operator].flatMap(extension => extension ? [extension] : []),
 				compaction: { ...SettingsManager.create(process.cwd(), getAgentDir()).getCompactionSettings({ provider: command.model.provider, id: command.model.modelId }), ...command.compact, backgroundTokens: 0 },
 			}, context);
 			// Only the current owner can ask the scheduler to stop. Never open a
@@ -178,6 +195,15 @@ async function run(dir: string, key: string): Promise<void> {
 					void stopping.catch(() => {}); // Await and propagate before confirming stop.
 				}
 			}, 50);
+			try {
+				liveWatch = await root.watch(context, { min: 20 });
+				tracker.advance(liveWatch.value);
+				liveWatch.start(async call => {
+					if (call.kind !== "value" || liveClosed) return;
+					pending = tracker.advance(call.value);
+					liveTimer ??= setTimeout(flush, 200);
+				});
+			} catch { liveWatch = undefined; /* The turn never depends on its display. */ }
 			if (cancelled()) {
 				result = { failure: "cancelled" };
 			} else if (command.compact) {
@@ -209,6 +235,16 @@ async function run(dir: string, key: string): Promise<void> {
 					result = { submissionId: submission.id, inputEntry: settled.status === "unanswered" ? settled.entry : undefined, failure: settled.status === "unanswered" ? settled.reason : settled.status, conversationUsage: await harness.usage(context) };
 				}
 			}
+			if (liveWatch) {
+				try {
+					await liveWatch.stop();
+					const final = await root.watch(context, { min: 20 });
+					tracker.advance(final.value);
+					await final.stop();
+				} catch { /* Keep what the live watch saw. */ }
+				const activity = tracker.summary();
+				if (activity.length) result.activity = activity;
+			}
 			// Durable orders the head before its retained suffix, including for
 			// blocking compactions that never had a Hub compaction command.
 			const view = await root.context(context);
@@ -222,6 +258,10 @@ async function run(dir: string, key: string): Promise<void> {
 			}
 		} finally {
 			clearInterval(monitor);
+			liveClosed = true;
+			clearTimeout(liveTimer);
+			try { await liveWatch?.stop(); } catch { /* Display only. */ }
+			try { unlinkSync(livePath); } catch { /* Never written, or already gone. */ }
 			try { await stopping; }
 			finally { await harness.close(context); await models.settleCredentialWrites(); }
 		}

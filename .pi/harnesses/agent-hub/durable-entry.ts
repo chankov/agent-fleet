@@ -9,12 +9,13 @@ import { existsSync, unlinkSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { replaceControlCharacters, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
-import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
+import { Container, Markdown, Text, replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { getAgentDir, getMarkdownTheme, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { cancelPath, reconcilePath, durableHubStoreAddress, durableState, fleetBinding, findFleetBinding, readFleetPhase, writeFleetPhase, processInstance, reserveCommand, admissionPath, type DurableState, type FleetPhase, type HostAdmission, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
-import { serveSubmissionRead, type SubmissionDispatchTool } from "./durable-read-channel.ts";
+import { serveSubmissionRead, type SubmissionDispatchTool, type SubmissionToolCall } from "./durable-read-channel.ts";
+import { isLiveSnapshot, renderActivity, renderLive } from "./durable-live.ts";
 import { withDurableLocalRole, type DurableLocalRoleCall, type DurableLocalRoleContext } from './durable-local-role-context.ts';
 import type { createSubmissionRoleResult, ResearchBudgetStop } from "./durable-session-read.ts";
 
@@ -28,7 +29,22 @@ function panelDirectory(kind: "decision" | "durable"): string | undefined {
 
 export type SubmissionRead = ((path: string) => Promise<string>) & { research?: (args: Record<string, unknown>, owner: DurableLocalRoleCall) => Promise<{ text: string; budgetStop?: ResearchBudgetStop }>; dispatch?: (args: Record<string, unknown>, owner: DurableLocalRoleCall, tool: SubmissionDispatchTool) => Promise<string> };
 type SubmissionBudgetStop = ResearchBudgetStop & Pick<HubDurableCommand, 'requestId' | 'worktreeIdentity'> & NonNullable<HubDurableCommand['fleetTask']>;
-export type SubmissionReadFactory = (signal: AbortSignal) => SubmissionRead & { dispatchResult?: ReturnType<typeof createSubmissionRoleResult>; researchResult?: ReturnType<typeof createSubmissionRoleResult> };
+export type SubmissionReadFactory = (signal: AbortSignal) => SubmissionRead & { dispatchResult?: ReturnType<typeof createSubmissionRoleResult>; researchResult?: ReturnType<typeof createSubmissionRoleResult>; tool?: SubmissionToolCall };
+// Served by their own Durable paths; every other active tool is forwarded as is.
+// Message types drawn by this module's renderers instead of Pi's labelled box.
+const RENDERED = new Set(["hub-durable-input", "hub-durable-activity", "hub-durable-result"]);
+/** The agent whose answer a result is: the Hub operator. */
+export const RESULT_LABEL = "Operator Result";
+/** A full-width rule with `label` at its right end. */
+export function resultRule(width: number, label: string, rule = (text: string) => text, accent = (text: string) => text): string {
+	const tail = ` ${label} ──`;
+	const used = visibleWidth(tail);
+	if (width <= used) return truncateToWidth(accent(label), Math.max(0, width));
+	return rule("─".repeat(width - used) + " ") + accent(label) + rule(" ──");
+}
+// A pending Damage-Control decision for an operator tool stays answerable this long.
+const OPERATOR_DECISION_MS = 30 * 60_000;
+const DURABLE_OWN_TOOLS = new Set(['read', 'spawn_research', 'dispatch_agent', 'set_task_tier', 'coms_list', 'coms_send', 'coms_get']);
 export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Promise<string>, grant?: SubmissionReadFactory, hostScript = fileURLToPath(new URL("./durable-entry-host.ts", import.meta.url)), getFleetTask?: () => HubDurableCommand["fleetTask"], persistBinding?: (binding:unknown)=>void, getFleetPhase?: () => FleetPhase, getFleetRunMs?: () => number, getEvidenceSessionDir?: () => string) {
  const leases = new Set<AbortController>();
  const revoke = () => { for (const lease of leases) lease.abort(); leases.clear(); };
@@ -58,6 +74,14 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	const waits = new Set<string>();
 	const shownAdmissions = new Set<string>();
 	const shownInputs = new Set<string>();
+	let liveShown: string | undefined;
+	// Schemas of the active tools at admission; JSON round-trip drops TypeBox symbols.
+	const operatorToolSpecs = () => {
+		const active = new Set(pi.getActiveTools());
+		return pi.getAllTools().filter(tool => active.has(tool.name) && !DURABLE_OWN_TOOLS.has(tool.name))
+			.map(tool => ({ name: tool.name, description: tool.description ?? '', parameters: JSON.parse(JSON.stringify(tool.parameters ?? { type: 'object', properties: {} })) as Record<string, unknown> }));
+	};
+	const clean = (text: string) => replaceControlCharacters(stripTerminalSequences(text));
 	// Pi's native transcript wraps full messages and owns scrollback.
 	const show = (customType: string, content: string, details?: unknown) => {
 		if ((ctx?.mode === "print" || ctx?.mode === "json") && ["hub-durable-error","hub-durable-failure"].includes(customType)) { console.error(content); process.exitCode=1; }
@@ -65,7 +89,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			if (customType === 'hub-durable-admission' || customType === 'hub-durable-binding') return;
 			if (customType === 'hub-durable-state' && (details as {state:string}).state !== 'accepted') return;
 			content = stripTerminalSequences(content).split('\n').map(replaceControlCharacters).join('\n');
-			if (customType !== 'hub-durable-error') content = customType.slice('hub-durable-'.length) + ': ' + content;
+			if (customType !== 'hub-durable-error' && !RENDERED.has(customType)) content = customType.slice('hub-durable-'.length) + ': ' + content;
 		}
 		pi.sendMessage({ customType, content, details, display: true }, { triggerTurn: false });
 	};
@@ -127,6 +151,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			return position(a) - position(b);
 		});
 		const counts = new Map<DurableState, number>();
+		let liveLines: string[] | undefined;
 		for (const { key, command, result } of records) {
 			const fleetPhase = readFleetPhase(dir, key);
 			const state = durableState(dir, key, result, fleetPhase);
@@ -164,6 +189,13 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 				}
 			}
 			if (!result) {
+				// Display only: the host's latest projection of the running turn.
+				if (ctx?.mode === "tui" && !liveLines && (state === "running" || state === "waiting_decision" || state === "cancelling")) {
+					try {
+						const snapshot = readRecord<unknown>(join(dir, `${key}.live.json`));
+						if (isLiveSnapshot(snapshot)) liveLines = renderLive(snapshot, Date.now(), clean);
+					} catch { /* A torn or unreadable display file shows nothing. */ }
+				}
                 const wait = readRecord<{id:string;expiresAt?:number}>(join(dir,`${key}.wait.json`));
                 if (wait?.expiresAt && Date.now()>=wait.expiresAt && !waits.has(key+':expired') && !existsSync(join(dir,`${key}.wait-end.json`))) { waits.add(key+':expired'); show('hub-durable-expired','Guarded read time budget exhausted; late approval cannot grant access.',{requestId:command.requestId,decisionId:wait.id}); }
                 if (state === "waiting_decision" && wait && !waits.has(key)) {
@@ -183,7 +215,15 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			// Failures are operational receipts, not conversation turns; compaction
 			// must never hide an interrupted or unanswered submission.
 			if (!answerVisible && !("failure" in result)) continue;
+			const activity = Array.isArray(result.activity) ? renderActivity(result.activity, clean) : undefined;
+			if (activity) show("hub-durable-activity", activity, { requestId: command.requestId });
 			show(failure ? "hub-durable-failure" : command.compact ? "hub-durable-compaction" : "hub-durable-result", "failure" in result ? `Durable Hub: ${result.failure}` : "summary" in result ? result.summary : result.text, result);
+		}
+		const live = liveLines?.join("\n");
+		if (ctx?.mode === "tui" && live !== liveShown) {
+			liveShown = live;
+			if (liveLines) { const lines = liveLines; ctx.ui.setWidget("hub-durable-live", () => ({ render: (width: number) => lines.map(line => truncateToWidth(line, width)), invalidate() {} })); }
+			else ctx.ui.setWidget("hub-durable-live", undefined);
 		}
 		const status = `Durable Hub${[...counts].map(([state, n]) => ` · ${n} ${stateLabels[state]}`).join("")}${totalTokens === undefined ? "" : ` · ${totalTokens} model tokens`}`;
 		if (status !== displayedStatus) {
@@ -257,10 +297,10 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		shownInputs.clear();
 		waits.clear(); shownAdmissions.clear(); unknownEffects.clear();
 		totalTokens = undefined; usage = undefined; displayedStatus = undefined;
-		const attachment = usedAttachment ? undefined : pi.getFlag("hub-durable-session");
+		const attachment = usedAttachment ? undefined : pi.getFlag("fleet-session");
 		usedAttachment = true;
 		const id = attachment ?? next.sessionManager.getSessionId();
-		if (typeof id !== 'string') throw Error('Invalid --hub-durable-session identity');
+		if (typeof id !== 'string') throw Error('Invalid --fleet-session identity');
 		const project = String(pi.getFlag("project") ?? "default");
 		const agentDirectory = getAgentDir();
 		const { root, directory: candidate } = durableHubStoreAddress(agentDirectory, next.cwd, project, id);
@@ -271,7 +311,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		if (attachment) checkConversationSchema(candidate);
 		dir = candidate;
 		roleSession = Object.freeze({ agentDirectory, project, hubSession: id });
-		show("hub-durable-session", `Durable Hub · ${grant ? "read via attached Fleet session" : "direct prompts only; tools disabled"}. Compact with /hub-compact; stop a request with /hub-cancel <requestId>. Reattach with --hub-durable-session ${id}.`, { sessionId: id });
+		show("hub-durable-session", `Durable Hub · ${grant ? "read via attached Fleet session" : "direct prompts only; tools disabled"}. Compact with /hub-compact; stop a request with /hub-cancel <requestId>. Reattach with --fleet-session ${id}.`, { sessionId: id });
         if (attachment) {
             // SessionManager.findById looks up headers only. Never open a writable Pi session on attach.
             for(const name of readdirSync(candidate)) {
@@ -293,11 +333,31 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		}, 100);
 		timer.unref();
 	});
-	pi.on("session_shutdown", () => { revoke(); if (timer) clearInterval(timer); dir = undefined; ctx = undefined; });
+	pi.on("session_shutdown", () => { revoke(); if (timer) clearInterval(timer); dir = undefined; ctx = undefined; liveShown = undefined; });
 	// Pi's transcript contains projections only. Its compactor must not start
 	// an independent model request; Durable compacts its own history.
 	// Native /compact may reject a short local transcript before calling the
 	// extension. This command always addresses the actual Durable conversation.
+	// Input, activity and result use the session background, not the default
+	// custom-message tint and its "[hub-durable-…]" label. A full-width rule with the
+	// agent's name on the right marks where a result starts.
+	const textOf = (content: string | readonly { type: string; text?: string }[]) => typeof content === "string" ? content : content.map(part => part.type === "text" ? part.text ?? "" : "").join("");
+	pi.registerMessageRenderer("hub-durable-input", (message, options) => {
+		const box = new Container();
+		box.addChild(new Markdown(textOf(message.content), options.outputPad, 1, getMarkdownTheme()));
+		return box;
+	});
+	pi.registerMessageRenderer("hub-durable-activity", (message, options, theme) => {
+		const box = new Container();
+		box.addChild(new Text(textOf(message.content).split("\n").map(line => theme.fg("dim", line)).join("\n"), options.outputPad, 0));
+		return box;
+	});
+	pi.registerMessageRenderer("hub-durable-result", (message, options, theme) => {
+		const box = new Container();
+		box.addChild({ invalidate() {}, render: (width: number) => [resultRule(width, RESULT_LABEL, text => theme.fg("dim", text), text => theme.fg("accent", text))] });
+		box.addChild(new Markdown(textOf(message.content), options.outputPad, 1, getMarkdownTheme()));
+		return box;
+	});
 	pi.registerCommand("hub-compact", { description: "Compact Durable Hub history", handler: async instructions => {
 		try { await submit(instructions, randomUUID(), false, {}); } catch (error) { report(error); }
 	} });
@@ -354,6 +414,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		const command: HubDurableCommand = {
 			requestId, content, compact, journalSessionId:ctx.sessionManager.getSessionId(), fleetTask: compact ? undefined : getFleetTask?.(), inputDigest: digest(JSON.stringify(content)),
 			peerTools: !!grant && ["coms_list", "coms_send", "coms_get"].every(name => pi.getActiveTools().includes(name)),
+			operatorTools: grant && !compact ? operatorToolSpecs() : undefined,
 			model: { provider: ctx.model.provider, modelId: ctx.model.id },
 			thinkingLevel: pi.getThinkingLevel(),
 			display, admittedAt: Date.now(), worktreeIdentity: worktreeIdentity(ctx.cwd),
@@ -389,8 +450,12 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 				cwd: ctx.cwd, stdio: read ? ["ignore", "ignore", "ignore", "ipc"] : "ignore", detached: true,
 			});
 			if (lease && read) {
-    leases.add(lease); serveSubmissionRead(child, key, (path,expiresAt) => decisionScope.run({
-     begin: id => { if (!publishRecord(join(directory,`${key}.wait.json`),{id,expiresAt})) throw Error("Cannot reuse a guarded decision");
+    // One guarded-decision scope per call: the UI shows a pending Damage-Control decision as
+    // "awaiting decision" and a stale approval cannot authorize a call that is no longer current.
+    // The request records one observable decision; a later operator-tool decision still
+    // shows its dialog, without that record.
+    const guardScope = (expiresAt: number, repeatable = false) => ({
+     begin: (id: string) => { if (!publishRecord(join(directory,`${key}.wait.json`),{id,expiresAt})) { if (repeatable) return () => {}; throw Error("Cannot reuse a guarded decision"); }
       let projection:string|undefined;
       const target = panelDirectory("decision");
       if (target) {
@@ -398,7 +463,8 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
       }
       return ()=>{publishRecord(join(directory,`${key}.wait-end.json`),{id,cancelled:false}); if(projection)try{unlinkSync(projection);}catch{} }; },
      valid: ()=>Date.now()<expiresAt && !lease.signal.aborted && dir===directory && !!ctx && sameTask(command) && worktreeIdentity(ctx.cwd)===command.worktreeIdentity && !readRecord(cancelPath(directory,key)) && !readRecord<{cancelled:boolean}>(join(directory,`${key}.wait-end.json`))?.cancelled
-    },()=>read(path)), lease.signal, read.research && command.fleetTask && (async (args,expiresAt,meta,callSignal) => {
+    });
+    leases.add(lease); serveSubmissionRead(child, key, (path,expiresAt) => decisionScope.run(guardScope(expiresAt),()=>read(path)), lease.signal, read.research && command.fleetTask && (async (args,expiresAt,meta,callSignal) => {
      const task = command.fleetTask!;
      // Use the submitting attachment, not whichever context is current when the host calls back.
      const journal = command.fleetJournalFile;
@@ -467,7 +533,11 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
       if (signal.aborted || !valid() || !journalCurrent(true)) throw Error('dispatch binding rejected');
       return text;
      } finally { clearInterval(watch); }
-    }));
+    }), read.tool && command.operatorTools?.length ? { names: new Set(command.operatorTools.map(tool => tool.name)), call: async (name, args, callSignal) => {
+     const scope = guardScope(Date.now() + OPERATOR_DECISION_MS, true);
+     if (!scope.valid()) return { isError: true, content: [{ type: 'text', text: 'This Durable request is no longer current (a newer input, a cancel or a detach), so the tool did not run.' }] };
+     return decisionScope.run(scope, () => read.tool!(name, args, callSignal));
+    } } : undefined);
     const release = () => { lease.abort(); leases.delete(lease); };
     child.once("disconnect", release);
     child.once("close", release);

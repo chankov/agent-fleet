@@ -13,8 +13,6 @@ import { spawnPiAgent, type SpawnPiAgentOptions } from './spawn.ts';
 import { createInheritedRoleToolChannel, signRoleTool, verifyRoleToolFrame, type RoleAttemptIdentity, type RoleToolFrame } from "./durable-role-protocol.ts";
 import { bindPilotEvidenceResult, bindResolvedEvidenceResult, specialistResultSchema } from "./specialist-result.ts";
 import { admitDurableRoleExtensions, durableInspectionExtensions, durablePilotGuard } from './safety-routing.ts';
-import { selectDurableResearchLaunch } from './research/spawn-run.ts';
-import { selectDurableInspectionReviewer } from './dispatch-native-spawn.ts';
 import { fileURLToPath } from 'node:url';
 import { RESEARCH_SDK_CATALOG } from './durable-role-protocol.ts';
 
@@ -37,36 +35,6 @@ test('Durable editor admits only existing exact single-link files in the worktre
 	}
 	fs.linkSync(join(root,'src/target'), join(root,'second-name'));
 	assert.equal(validDurableEditorFile(root, 'src/target'), false);
-});
-
-test('Durable research selection keeps Legacy when disabled and fences an unprepared catalog', () => {
-	assert.equal(selectDurableResearchLaunch({ durable: false, tools: [...RESEARCH_SDK_CATALOG], extensions: [durablePilotGuard()], boundedOutput: false, filesystem: false }), 'legacy');
-	assert.equal(selectDurableResearchLaunch({ durable: true, tools: [...RESEARCH_SDK_CATALOG], extensions: [durablePilotGuard()], boundedOutput: false, filesystem: false }), 'durable');
-	const fenced = selectDurableResearchLaunch({ durable: true, tools: ['read'], extensions: [durablePilotGuard()], boundedOutput: false, filesystem: false });
-	assert.equal(typeof fenced, 'object');
-});
-
-test('inspection reviewer admission accepts only the exact prepared extension set', () => {
-	const guard = durablePilotGuard();
-	const extensions = [guard, fileURLToPath(new URL('./task-triage-stage-guard.ts', import.meta.url)), fileURLToPath(new URL('./specialist-result.ts', import.meta.url))];
-	assert.equal(selectDurableInspectionReviewer({
-		role: 'reviewer', inspection: true, linked: false,
-		tools: ['read', 'grep', 'find', 'ls', 'submit_result'], extensions,
-		boundedOutput: false, filesystem: false, delegated: false,
-	}), 'durable');
-	const dropped = selectDurableInspectionReviewer({
-		role: 'reviewer', inspection: true, linked: false,
-		tools: ['read', 'grep', 'find', 'ls', 'submit_result'], extensions: [guard, extensions[2]],
-		boundedOutput: false, filesystem: false, delegated: false,
-	});
-	assert.equal('fence' in dropped, true);
-	if ('fence' in dropped) assert.match(dropped.fence, /exact guard, stage guard and specialist-result/);
-	const editor = selectDurableInspectionReviewer({
-		role: 'editor', inspection: false, linked: false,
-		tools: ['read'], extensions: [guard], boundedOutput: false, filesystem: false, delegated: false,
-	});
-	assert.equal('fence' in editor, true);
-	if ('fence' in editor) assert.match(editor.fence, /editor and other modes/);
 });
 
 test('inspection extension admission is exact and the descriptor resolver does not invent assertion ids', () => {

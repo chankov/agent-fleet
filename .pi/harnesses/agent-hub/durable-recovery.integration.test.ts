@@ -84,6 +84,7 @@ test("after refused TUI input, the next input waits for the original receipt and
     const pi = {
         on: (name: string, callback: SessionHook) => events.set(name, callback),
         registerCommand() {},
+        registerMessageRenderer() {},
         getFlag() {},
         getThinkingLevel() {},
         sendMessage({ customType, content }: { customType: string; content: string }) {

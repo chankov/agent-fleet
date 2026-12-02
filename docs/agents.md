@@ -33,19 +33,11 @@ practices.
 
 ### Local Durable worker permissions
 
-The active backend and the assignment mode determine which tools a role can actually run. This table describes the local Durable worker. Peers and standalone workflow scripts have their own execution paths.
+On a Durable Hub every role runs on the native runtime, as on Legacy: the researcher with `read`, `grep`, `find` and `ls`; the reviewer with its read-only catalog, plus `bash` for `review_mode: "run-checks"`; the editor with its full catalog. Damage Control guards every call. Durable adds the assignment ledger and the bound operation: if the Hub stops while a subagent runs, the outcome is reported as unknown and the run is never started again automatically, and `/af-recover continue` refuses to continue it. Peers and standalone workflow scripts have their own execution paths.
 
-| Tool or integration | Researcher | Inspection reviewer | Editor |
-| --- | --- | --- | --- |
-| `read` | Reads a guard-approved file through a pinned file descriptor | Same read path inside the inspection sandbox | Reads exact files in the assignment scope |
-| `grep`, `find`, `ls` | Calls return a refusal before traversing the filesystem | Same restriction | Outside the tool catalog |
-| `write`, `edit` | Outside the tool catalog | Outside the tool catalog | `write` replaces an existing scoped file. `edit` is unavailable |
-| `submit_result` | Returns findings through the research result | Can submit evidence from successful reads in this attempt | Reports each written file with evidence from a subsequent guarded read |
-| `bash` and external commands | Outside the tool catalog | Shell-based active checks require a different execution path | Outside the tool catalog |
-| MCP servers and browser tools | No MCP or browser tool in the worker | Same restriction | Outside the tool catalog |
-| Pi extensions | Bundled Damage Control guard | Fixed guard and stage checks with structured result handling | Bundled Damage Control guard and structured result handling |
+A pasted clipboard image reaches the operator as an image, and a copy is kept in the session artifacts under `clipboard/`. The operator can name that file in a subagent's task; subagents read it with `read`.
 
-The local editor requires Linux descriptor support and enforced native write isolation. Supply existing regular files by exact project-relative paths. Directory grants, new files, symbolic links, hard-linked files and Git or Pi state paths are refused. Local Durable role dispatch refuses an explicit peer bridge request before launch.
+A Durable editor always runs in the OS write sandbox: it can write only inside its scope. Give the scope as project-relative files or directories. Put new files inside a scoped directory; globs are refused. An editor without a scope is refused before launch. The Hub records the assignment before the editor starts. If the Hub stops while an editor runs, the outcome is reported as unknown and the editor is never started again automatically. Local Durable role dispatch refuses an explicit peer bridge request before launch.
 
 A stored result can be observed after restart. Running another tool requires a current attachment and a newly admitted attempt. The public recovery command checks whether the interrupted worker had already claimed execution before it permits a replacement.
 

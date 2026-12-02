@@ -11,3 +11,5 @@ test("normal Hub entry preserves the original input and generated follow-up acro
 });
 
 test("PTY: long input, answer, usage and failure survive scrolling and reconnect", { timeout: 360_000 }, t => exercise(t, true));
+
+test("Durable operator runs its own Legacy tools under Damage Control", { timeout: 180_000 }, t => exercise(t, false, 'operator-tools'));

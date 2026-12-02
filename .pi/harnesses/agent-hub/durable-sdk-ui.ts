@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { createSubmissionRead, createSubmissionResearch, createSubmissionDispatch, createSubmissionRoleResult } from './durable-session-read.ts';
+import { createSubmissionRead, createSubmissionResearch, createSubmissionDispatch, createSubmissionRoleResult, createSubmissionTool } from './durable-session-read.ts';
 // Pi normally delays creating JSONL until a user/assistant message exists. A
 // Durable UI has no local model turn. Materialize its actual session tree,
 // never a synthetic message, before making the command available to a host.
@@ -53,6 +53,7 @@ const runtime=await createAgentSessionRuntime(async ({cwd:dir,agentDir,sessionMa
   granted.dispatch=createSubmissionDispatch(session,signal);
   granted.dispatchResult=createSubmissionRoleResult(session,signal);
   granted.researchResult=createSubmissionRoleResult(session,signal,'spawn_research');
+  granted.tool=createSubmissionTool(session,signal);
   return granted;
  },fileURLToPath(new URL('./durable-entry-host.ts',import.meta.url)),(binding:unknown)=>persistBinding(sessionManager,binding),(get:(base:SessionStats)=>SessionStats)=>{durableStats=get;})}]}});
  if(services.resourceLoader.getExtensions().errors.length)throw Error('Fleet extension load failed: '+services.resourceLoader.getExtensions().errors.map(e=>e.error).join('; '));

@@ -19,9 +19,9 @@ test('an explicit Durable request is honoured or refused, never replaced by Lega
 	assert.deepEqual(select(['--hub-backend', 'durable', '--model', 'x']), { durable: true, forwarded: ['--model', 'x'] });
 	assert.equal(select(['--hub-backend=durable'], noSandbox).durable, true);
 	assert.throws(() => select(['--hub-backend', 'durable'], other), /requires Linux/);
-	assert.throws(() => select(['--hub-durable-session', 'id'], other), /requires Linux/);
+	assert.throws(() => select(['--fleet-session', 'id'], other), /requires Linux/);
 	assert.throws(() => select(['--hub-backend', 'durable', '--no-session']), /use --hub-backend legacy/);
-	assert.throws(() => select(['--hub-durable-session', 'id', '--api-key=k']), /use --hub-backend legacy/);
+	assert.throws(() => select(['--fleet-session', 'id', '--api-key=k']), /use --hub-backend legacy/);
 });
 
 test('launch flags that worked before Durable keep starting a Legacy Hub', () => {
@@ -40,8 +40,8 @@ test('launch flags that worked before Durable keep starting a Legacy Hub', () =>
 test('contradictory or repeated choices are refused before launch', () => {
 	assert.throws(() => select(['--hub-backend', 'bogus']), /durable or legacy/);
 	assert.throws(() => select(['--hub-backend', 'legacy', '--hub-backend', 'durable']), /only once/);
-	assert.throws(() => select(['--hub-backend', 'legacy', '--hub-durable-session', 'id']), /Do not mix/);
-	assert.throws(() => select(['--continue', '--hub-durable-session', 'id']), /Do not mix/);
+	assert.throws(() => select(['--hub-backend', 'legacy', '--fleet-session', 'id']), /Do not mix/);
+	assert.throws(() => select(['--continue', '--fleet-session', 'id']), /Do not mix/);
 	assert.throws(() => select(['--continue', '--hub-backend', 'durable']), /cannot be promoted/);
 });
 
@@ -49,7 +49,7 @@ test('the disable switch selects Legacy for new Hubs and still permits attachmen
 	const env = { AGENT_FLEET_DURABLE_ENABLED: '0' };
 	assert.deepEqual(select([], linux, env), { durable: false, forwarded: [] });
 	assert.throws(() => select(['--hub-backend', 'durable'], linux, env), /disabled/);
-	assert.equal(select(['--hub-durable-session', 'id'], linux, env).durable, true);
+	assert.equal(select(['--fleet-session', 'id'], linux, env).durable, true);
 });
 
 test('a non-Hub session never parses the Hub backend flag', () => {

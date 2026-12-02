@@ -11,9 +11,6 @@ import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { contextPct, resolveContextWindow } from "../context-window.js";
 import { isReadOnlyToolList, safePathWithin } from "../helpers.ts";
 import { researchTerminationOutcome, researchWatchdogSpawnOptions } from "../research-watchdog.ts";
-import { runResearcherReadAttempt } from "../durable-role-attempt.ts";
-import { RESEARCH_SDK_CATALOG } from "../durable-role-protocol.ts";
-import { durablePilotGuard } from "../safety-routing.ts";
 import { explicitProcessLifecycle, lifecycleAfterSpawnException } from "../recovery-contract.ts";
 import type { InputArtifactPreview } from "../context/assertions-artifacts.ts";
 import type { ResearchAgentDef, ResearchFinalizeOutcome, ResearchResult, ResearchRuntimeDeps, ResearchState } from "./runtime.ts";
@@ -23,23 +20,6 @@ export interface ResearchSpawnPorts<TDef extends ResearchAgentDef> extends Resea
 	researchTools: string;
 	sessionPath(id: number): string;
 	finalize(state: ResearchState<TDef>, outcome: ResearchFinalizeOutcome): void;
-}
-
-export function selectDurableResearchLaunch(input: {
-	durable: boolean;
-	tools: readonly string[];
-	extensions: readonly string[];
-	boundedOutput: boolean;
-	filesystem: boolean;
-}): 'legacy' | 'durable' | { fence: string } {
-	if (!input.durable) return 'legacy';
-	if (input.boundedOutput || input.filesystem) return { fence: 'durable_research_preparation_unsupported: bounded-output or filesystem is not part of the supervised worker' };
-	if (input.tools.length !== RESEARCH_SDK_CATALOG.length || RESEARCH_SDK_CATALOG.some((name, index) => input.tools[index] !== name)) {
-		return { fence: 'durable_research_preparation_unsupported: prepared tools are not the supervised read,grep,find,ls catalog' };
-	}
-	try { durablePilotGuard(input.extensions); }
-	catch { return { fence: 'durable_research_preparation_unsupported: safety extension is not the single bundled Damage Control guard' }; }
-	return 'durable';
 }
 
 function completeOutput<TDef extends ResearchAgentDef>(state: ResearchState<TDef>, res: any): string {
@@ -162,42 +142,7 @@ export async function runResearchSpawn<TDef extends ResearchAgentDef>(
 		const res = await deps.providerSemaphore.run(state.model, async () => {
    if(!launchAdmitted())throw Error('Research admission changed while queued; no child started.');
    spawnAttempted = true;
-   const selected = selectDurableResearchLaunch({ durable: Boolean(durableOwner), tools, extensions: safety.extensions, boundedOutput: Boolean(boundedOutput), filesystem: Boolean(deterministicTools) });
-   if (selected !== 'legacy') {
-    if (selected !== 'durable' || !durableOwner || !binding) {
-     const fence = selected === 'durable' ? 'durable_research_binding_unavailable' : selected.fence;
-     return { output: '', stderr: fence, exitCode: 1, spawnError: fence, modelUsed: state.model, toolCallsStarted: 0, lifecycle: { launched: false, closeSeen: false } };
-    }
-    const [provider, modelId, extra] = state.model.split('/');
-    if (!provider || !modelId || extra !== undefined) {
-     const fence = 'durable_research_preparation_unsupported: model is not provider/id';
-     return { output: '', stderr: fence, exitCode: 1, spawnError: fence, modelUsed: state.model, toolCallsStarted: 0, lifecycle: { launched: false, closeSeen: false } };
-    }
-    const systemPrompt = deps.nativeResearchSystemPrompt({
-     ...(state.persona ? { personaName: state.def.name, personaPath: state.def.file } : {}), cwd,
-     rulesPaths: deps.getProjectPolicyPaths(cwd), docsPaths: deps.getProjectDocsPaths(),
-    });
-    const attempt = await runResearcherReadAttempt({
-     agentDirectory: durableOwner.agentDirectory, cwd, project: durableOwner.project, hubSession: durableOwner.hubSession,
-     taskId: durableOwner.taskId, inputRevision: durableOwner.inputRevision, dispatchId: ownerId,
-     operationId: binding.operationId, attemptId: binding.attemptId, practices: ['research'],
-     model: { provider, modelId }, scope: [...readScope], prompt: appendDiscoveryContext(deps.artifacts.appendInputArtifacts(prompt, inputArtifacts), discovery),
-     resultContract: 'fleet-research-result', role: 'researcher', catalog: [...RESEARCH_SDK_CATALOG], signal,
-     instructions: systemPrompt, extensions: safety.extensions, thinkingLevel: thinkingLevel === 'off' || thinkingLevel === 'minimal' || thinkingLevel === 'low' || thinkingLevel === 'medium' || thinkingLevel === 'high' || thinkingLevel === 'xhigh' || thinkingLevel === 'max' ? thinkingLevel : 'off',
-     runBudgetMs: deps.budget.currentBudget().agentTurnMs, modelTextCompletion: true, readAccess: 'guard-pinned-file',
-     onToolProcess: process => { state.proc = process; },
-    }, {
-     signal: durableOwner.signal, admit: launchAdmitted,
-     damageRegistration: damage ? { tools: damage.tools, validate: launchAdmitted, open: physical => damage.open(physical) } : undefined,
-     stateLocations: () => durableOwner.stateLocations(),
-    });
-    const used = attempt.session?.toolPids.length ?? 0;
-    if (attempt.status === 'budget_stop') return { output: '', stderr: '', exitCode: 124, modelUsed: state.model, toolCallsStarted: used, termination: { reason: 'turn_timeout' as const, confirmed: true, escalated: false }, lifecycle: { launched: true, closeSeen: true } };
-    if (attempt.status === 'cancelled') return { output: '', stderr: '', exitCode: 130, modelUsed: state.model, toolCallsStarted: used, termination: { reason: 'cancelled' as const, confirmed: true, escalated: false }, lifecycle: { launched: Boolean(attempt.childPid), closeSeen: true } };
-    if (attempt.status === 'answered') return { output: attempt.text ?? '', stderr: '', exitCode: 0, modelUsed: state.model, toolCallsStarted: used, lifecycle: { launched: true, closeSeen: true } };
-    const fence = attempt.reason ?? attempt.status;
-    return { output: '', stderr: fence, exitCode: 1, spawnError: fence, modelUsed: state.model, toolCallsStarted: used, lifecycle: attempt.childPid ? { launched: true, closeSeen: false } : attempt.executionClaimed || attempt.status === 'effect_unknown' ? undefined : { launched: false, closeSeen: false } };
-   }
+   // A Durable researcher runs natively, as on Legacy: read, grep, find and ls under Damage Control.
    return deps.spawnPiAgentWithModelFallback({
    discoveryRegistration:discovery?.registration?{...discovery.registration,admit:launchAdmitted}:undefined,
    damageRegistration: damage ? { tools: damage.tools, validate: launchAdmitted, open: physical => damage.open(physical) } : undefined,

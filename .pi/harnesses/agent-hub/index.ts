@@ -268,6 +268,7 @@ function resolveTaskTriageTestTransport(): JevTransport | undefined {
 	};
 }
 
+import { attachClipboardImages } from "./clipboard-images.ts";
 import { createDurableEntry, type SubmissionReadFactory } from "./durable-entry.ts";
 
 export default function (extensionApi: ExtensionAPI) { return registerHub(extensionApi); }
@@ -277,7 +278,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		: undefined;
 	if (durable) provideStats?.(durable.stats);
 	const pi = durable?.api ?? extensionApi;
-	pi.registerFlag("hub-durable-session", { description: "Reattach a Durable Hub session by id", type: "string" });
+	pi.registerFlag("fleet-session", { description: "Reattach a Durable Hub session by id", type: "string" });
 	// ── Embedded coms: identity CLI flags ──
 	// Registered here (factory load time) so pi's CLI parser accepts them. Because
 	// coms is EMBEDDED (one extension, not a second `-e`), these register exactly once.
@@ -2273,11 +2274,16 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	});
 	pi.on("input", async (event, ctx) => {
 		if (externalBlockerMarker && !isAskUserAvailable() && confirmsExternalBlockerInChat(event, externalBlockerMarker)) acknowledgeExternalBlocker();
+		// A pasted clipboard image arrives as a temporary path outside the project. Attach it
+		// and keep a copy in the session artifacts that subagents can be given.
+		const clipboard = attachClipboardImages(event.text, sessionDir ? join(sessionDir, "artifacts") : undefined);
+		if (clipboard.images.length) event = { ...event, text: clipboard.text, images: [...(event.images ?? []), ...clipboard.images] };
 		const outcome = pressureLifecycle.input(event, ctx);
 		if (durable && outcome.action !== "handled") {
 			await durable.input(ctx, event.text, event.images);
 			return { action: "handled" };
 		}
+		if (clipboard.images.length && outcome.action === "continue") return { action: "transform", text: event.text, images: event.images };
 		return { action: outcome.action };
 	});
 

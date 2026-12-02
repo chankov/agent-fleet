@@ -190,3 +190,22 @@ test("native structured report bypasses extraction but does not replace task evi
  assert.equal(details.taskAccepted,false);
  assert.equal(details.structuredReturn.assertions_unproven[0].id,"A1");
 });
+
+test("a read-only answer with no scope, deliverable or change is a consultation, not a refused acceptance", async () => {
+ const d = prepareDeps({ agents: ["reviewer"], tools: "read,grep,find,ls" }); (d.artifacts as any).writeRunArtifact = () => "/tmp/full-return.md";
+ (d._agents.get("reviewer") as any).def.readOnly = true;
+ d.dispatchAgent = async () => ({ output: "A short opinion.", exitCode: 0, elapsed: 0 });
+ const result = await createDispatchExecutor(d as any)("call", { agent: "reviewer", task: "Tell a joke about your role" }, undefined, undefined, {} as any);
+ const text = (result.content[0] as any).text;
+ assert.match(text, /consultation, nothing to accept/);
+ assert.match(text, /Consultation completed/);
+ assert.doesNotMatch(text, /NOT accepted/);
+ assert.equal((result.details as any).accepted, false, "a consultation never becomes an acceptance");
+});
+
+test("a writable editor without scope is still reported as not accepted", async () => {
+ const d = prepareDeps({ tools: "read,write" }); (d.artifacts as any).writeRunArtifact = () => "/tmp/full-return.md";
+ d.dispatchAgent = async () => ({ output: "Done.", exitCode: 0, elapsed: 0 });
+ const result = await createDispatchExecutor(d as any)("call", { agent: "editor", task: "Produce requested work" }, undefined, undefined, {} as any);
+ assert.match((result.content[0] as any).text, /NOT accepted/);
+});

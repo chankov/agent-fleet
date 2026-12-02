@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {registerFixturePeer,fixturePeerTurn} from './durable-coms.fixture.ts';
 import { groupFixture } from './durable-group.fixture.ts';
 import { canonicalExecutor, createNoProgressGuard } from './no-progress.ts';
-import { mkdtempSync, mkdirSync, appendFileSync, readFileSync, existsSync, readdirSync, rmSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, appendFileSync, readFileSync, existsSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -18,7 +19,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'group-pty' | 'coms' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-replaced' | 'editor-overwritten' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'group-pty' | 'coms' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -30,11 +31,11 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	symlinkSync(join(root, "agents/editor.md"), join(cwd, "agents/editor.md"));
 	const dispatchDenied = crash === 'a1-dispatch-deny';
 	const restartProbe = crash === 'a1-command-restart';
-	const recoverProbe = crash === 'recover-before-claim' || crash === 'recover-after-claim';
+	const recoverProbe = crash === 'recover-interrupted';
 	if (recoverProbe || (crash === 'parallel-group' || crash === 'group-pty')) symlinkSync(join(root, 'agents/researcher.md'), join(cwd, 'agents/researcher.md'));
 	const approvalProbe = crash === 'editor-approval' || crash === 'editor-allow';
-	const editorProbe = approvalProbe || crash === 'editor-replaced' || crash === 'editor-overwritten' || crash === 'editor-permissions' || crash === 'editor-crash' || crash === 'editor-bridge';
-	const group = crash === 'parallel-group' || crash === 'group-pty' ? groupFixture(agentDir) : undefined;
+	const editorProbe = approvalProbe || crash === 'editor-permissions' || crash === 'editor-crash' || crash === 'editor-bridge';
+	const group = crash === 'parallel-group' || crash === 'group-pty' ? groupFixture(agentDir, cwd) : undefined;
 	const dispatchProbe = crash === "coms" || !!group || editorProbe || recoverProbe || crash === 'a1-dispatch' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
 	let artifact = a3 ? `${a3.id}.ts` : 'marker.ts';
 	let marker = a3 ? `SOURCE-${a3.id}` : 'SAFE-SOURCE-FIXTURE';
@@ -67,7 +68,8 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const researchJournalLostRunning = crash === 'research-journal-lost-running';
 	const researchProbe = crash === 'a1-research' || a3?.role === 'researcher';
 	const researchMode = crash === 'research' || researchProbe || researchBudget || researchCancel || researchJournalLost || researchJournalLostRunning;
-	let allowReply = dispatchProbe || crash === 'batch' || crash === 'stale' || crash === 'before' || crash === 'result' || (researchMode && !researchJournalLost);
+	const operatorProbe = crash === 'operator-tools';
+	let allowReply = operatorProbe || dispatchProbe || crash === 'batch' || crash === 'stale' || crash === 'before' || crash === 'result' || (researchMode && !researchJournalLost);
 	const calls: { messages: unknown; pid: string | undefined; tools: unknown; entry: string | undefined; researchWorker?: boolean; reviewerWorker?: boolean }[] = [];
 	const server = createServer(async (req, res) => {
 		if (approvalProbe && req.url === '/v1/systemone') {
@@ -102,6 +104,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		} : undefined;
 		const researchTurn = researchReadBatch ?? (researchRefused ? { role: 'assistant', content: 'operator-saw-research-refused' } : researchMode ? (worker ? { role: 'assistant', content: researchOutput } : !blob.includes('PLAN-MARKER-77') ? { role: 'assistant', tool_calls: [{ index: 0, id: 'read-plan', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'plan.md' }) } }] } : researchReturns < (researchBudget ? 2 : 1) ? { role: 'assistant', tool_calls: [{ index: 0, id: `research-${researchReturns + 1}`, type: 'function', function: { name: 'spawn_research', arguments: JSON.stringify({ task: `Answer RESEARCH-QUESTION-${researchReturns + 1} about PLAN-MARKER-77`, model: 'fixture/offline', goal: 'Return the fixture finding', expected_result: 'one finding' }) } }] } : { role: 'assistant', content: `operator-saw-${researchOutput}` }) : undefined);
 		const reviewerReplies = reviewerWorker ? messages.filter((message: { role: string }) => message.role === 'tool').length : 0;
+		if (recoverProbe && reviewerWorker) return; // Hold the native reviewer until its Hub is gone.
 		const reviewerPayload = {
 			status: 'completed', summary: 'cited the guarded marker read', changed_files: [],
 			assertions_proven: [], assertions_unproven: [], assertions_failed: [], tests_run: [],
@@ -122,6 +125,18 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		};
 		if (dispatchProbe && number > (group ? 20 : crash === 'coms' ? 11 : 8)) { res.writeHead(500).end('Unexpected dispatch fixture loop'); return; }
 		const a3Tools = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `${a3!.id}-${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+		let operatorTurn;
+		if (operatorProbe && toolNames.includes('dispatch_agent')) {
+			// The Durable operator uses its own Legacy tools directly.
+			const replies = messages.filter((row: {role:string}) => row.role === 'tool').length;
+			const use = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `operator-${replies}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+			operatorTurn = replies === 0 ? use('set_task_tier', { tier: 'small', risk: 'low', reason: 'Fixture operator tools' })
+				: replies === 1 ? use('bash', { command: 'printf OPERATOR-BASH > bash-out.txt && cat safe.txt' })
+				: replies === 2 ? use('write', { path: 'written.txt', content: 'WRITTEN-BY-OPERATOR' })
+				: replies === 3 ? use('bash', { command: 'cat protected.txt' })
+				: replies === 4 ? use('read', { path: 'protected.txt' })
+				: { role: 'assistant', content: 'operator-tools-done' };
+		}
 		let editorTurn;
 		if (editorProbe) {
 			const sendTool = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `editor-${number}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
@@ -131,11 +146,6 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 			} else {
 				const replies = messages.filter((row: {role:string}) => row.role === 'tool').length;
 				if (crash === 'editor-crash' && replies === 1) return;
-				if (crash === 'editor-overwritten' && replies === 1) writeFileSync(join(cwd,artifact), 'CONCURRENT');
-				if (crash === 'editor-replaced' && replies === 3) {
-					writeFileSync(join(cwd,'replacement'), 'CONCURRENT');
-					renameSync(join(cwd,'replacement'), join(cwd,artifact));
-				}
 				editorTurn = replies === 0 ? sendTool('write', {path: artifact, content: 'UPDATED'})
 					: replies === 1 ? sendTool('write', {path: 'safe.txt', content: 'FORBIDDEN'})
 					: replies === 2 ? sendTool('read', {path: artifact})
@@ -167,7 +177,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		if (terminal && messages.at(-1)?.content==='terminal-failure-probe') {res.writeHead(401).end('fixture refused');return;}
 		res.writeHead(200, { "Content-Type": "text/event-stream" });
 		const recoveryAnalysis = recoverProbe && !reviewerWorker && blob.includes('externalEffects');
-		const delta = crash === "coms" ? fixturePeerTurn(messages,number) : group ? await group.turn(number, toolNames.filter((name): name is string => typeof name === 'string'), messages) : recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : editorTurn ?? a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
+		const delta = crash === "coms" ? fixturePeerTurn(messages,number) : group ? await group.turn(number, toolNames.filter((name): name is string => typeof name === 'string'), messages) : recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : operatorTurn ?? editorTurn ?? a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
 			index, id: `read-${index}`, type: "function", function: { name: "read", arguments: JSON.stringify({ path }) },
 		})) } : { role: "assistant", content: String(messages.at(-1)?.content).includes("terminal-tail-check") ? Array.from({length: 20}, (_, i) => `tail-line-${String(i).padStart(2, "0")}`).join("\n") + "\n\u001b]0;UNTRUSTED-TITLE\u0007tail-end" : `fixture-original-${number}`, // Enough hidden reasoning to cross Durable's default keep-recent budget, without padding the terminal history.
 			...(terminal && [2, 4].includes(number) ? { reasoning_content: "thinking ".repeat(14000) } : {}) });
@@ -181,21 +191,11 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	await once(server, "listening");
 	const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 	writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { fixture: {
-		baseUrl: `${origin}/v1`, api: "openai-completions", apiKey: "fixture", models: [{ id: "offline", name: "Offline fixture", contextWindow: 32000, maxTokens: 2048 }],
+		baseUrl: `${origin}/v1`, api: "openai-completions", apiKey: "fixture", models: [{ id: "offline", name: "Offline fixture", contextWindow: 32000, maxTokens: 2048, ...(operatorProbe ? { input: ["text", "image"] } : {}) }],
 	} } }));
 	const preload = join(dir, "fixture-fetch.mjs");
 	writeFileSync(preload, `
 import fs, {appendFileSync,readFileSync,writeFileSync} from 'node:fs';
-if (${recoverProbe} && process.argv.includes('rpc')) {
- const link = fs.linkSync, fault = ${JSON.stringify(join(dir,'claim-fault'))};
- fs.linkSync = (src, dst) => {
-  if (!String(dst).endsWith('/execution-claimed.json') || fs.existsSync(fault)) return link(src, dst);
-  if (${crash === 'recover-after-claim'}) link(src, dst);
-  writeFileSync(fault, String(dst), {flag:'wx',flush:true});
-  process.kill(process.pid,'SIGKILL');
- };
- (await import('node:module')).syncBuiltinESMExports();
-}
 if (${crash === 'stopped-without-receipt'} && process.argv[1]?.endsWith('/durable-entry-host.ts')) {
  const link = fs.linkSync;
  fs.linkSync = (src, dst) => {
@@ -214,7 +214,8 @@ if (${approvalProbe}) {
 	};
 }
 import {tmpdir} from 'node:os';
-if (tmpdir() !== ${JSON.stringify(tempRoot)}) throw Error('Durable fixture child lost its private temporary directory');
+// A native sandboxed child gets the Fleet session's runtime-tmp, which is inside this fixture.
+if (tmpdir() !== ${JSON.stringify(tempRoot)} && !tmpdir().startsWith(${JSON.stringify(dir + '/')})) throw Error('Durable fixture child lost its private temporary directory');
 if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash==='journal'}) {
  const journal=readFileSync(${JSON.stringify(join(dir,'journal-path'))},'utf8');
  writeFileSync(${JSON.stringify(join(dir,'journal-at-host-entry'))},readFileSync(journal));
@@ -325,7 +326,7 @@ globalThis.fetch = (input, init) => {
 			assert.equal(calls.length-initial,1);
 			await ui.stop();
 			const begin=performance.now();
-			const restored=backend==='durable' ? open('--hub-durable-session',sid) : open('--session',state.sessionFile);
+			const restored=backend==='durable' ? open('--fleet-session',sid) : open('--session',state.sessionFile);
 			if(backend==='durable') await message(restored,'hub-durable-result',answer);
 			else assert.match(JSON.stringify(await restored.rpc('get_messages')),new RegExp(answer));
 			t.diagnostic(JSON.stringify({backend,reattachMs:Math.round(performance.now()-begin),requests:calls.length-initial,restoredReplies:1}));
@@ -356,18 +357,21 @@ globalThis.fetch = (input, init) => {
 			const enter = (value:string)=>{tmux('set-buffer',value);tmux('paste-buffer','-p','-t','live');tmux('send-keys','-t','live','Enter');};
 			tmux('new-session','-d','-x','150','-y','40','-s','live','just','fleet');
 			stopTerminal = ()=>tmux('kill-server');
-			await wait('--hub-durable-session');
-			const sid = screen().match(/--hub-durable-session\s+([a-f0-9-]{36})/)![1];
+			await wait('--fleet-session');
+			const sid = screen().match(/--fleet-session\s+([a-f0-9-]{36})/)![1];
 			enter('Assign the left and right value exports to two scoped editors in parallel; independently review both completed changes.');
 			await wait('group-awaiting-review');
 			enter('Finalize the integrated group. Review both editor results once and report the decision.');
 			await wait('group-results-returned');
 			await wait('Durable Hub · accepted');
+			// Results are marked by a rule with the agent's name, not by labelled boxes.
+			assert.match(screen(), /─ Operator Result ──/);
+			assert.doesNotMatch(screen(), /\[hub-durable-(input|result|activity)\]/);
 			const store = join(agentDir,'fleet-durable',readdirSync(join(agentDir,'fleet-durable'))[0]);
 			const records = readdirSync(store).filter(name=>name.endsWith('.command.json')).map(name=>JSON.parse(readFileSync(join(store,name),'utf8')));
 			group.verify(cwd,records.at(-1).fleetJournalFile,true,screen);
 			const count = calls.length;
-			tmux('new-session','-d','-x','150','-y','40','-s','again','just','fleet','--hub-durable-session',sid);
+			tmux('new-session','-d','-x','150','-y','40','-s','again','just','fleet','--fleet-session',sid);
 			await until(()=>{const screen=tmux('capture-pane','-p','-t','again');return screen.includes('group-results-returned') && screen.includes('accepted') || undefined;});
 			assert.equal(calls.length,count);
 			return;
@@ -392,7 +396,7 @@ globalThis.fetch = (input, init) => {
 		group.verify(cwd,sessionFile,true,detail);
 		const count = calls.length;
 		await restored.stop();
-		const observer = open('--hub-backend','durable','--hub-durable-session',sessionId);
+		const observer = open('--hub-backend','durable','--fleet-session',sessionId);
 		await message(observer,'hub-durable-result','group-results-returned');
 		group.verify(cwd,sessionFile,true,detail);
 		assert.equal(calls.length,count);
@@ -401,44 +405,28 @@ globalThis.fetch = (input, init) => {
 	}
 
 	if (recoverProbe) {
+		// An interrupted native reviewer has no Durable worker claim that could prove it never
+		// ran, so a local continuation is refused and nothing is replayed.
 		execFileSync('git', ['init', '-q', cwd]);
 		const original = open('--hub-backend', 'durable');
 		await message(original, 'hub-durable-session');
 		const { sessionFile } = await original.rpc('get_state');
 		await original.rpc('prompt', {message: 'Inspect marker.ts through the reviewer.'});
-		const fault = join(dir, 'claim-fault');
-		const claim = await until(() => existsSync(fault) && readFileSync(fault, 'utf8') || undefined, original.diagnostics);
-		await original.exited;
-		const roleDir = dirname(claim);
-		const { operationId, attemptId } = JSON.parse(readFileSync(join(roleDir,'role-attempt.json'), 'utf8'));
+		await until(() => calls.some(call => call.reviewerWorker) || undefined, original.diagnostics);
+		const events = () => readFileSync(sessionFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+			.filter(row => row.customType === 'agent-hub-recover-event' && row.data.kind === 'ledger').map(row => row.data.event);
+		const start = await until(() => events().find(event => event.type === 'start'), original.diagnostics);
+		await original.stop();
 		const owner = open('--hub-backend', 'durable');
 		await message(owner, 'hub-durable-session');
 		await owner.rpc('switch_session', {sessionPath: sessionFile});
 		const before = owner.events.length, callCount = calls.length;
-		const recovery = () => readFileSync(sessionFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-			.filter(row => row.customType === 'agent-hub-recover-event' && row.data.kind === 'ledger').map(row => row.data.event);
-		const command = owner.rpc('prompt', {message: `/af-recover continue ${operationId} ${attemptId}`});
-		if (crash === 'recover-before-claim') {
-			const question = await until(() => owner.events.slice(before).find(event => event.method === 'select' || (event.method === 'notify' && event.notifyType !== 'info')), owner.diagnostics);
-			assert.equal(question.method, 'select', JSON.stringify(question));
-			owner.answer(question.id, question.options[0]);
-		}
-		await command;
-		const notices = owner.events.slice(before).filter(event => event.method === 'notify').map(event => event.message).join('\n');
-		if (crash === 'recover-after-claim') {
-			assert.match(notices, /already claimed/i);
-			assert.equal(calls.length, callCount);
-			assert.equal(recovery().filter(event => event.type === 'continuation').length, 0);
-		} else {
-			const { publishRecord } = await import('./durable-entry-store.ts');
-			assert.equal(publishRecord(claim, {attemptId}), false, 'late original owner cannot acquire the execution claim');
-			assert.equal(recovery().filter(event => event.type === 'continuation').length, 1);
-			assert.equal(recovery().filter(event => event.type === 'complete' && event.operationId === operationId).length, 1, notices);
-			assert.ok(calls.slice(callCount).some(call => call.reviewerWorker), notices);
-			const workers = readdirSync(dirname(roleDir)).filter(name => /^role-[a-f0-9]{64}$/.test(name))
-				.map(name => JSON.parse(readFileSync(join(dirname(roleDir),name,'role-attempt.json'),'utf8')));
-			assert.deepEqual(workers.find(identity => identity.role === 'researcher')?.scope, ['marker.ts']);
-		}
+		await owner.rpc('prompt', {message: `/af-recover continue ${start.operationId} ${start.attemptId}`});
+		const shown = JSON.stringify(owner.events.slice(before));
+		assert.match(shown, /Durable local continuation refused/, owner.diagnostics());
+		assert.equal(calls.length, callCount, 'no replayed model call');
+		assert.equal(events().filter(event => event.type === 'continuation').length, 0);
+		await owner.stop();
 		return;
 	}
 
@@ -459,7 +447,7 @@ globalThis.fetch = (input, init) => {
 		await message(ui, 'hub-durable-result', 'held-delivery-started');
 		const pending = await until(() => bridge.submitted[2]);
 		await Promise.all([ui.stop(), bridge.stop()]);
-		const restored = open('--hub-backend','durable','--project','fixture-project','--hub-durable-session',sessionId);
+		const restored = open('--hub-backend','durable','--project','fixture-project','--fleet-session',sessionId);
 		await message(restored,'hub-durable-session');
 		await restored.rpc('prompt',{message:'Through coms recover message '+id});
 		await message(restored,'hub-durable-result','reattached-peer-result');
@@ -473,6 +461,35 @@ globalThis.fetch = (input, init) => {
 		return;
 	}
 
+	if (operatorProbe) {
+		const ui = open('--hub-backend', 'durable');
+		await message(ui, 'hub-durable-session');
+		// A pasted clipboard image arrives as Pi's temporary file path.
+		const clip = join(tempRoot, `pi-clipboard-${randomUUID()}.png`);
+		writeFileSync(clip, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), { mode: 0o600 });
+		t.after(() => rmSync(clip, { force: true }));
+		await ui.rpc('prompt', {message: `Check the status with your own tools and record it. Screenshot: ${clip}`});
+		await message(ui, 'hub-durable-result', 'operator-tools-done');
+		const firstTurn = JSON.stringify(calls[0].messages);
+		assert.match(firstTurn, /image_url|data:image\/png/, 'the operator receives the clipboard image');
+		const shared = /file for subagents: ([^\]]+)\]/.exec(firstTurn)?.[1];
+		assert.ok(shared && shared.includes('/artifacts/clipboard/') && existsSync(shared), 'a copy subagents can read is in the session artifacts');
+		assert.ok(!firstTurn.includes(clip), 'the temporary path is replaced');
+		const results = JSON.stringify(calls.at(-1)?.messages);
+		assert.equal(readFileSync(join(cwd, 'bash-out.txt'), 'utf8'), 'OPERATOR-BASH');
+		assert.equal(readFileSync(join(cwd, 'written.txt'), 'utf8'), 'WRITTEN-BY-OPERATOR');
+		assert.match(results, /SAFE-SOURCE-FIXTURE/, 'bash output reaches the model');
+		// Damage Control still guards the operator, and the model sees why the call was refused.
+		assert.doesNotMatch(results, /NEVER-TRANSMIT-FIXTURE/);
+		assert.match(results, /kept the block in place/);
+		assert.doesNotMatch(results, /Guarded tool unavailable|Guarded read unavailable/);
+		// A refused read also returns the guard's reason, not a generic failure.
+		assert.match(results, /read blocked — Access to zero-access path restricted: protected\.txt/);
+		const activity = await message(ui, 'hub-durable-activity');
+		assert.match(activity.content, /✓ bash[^\n]*\n✓ write[^\n]*\n✗ bash[^\n]*\n✗ read \(protected\.txt\)/);
+		await ui.stop();
+		return;
+	}
 	if (editorProbe) {
 		const ui = open('--hub-backend', 'durable');
 		const {details: {sessionId}} = await message(ui, 'hub-durable-session');
@@ -497,45 +514,34 @@ globalThis.fetch = (input, init) => {
 		} else await message(ui, 'hub-durable-result', 'editor-dispatch-returned');
 		const stores = join(agentDir, 'fleet-durable');
 		const store = join(stores, readdirSync(stores)[0]);
+		// Editors run on the native runtime, so no Durable SDK worker store exists.
 		const roles = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name));
+		assert.deepEqual(roles, [], JSON.stringify(calls.at(-1)?.messages).slice(-6000));
 		if (crash === 'editor-bridge') {
-			assert.equal(roles.length, 0);
 			assert.match(JSON.stringify(calls.at(-1)?.messages), /durable_bridge_unsupported/);
 			assert.match(readFileSync(join(cwd, artifact), 'utf8'), /SAFE-SOURCE/);
 			return;
 		}
-		assert.equal(roles.length, 1, JSON.stringify(calls.at(-1)?.messages).slice(-6000));
-		const role = join(store, roles[0]);
-		const record = (name: string) => JSON.parse(readFileSync(join(role,name),'utf8'));
-		assert.equal(record('role-attempt.json').role, 'editor');
-		assert.deepEqual(record('role-attempt.json').scope, [artifact]);
-		const changedByOther = crash === 'editor-replaced' || crash === 'editor-overwritten';
-		const expectedBytes = pendingApproval ? `export const marker = '${marker}';\n` : changedByOther ? 'CONCURRENT' : 'UPDATED';
+		const expectedBytes = pendingApproval ? `export const marker = '${marker}';\n` : 'UPDATED';
 		assert.equal(readFileSync(join(cwd,artifact),'utf8'), expectedBytes);
+		// The editor also tried to write safe.txt; the OS sandbox keeps it outside the scope.
 		assert.equal(readFileSync(join(cwd,'safe.txt'),'utf8'), 'SAFE-SOURCE-FIXTURE');
-		const frames = readdirSync(role).filter(name => name.startsWith('tool-frame-')).map(record);
-		if (changedByOther) {
-			assert.equal(existsSync(join(role,'role-receipt.json')),false);
-			return;
-		}
-		assert.equal(frames.some(frame => frame.tool === 'write' && frame.executed && !frame.denied && frame.path === artifact), !pendingApproval);
-		if (crash === 'editor-crash' || pendingApproval) {
-			assert.equal(existsSync(join(role,'role-receipt.json')),false);
-		} else {
-			assert.ok(frames.some(frame => frame.tool === 'write' && !frame.executed && frame.denied && frame.path === 'safe.txt'));
-			assert.deepEqual(record('role-receipt.json').specialistResult.changed_files,[artifact]);
+		// The Durable operator has the Legacy operator's direct tools.
+		const offered = (calls[0].tools as {function:{name:string}}[]).map(tool => tool.function.name);
+		for (const name of ['bash', 'edit', 'write', 'read', 'dispatch_agent']) assert.ok(offered.includes(name), offered.join(','));
+		if (crash !== 'editor-crash' && !pendingApproval) {
+			assert.match(JSON.stringify(calls.at(-1)?.messages), /changed_files: marker\.ts/);
+			assert.ok(calls.some(call => call.reviewerWorker && /safe\.txt/.test(JSON.stringify(call.messages))), 'the editor attempted the out-of-scope write');
 			if (crash === 'editor-permissions') {
 				const before = ui.events.length, callCount = calls.length;
 				await ui.rpc('prompt', {message: '/af-agents-restart editor'});
 				assert.match(JSON.stringify(ui.events.slice(before)), /Durable local restart refused/);
 				assert.equal(calls.length, callCount);
-				assert.deepEqual(readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name)), roles);
 			}
 			await ui.stop();
 		}
 		const count = calls.length;
-		const saved = readdirSync(role).sort();
-		const observer = open('--hub-backend', 'durable', '--hub-durable-session', sessionId);
+		const observer = open('--hub-backend', 'durable', '--fleet-session', sessionId);
 		await message(observer,'hub-durable-session');
 		if (crash === 'editor-crash' || pendingApproval) {
 			if (pendingApproval) observer.answer(pendingApproval,'Allow once');
@@ -544,10 +550,11 @@ globalThis.fetch = (input, init) => {
 			assert.deepEqual(await once(restart, 'exit'), [0,null]);
 			await message(observer,'hub-durable-unknown');
 		} else await message(observer,'hub-durable-result','editor-dispatch-returned');
+		// Reattaching never replays the editor: no model call and no further change.
 		assert.equal(readFileSync(join(cwd,artifact),'utf8'),expectedBytes);
 		assert.equal(readFileSync(join(cwd,'safe.txt'),'utf8'),'SAFE-SOURCE-FIXTURE');
-		assert.deepEqual(readdirSync(role).sort(), saved);
 		assert.equal(calls.length,count);
+		await observer.stop();
 		return;
 	}
 	if (crash === 'a1-command-recover' || crash === 'a1-command-recover-legacy') {
@@ -588,32 +595,23 @@ globalThis.fetch = (input, init) => {
 	}
 
 	if (a3) {
+		// Durable researchers and reviewers run on the native runtime, as on Legacy.
 		const ui = open('--hub-backend', 'durable');
 		const { details: { sessionId } } = await message(ui, 'hub-durable-session');
 		await ui.rpc('prompt', { message: `Assign ${a3.id}: inspect ${artifact} and report its marker.` });
-		if (a3.interrupt) await until(() => calls.find(call => call.researchWorker && JSON.stringify(call.messages).includes(marker)), ui.diagnostics);
+		const worker = (call: Record<string, unknown>) => !!(call.researchWorker || call.reviewerWorker);
+		if (a3.interrupt) await until(() => calls.find(call => worker(call) && JSON.stringify(call.messages).includes(marker)), ui.diagnostics);
 		else await message(ui, 'hub-durable-result', `operator-saw-${a3.id}`);
 		const { sessionFile } = await ui.rpc('get_state');
 		const journal = () => readFileSync(sessionFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-		const recovery = () => journal().filter(row => row.customType === 'agent-hub-recover-event');
 		const bindings = journal().filter(row => row.customType === 'agent-hub-durable-submission');
 		assert.equal(bindings.length, 1);
 		const { requestId, taskId, inputRevision } = bindings[0].data;
 		const key = digest(requestId);
 		const stores = join(agentDir, 'fleet-durable');
 		const store = join(stores, readdirSync(stores)[0]);
-		const roleStores = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name));
-		assert.equal(roleStores.length, 1);
-		const roleStore = join(store, roleStores[0]);
+		assert.deepEqual(readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name)), [], 'no Durable SDK worker store');
 		const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
-		const identity = read(join(roleStore, 'role-attempt.json'));
-		const { operationId, attemptId, dispatchId } = identity;
-		assert.equal(identity.backend, 'pi-durable-1.7.0');
-		assert.equal(identity.role, a3.role);
-		assert.equal(identity.taskId, taskId);
-		const ledger = recovery().filter(row => row.data.kind === 'ledger').map(row => row.data.event);
-		assert.equal(ledger.filter(event => event.type === 'dispatch').length, 1);
-		assert.ok(ledger.some(event => event.type === 'dispatch' && event.dispatchId === dispatchId && event.operationId === operationId && event.attemptId === attemptId));
 		const sessions = join(cwd, '.pi', 'agent-sessions', 'sessions');
 		const dispatches = () => readdirSync(sessions).flatMap(id => {
 			const runs = join(sessions, id, 'dispatches');
@@ -621,153 +619,35 @@ globalThis.fetch = (input, init) => {
 		});
 		const runs = dispatches();
 		assert.equal(runs.length, 1);
-		assert.equal(basename(runs[0]), dispatchId);
 		const request = read(join(runs[0], 'request.json'));
 		assert.ok(request.task.includes(`Which fixture marker is defined in ${artifact}? (${a3.id})`));
-		assert.deepEqual(request.durableSubmission, { requestId, taskId, inputRevision, operationId, attemptId });
-		const resultFile = join(runs[0], 'result.json');
-		const workerReceipt = join(roleStore, 'role-receipt.json');
-		const frames = readdirSync(roleStore).filter(name => name.startsWith('tool-frame-')).map(name => read(join(roleStore, name)));
-		assert.deepEqual(frames.map(frame => frame.tool).sort(), a3.role === 'reviewer' ? ['read', 'submit_result'] : ['read']);
-		const frame = frames.find(frame => frame.tool === 'read');
-		assert.equal(frame.path, artifact);
-		assert.equal(frame.executed, true);
-		assert.ok(frame.text.includes(marker));
+		assert.deepEqual([request.durableSubmission?.requestId, request.durableSubmission?.taskId, request.durableSubmission?.inputRevision], [requestId, taskId, inputRevision]);
+		const workerCalls = calls.filter(worker);
+		assert.ok(workerCalls.length >= 2, 'the worker read the source and answered');
+		const offered = (workerCalls[0].tools as {function:{name:string}}[]).map(tool => tool.function.name);
+		for (const name of ['read', 'grep', 'find', 'ls']) assert.ok(offered.includes(name), offered.join(','));
+		assert.ok(!offered.includes('write') && !offered.includes('edit'), offered.join(','));
+		assert.ok(JSON.stringify(workerCalls.at(-1)!.messages).includes(marker), 'the worker read its source');
+		if (a3.probeWrite) assert.equal(readFileSync(join(cwd, artifact), 'utf8'), `export const marker = '${marker}';\n`);
 		const hostPid = Number(calls[0].pid);
-		const workerPid = frame.pid;
-		assert.equal(new Set([ui.pid, hostPid, workerPid]).size, 3);
-		assert.ok(workerPid > 1 && hostPid > 1);
-		const workerCalls = calls.filter(call => call.researchWorker || call.reviewerWorker);
-		assert.equal(workerCalls.length, (a3.role === 'reviewer' ? 3 : 2) + (a3.probeWrite ? 1 : 0));
-		if (a3.probeWrite) {
-			const results = workerCalls[2].messages as {role:string; tool_call_id?:string; content:unknown}[];
-			const writeCall = `${a3.id}-write`;
-			const denied = results.find(item => item.role === 'tool' && item.tool_call_id === writeCall);
-			assert.ok(denied, 'the worker received a response to its attempted write');
-			assert.match(JSON.stringify(denied.content), /Tool write is not available/);
-			assert.equal(readFileSync(join(cwd, artifact), 'utf8'), `export const marker = '${marker}';\n`);
-		}
-		const workerParentPid = Number(workerCalls[0].pid);
-		assert.ok(workerParentPid > 1 && workerParentPid !== hostPid && workerParentPid !== workerPid);
-		assert.ok(workerCalls.every(call => call.pid === String(workerParentPid)), 'one worker loop owns all model turns');
-		const rpcStarts = () => readFileSync(join(dir, 'rpc-starts'), 'utf8').trim().split('\n').map(Number);
-		const initialRpcStarts = rpcStarts();
-		assert.equal(initialRpcStarts.at(-1), workerParentPid, 'the live Pi RPC process runs the worker loop');
 		const hostReceipt = receiptPath(store, key);
+		const resultFile = join(runs[0], 'result.json');
 		if (a3.interrupt) {
-			assert.equal(existsSync(workerReceipt), false);
-			assert.equal(existsSync(resultFile), false);
-			assert.equal(read(join(store, 'active.json')), key);
 			assert.equal(existsSync(hostReceipt), false);
-			assert.ok(processInstance(workerPid));
-			assert.ok(processInstance(hostPid));
-			if (a3.workerFault) {
-				const owner = read(join(store, `${key}.owner.json`));
-				assert.equal(owner.pid, hostPid);
-				assert.equal(owner.instance, processInstance(hostPid));
-				assert.deepEqual(frame.hooks, { beforeToolCall: true, afterToolCall: true });
-				assert.equal(frame.denied, false);
-				assert.ok(processInstance(workerParentPid));
-				assert.equal(process.kill(workerParentPid, 'SIGKILL'), true);
-				assert.equal(processInstance(hostPid), owner.instance, 'the original Hub host survived the worker-only signal');
-				t.diagnostic(`Killed worker-owning Pi RPC ${workerParentPid}; original Hub ${hostPid} still live (${owner.instance})`);
-			} else process.kill(hostPid, 'SIGKILL');
+			process.kill(hostPid, 'SIGKILL');
 		} else {
-			const result = read(resultFile);
-			assert.equal(result.dispatchId, dispatchId);
-			assert.equal(result.exitCode, 0);
-			assert.deepEqual({ ...read(workerReceipt).identity, phase: 'bound' }, identity);
+			assert.equal(read(resultFile).exitCode, 0);
 			const returned = (calls.at(-1)!.messages as { role: string; content: unknown }[]).filter(item => item.role === 'tool');
 			assert.equal(returned.length, 1);
 			assert.ok(JSON.stringify(returned[0]).includes(marker));
-			if (a3.role === 'reviewer') {
-				assert.deepEqual(result.specialistResult, read(workerReceipt).specialistResult);
-				assert.equal(result.specialistResult.evidence.length, 1);
-				assert.equal(result.specialistResult.evidence[0].path, artifact);
-			} else assert.ok(result.output.includes(marker));
 		}
-		await until(() => !processInstance(hostPid) && !processInstance(workerPid) ? true : undefined, ui.diagnostics);
-		const before = recovery();
-		const events = before.filter(row => row.data.kind === 'ledger').map(row => row.data.event);
-		const attemptEvents = events.filter(event => event.operationId === operationId && event.attemptId === attemptId);
-		assert.equal(attemptEvents.filter(event => event.type === 'start').length, 1);
-		assert.equal(attemptEvents.filter(event => event.type === 'complete').length, a3.interrupt ? 0 : 1);
-		const effects = () => [roleStore, runs[0], store].flatMap(directory => readdirSync(directory).sort()
-			.filter(name => /^(role-|tool-|active\.json)|result\.json$|\.receipt\.json$/.test(name) && !/^role-[a-f0-9]{64}$/.test(name))
-			.map(name => [name, readFileSync(join(directory, name), 'utf8')]));
-		const saved = effects();
-		const providerCalls = calls.length;
-		if (a3.workerFault) await until(() => !processInstance(workerParentPid) ? true : undefined, ui.diagnostics);
+		await until(() => !processInstance(hostPid) ? true : undefined, ui.diagnostics);
 		await ui.stop();
-		await until(() => !processInstance(workerParentPid) ? true : undefined, ui.diagnostics);
-		const observer = open('--hub-backend', 'durable', '--hub-durable-session', sessionId);
+		const providerCalls = calls.length;
+		const observer = open('--hub-backend', 'durable', '--fleet-session', sessionId);
 		await message(observer, 'hub-durable-session');
-		const processes = rpcStarts();
-		assert.deepEqual(processes.slice(0, initialRpcStarts.length), initialRpcStarts);
-		const replacementPid = processes.at(-1)!;
-		assert.ok(!initialRpcStarts.includes(replacementPid) && processInstance(replacementPid));
-		assert.equal(calls.length, providerCalls, 'replacement RPC host is passive, not a new selected worker lease');
-		if (a3.workerFault) {
-			const receipt = existsSync(hostReceipt) ? read(hostReceipt) : undefined;
-			assert.equal(receipt?.text, 'operator-saw-worker-failure');
-			assert.deepEqual((await message(observer, 'hub-durable-result', receipt.text)).details, receipt);
-			assert.equal(providerCalls, 4, 'only the surviving Hub makes a follow-up to report the failed tool');
-			assert.equal(calls.at(-1)?.pid, String(hostPid));
-			const failedTool = (calls.at(-1)!.messages as { role: string; content: unknown }[]).at(-1);
-			assert.equal(failedTool?.role, 'tool');
-			assert.match(JSON.stringify(failedTool.content), /Guarded research unavailable/);
-			assert.deepEqual(readFileSync(join(dir, 'host-starts'), 'utf8').trim().split('\n'), [String(hostPid)]);
-			assert.equal(calls.length, providerCalls);
-			assert.deepEqual(effects(), saved);
-			assert.deepEqual(dispatches(), runs);
-			assert.deepEqual(recovery(), before);
-			assert.equal(existsSync(resultFile), false);
-			assert.equal(existsSync(workerReceipt), false);
-			t.diagnostic(`Passive reattach on RPC ${replacementPid}: Guarded research unavailable; no duplicate read, provider request or Fleet result`);
-
-			// Submit different input through normal ingress, not continuation of
-			// the dead owner's assignment or a grant for its operation.
-			a3 = { role: 'researcher', id: 'research-after-worker-fault' };
-			artifact = `${a3.id}.ts`;
-			marker = `SOURCE-${a3.id}`;
-			writeFileSync(join(cwd, artifact), `export const marker = '${marker}';\n`);
-			await observer.rpc('prompt', { message: `Assign ${a3.id}: inspect ${artifact} and report its marker.` });
-			await message(observer, 'hub-durable-result', `operator-saw-${a3.id}`);
-			const freshCalls = calls.slice(providerCalls).filter(call => call.researchWorker);
-			assert.deepEqual(freshCalls.map(call => call.pid), [String(replacementPid), String(replacementPid)]);
-			const freshRuns = dispatches().filter(run => !runs.includes(run));
-			assert.equal(freshRuns.length, 1);
-			const freshRequest = read(join(freshRuns[0], 'request.json'));
-			assert.ok(freshRequest.task.includes(artifact));
-			assert.notEqual(freshRequest.durableSubmission.operationId, operationId);
-			assert.notEqual(freshRequest.durableSubmission.attemptId, attemptId);
-			const freshResult = read(join(freshRuns[0], 'result.json'));
-			assert.notEqual(freshResult.dispatchId, dispatchId);
-			assert.equal(freshResult.dispatchId, basename(freshRuns[0]));
-			assert.equal(freshResult.exitCode, 0);
-			assert.ok(freshResult.output.includes(marker));
-			const freshStores = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name) && !roleStores.includes(name));
-			assert.equal(freshStores.length, 1);
-			const freshStore = join(store, freshStores[0]);
-			assert.equal(read(join(freshStore, 'role-receipt.json')).identity.dispatchId, freshResult.dispatchId);
-			const freshFrames = readdirSync(freshStore).filter(name => name.startsWith('tool-frame-'));
-			assert.equal(freshFrames.length, 1);
-			const freshFrame = read(join(freshStore, freshFrames[0]));
-			assert.equal(freshFrame.path, artifact);
-			assert.equal(freshFrame.executed, true);
-			assert.ok(freshFrame.pid > 1 && freshFrame.pid !== workerPid);
-			const freshHostReceipt = `${digest(freshRequest.durableSubmission.requestId)}.receipt.json`;
-			assert.notEqual(freshHostReceipt, basename(hostReceipt));
-			assert.deepEqual(effects().filter(([name]) => name !== freshHostReceipt), saved, 'the fresh assignment leaves the interrupted attempt untouched');
-			assert.deepEqual(recovery(), before);
-			t.diagnostic(`Fresh ingress on replacement worker owner ${replacementPid}, SDK child ${freshFrame.pid}: dispatch=${freshResult.dispatchId}; one separate Fleet result`);
-			await observer.stop();
-			return;
-		}
 		const restart = spawn(process.execPath, [join(root, '.pi/harnesses/agent-hub/durable-entry-host.ts'), store, key], { cwd, env: childEnv, stdio: 'ignore' });
 		assert.deepEqual(await once(restart, 'exit'), [0, null]);
-		assert.notEqual(restart.pid, hostPid);
-		assert.deepEqual(readFileSync(join(dir, 'host-starts'), 'utf8').trim().split('\n'), [String(hostPid), String(restart.pid)]);
 		if (a3.interrupt) {
 			const unknown = await message(observer, 'hub-durable-unknown');
 			assert.equal(unknown.details.requestId, requestId);
@@ -775,16 +655,12 @@ globalThis.fetch = (input, init) => {
 			const settled = await message(observer, 'hub-durable-result', `operator-saw-${a3.id}`);
 			assert.deepEqual(settled.details, read(hostReceipt));
 		}
-		assert.equal(calls.length, providerCalls, 'real host restart did not replay inference');
-		assert.deepEqual(effects(), saved, 'no new tool calls/frames or changed receipts');
-		if (a3.probeWrite) assert.equal(readFileSync(join(cwd, artifact), 'utf8'), `export const marker = '${marker}';\n`);
-		assert.deepEqual(dispatches(), runs);
-		assert.deepEqual(recovery(), before, 'restart did not mint recovery authority or append a new outcome');
-		t.diagnostic(`${a3.id}: ${a3.interrupt ? 'effect_unknown; no Fleet result' : 'one settled Fleet result'}; dispatch=${dispatchId}; attempt=${attemptId}; Hub ${hostPid}->${restart.pid}; worker-owning RPC ${workerParentPid}->${replacementPid} (reattach only); SDK child ${workerPid}; provider calls=${providerCalls} unchanged`);
+		assert.equal(calls.length, providerCalls, 'reattaching and restarting the host did not replay inference');
+		assert.deepEqual(dispatches(), runs, 'no new dispatch');
+		t.diagnostic(`${a3.id}: ${a3.interrupt ? 'effect_unknown; no Fleet result' : 'one settled Fleet result'}; Hub ${hostPid}->${restart.pid}`);
 		await observer.stop();
 		return;
 	}
-
 	if (dispatchProbe) {
 		const ui = open('--hub-backend', 'durable');
 		await message(ui, 'hub-durable-session');
@@ -800,7 +676,8 @@ globalThis.fetch = (input, init) => {
 		assert.doesNotMatch(JSON.stringify(calls), /NEVER-TRANSMIT-FIXTURE/);
 		assert.doesNotMatch(JSON.stringify(calls), /not registered|unknown tool|Durable worker route is not ready/i);
 		const readTools = (workerCalls[0].tools as { function: { name: string; parameters: unknown } }[]).map(tool => tool.function);
-		assert.deepEqual(readTools.map(tool => tool.name), ['read', 'grep', 'find', 'ls', 'submit_result']);
+		for (const name of ['read', 'grep', 'find', 'ls', 'submit_result']) assert.ok(readTools.some(tool => tool.name === name), readTools.map(tool => tool.name).join(','));
+		assert.ok(!readTools.some(tool => tool.name === 'write' || tool.name === 'edit'));
 		const { createReadToolDefinition } = await import('@earendil-works/pi-coding-agent');
 		assert.deepEqual(readTools.find(tool => tool.name === 'read')?.parameters, createReadToolDefinition(cwd).parameters);
 		const state = await ui.rpc('get_state');
@@ -812,56 +689,27 @@ globalThis.fetch = (input, init) => {
 		});
 		assert.equal(evidencePaths.length, 1, 'one Fleet dispatch record');
 		const settled = JSON.parse(readFileSync(evidencePaths[0], 'utf8'));
+		// The reviewer runs natively, as on Legacy: no Durable SDK worker store.
 		const store = join(agentDir, 'fleet-durable', readdirSync(join(agentDir, 'fleet-durable'))[0]);
-		const roleStores = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name));
-		assert.equal(roleStores.length, 1, 'one worker store');
-		const workerStore = join(store, roleStores[0]);
-		const frames = readdirSync(workerStore).filter(name => /^tool-frame-.*\.json$/.test(name)).map(name => JSON.parse(readFileSync(join(workerStore, name), 'utf8')));
-		const receiptPath = join(workerStore, 'role-receipt.json');
+		assert.deepEqual(readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name)), [], 'no Durable SDK worker store');
+		const ledger = journal.filter(row => row.customType === 'agent-hub-recover-event' && row.data.kind === 'ledger').map(row => row.data.event);
+		assert.equal(ledger.filter((event: { type: string; dispatchId?: string }) => event.type === 'dispatch' && event.dispatchId === settled.dispatchId).length, 1, 'the run is bound to the Durable operation');
 		if (dispatchDenied) {
-			assert.equal(frames.length, 1);
-			assert.equal(frames[0].path, 'protected.txt');
-			assert.equal(frames[0].denied, true);
-			assert.equal(frames[0].executed, false);
-			assert.equal(existsSync(receiptPath), false);
+			// Damage Control refused the protected read inside the worker, and the worker saw why.
+			assert.match(JSON.stringify(workerCalls.at(-1)!.messages), /zero-access path/);
 			assert.equal(settled.specialistResult, undefined);
-			const deniedAttempt = JSON.parse(readFileSync(join(workerStore, 'role-attempt.json'), 'utf8'));
-			const terminalEvent = journal.filter(row => row.customType === 'agent-hub-recover-event')
-				.map(row => row.data.event).find(event => event.type === 'failure' && event.attemptId === deniedAttempt.attemptId);
-			assert.equal(terminalEvent?.category, 'indeterminate', JSON.stringify(journal.filter(row => row.customType === 'agent-hub-recover-event').map(row => row.data.event)));
-			const before = ui.events.length, modelCalls = calls.length;
-			await ui.rpc('prompt', { message: '/af-agents-restart reviewer' });
-			assert.match(JSON.stringify(ui.events.slice(before)), /Durable local restart refused/, ui.diagnostics());
-			assert.equal(calls.length, modelCalls);
-			assert.deepEqual(readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name)), roleStores);
-			assert.equal(readFileSync(state.sessionFile, 'utf8').trim().split('\n').filter(line => JSON.parse(line).customType === 'agent-hub-recover-event').length,
-				journal.filter(row => row.customType === 'agent-hub-recover-event').length, 'refusal must not reserve a new attempt');
 			return;
 		}
-		assert.ok(existsSync(receiptPath), `No settled worker receipt: ${JSON.stringify(detail).slice(0, 3200)}`);
-		const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
-		assert.equal(receipt.acceptance, false);
-		assert.equal(receipt.identity.dispatchId, settled.dispatchId);
 		assert.equal(settled.specialistResult.evidence.length, 1);
 		assert.equal(settled.specialistResult.evidence[0].path, 'marker.ts');
-		assert.equal(receipt.specialistResult.evidence[0].sha256, settled.specialistResult.evidence[0].sha256);
-		const safe = frames.find(frame => frame.path === 'marker.ts');
-		assert.equal(safe?.executed, true);
-		assert.deepEqual(safe.hooks, { beforeToolCall: true, afterToolCall: true });
-		const ledger = journal.filter(row => row.customType === 'agent-hub-recover-event' && row.data.kind === 'ledger').map(row => row.data.event);
-		assert.equal(ledger.filter((event: { type: string; dispatchId?: string }) => event.type === 'dispatch' && event.dispatchId === settled.dispatchId).length, 1);
-		t.diagnostic(`A1 dispatch_agent: hub=durable; worker=pi-durable-1.7.0; dispatch=${settled.dispatchId}; SDK read and canonical submit_result`);
+		t.diagnostic(`A1 dispatch_agent: hub=durable; worker=native; dispatch=${settled.dispatchId}`);
 		if (restartProbe) {
 			const before = ui.events.length;
 			const modelCalls = calls.length;
 			await ui.rpc('prompt', { message: '/af-agents-restart reviewer' });
-			const stores = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name) && name !== roleStores[0]);
-			assert.equal(stores.length, 1, JSON.stringify(ui.events.slice(before)) + ui.diagnostics());
-			const restarted = JSON.parse(readFileSync(join(store, stores[0], 'role-receipt.json'), 'utf8'));
-			assert.notEqual(restarted.identity.dispatchId, settled.dispatchId);
-			assert.notEqual(restarted.identity.attemptId, receipt.identity.attemptId);
-			assert.equal(restarted.specialistResult.evidence[0].sha256, receipt.specialistResult.evidence[0].sha256);
-			assert.ok(calls.slice(modelCalls).length >= 2);
+			// As on Legacy, the native reviewer reruns its last task; the Hub model takes no turn.
+			assert.match(JSON.stringify(ui.events.slice(before)), /Restarting Reviewer/, ui.diagnostics());
+			await until(() => calls.length > modelCalls || undefined, ui.diagnostics);
 			assert.ok(calls.slice(modelCalls).every(call => call.reviewerWorker), 'restart must not generate a Hub model turn');
 		}
 		return;
@@ -988,40 +836,25 @@ globalThis.fetch = (input, init) => {
 		if (researchBudget) await checkBudgetState(ui);
 		else assert.ok(!ui.events.some(event => event.message?.details?.budgetStops));
 		const seen = calls.length;
-		const again = open('--hub-durable-session', session.details.sessionId);
+		const again = open('--fleet-session', session.details.sessionId);
 		await message(again, 'hub-durable-result', response);
 		if (researchBudget) await checkBudgetState(again);
 		assert.equal(readFileSync(join(dir, 'host-starts'), 'utf8').trim().split('\n').filter(Boolean).length, 1);
 		assert.equal(calls.length, seen, 'passive reattachment does not replay research');
 		if (researchProbe) {
 			assert.ok(hostCalls.every(call => call.entry === 'durable-entry-host.ts'));
-			assert.equal(existsSync(join(dir, 'native-role-pids')), false, 'Durable research does not launch Legacy Pi');
-			const roleStores = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name));
-			assert.equal(roleStores.length, 1, 'one per-attempt Durable worker store');
-			const catalog = (workerCalls[0].tools as {function: {name: string; parameters: unknown}}[]).map(tool => tool.function);
-			assert.deepEqual(catalog.map(tool => tool.name), ['read', 'grep', 'find', 'ls']);
-			const { createReadToolDefinition, createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition } = await import('@earendil-works/pi-coding-agent');
-			const sdk = [createReadToolDefinition(cwd), createGrepToolDefinition(cwd), createFindToolDefinition(cwd), createLsToolDefinition(cwd)];
-			assert.deepEqual(catalog.map(tool => tool.parameters), sdk.map(tool => tool.parameters));
-			const workerStore = join(store, roleStores[0]);
-			const identity = JSON.parse(readFileSync(join(workerStore, 'role-attempt.json'), 'utf8'));
-			assert.equal(identity.backend, 'pi-durable-1.7.0');
-			assert.equal(identity.dispatchId, basename(dirname(evidencePaths[0])));
+			// The researcher runs natively, as on Legacy, with its full read-only catalog.
+			assert.equal(existsSync(join(dir, 'native-role-pids')), true, 'Durable research runs the native researcher');
+			assert.deepEqual(readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name)), [], 'no Durable SDK worker store');
+			const catalog = (workerCalls[0].tools as {function: {name: string}}[]).map(tool => tool.function.name);
+			for (const name of ['read', 'grep', 'find', 'ls']) assert.ok(catalog.includes(name), catalog.join(','));
+			assert.ok(!catalog.includes('write') && !catalog.includes('edit') && !catalog.includes('bash'), catalog.join(','));
 			const toolMessages = (workerCalls[1].messages as { role: string; content: unknown }[]).filter(message => message.role === 'tool');
 			assert.equal(toolMessages.length, 3);
-			assert.match(JSON.stringify(toolMessages), /SAFE-SOURCE-FIXTURE/);
-			assert.doesNotMatch(JSON.stringify(toolMessages), /NEVER-TRANSMIT-FIXTURE/);
-			const frames = readdirSync(workerStore).filter(name => /^tool-frame-.*\.json$/.test(name))
-				.map(name => JSON.parse(readFileSync(join(workerStore, name), 'utf8')));
-			assert.equal(frames.length, 3);
-			const safe = frames.find(frame => frame.path === 'safe.txt');
-			assert.equal(safe?.executed, true);
-			assert.deepEqual(safe.hooks, { beforeToolCall: true, afterToolCall: true });
-			for (const frame of [frames.find(frame => frame.path === 'protected.txt'), frames.find(frame => frame.tool === 'ls')]) {
-				assert.equal(frame?.denied, true);
-				assert.equal(frame.executed, false);
-			}
-			t.diagnostic(`A1 spawn_research: hub=durable; worker=pi-durable-1.7.0; dispatch=${identity.dispatchId}; SDK read executed, protected read and traversal refused`);
+			assert.match(JSON.stringify(toolMessages), /SAFE-SOURCE-FIXTURE/, 'read works');
+			assert.match(JSON.stringify(toolMessages), /marker\.ts|safe\.txt/, 'ls lists the project');
+			assert.doesNotMatch(JSON.stringify(toolMessages), /NEVER-TRANSMIT-FIXTURE/, 'Damage Control still protects zero-access paths');
+			t.diagnostic(`A1 spawn_research: hub=durable; worker=native; dispatch=${basename(dirname(evidencePaths[0]))}`);
 		}
 		return;
 	}
@@ -1039,8 +872,8 @@ globalThis.fetch = (input, init) => {
 		stopTerminal = () => tmux("kill-server");
 		allowReply = true;
 		launch('live');
-		await wait('live','--hub-durable-session');
-		const id = screen('live').match(/--hub-durable-session\s+([a-f0-9-]{36})/)![1];
+		await wait('live','--fleet-session');
+		const id = screen('live').match(/--fleet-session\s+([a-f0-9-]{36})/)![1];
 		tmux('resize-window','-t','live','-x','100','-y','32');
 		const input=Array.from({length:18},(_,i)=>'input-row-'+String(i).padStart(2,'0')).join('\n')+'\nterminal-tail-check';
 		tmux('set-buffer',input);tmux('paste-buffer','-p','-t','live');tmux('send-keys','-t','live','Enter');
@@ -1063,7 +896,7 @@ globalThis.fetch = (input, init) => {
 		enter('terminal-failure-probe');
 		await wait('live','failure:');
 		const count=calls.length;
-		launch('again','--hub-durable-session',id);
+		launch('again','--fleet-session',id);
 		await wait('again','failure:');
 		await checkHistory('again');
 		assert.equal(calls.length,count);
@@ -1096,7 +929,7 @@ globalThis.fetch = (input, init) => {
           assert.equal(durableState(),'waiting_decision');
           if (crash==='request-cancel') {
             Object.assign(childEnv,{AGENT_FLEET_DURABLE_ENABLED:'0'});
-            const observer=open('--hub-durable-session',sid);
+            const observer=open('--fleet-session',sid);
             await message(observer,'hub-durable-wait');
             const starts=readFileSync(join(dir,'host-starts'),'utf8');
             await observer.rpc('prompt',{message:'Try to start a new assignment while disabled'});
@@ -1113,7 +946,7 @@ globalThis.fetch = (input, init) => {
             return;
           }
           if (crash==='panel-cancel') {
-            const observer=open('--hub-durable-session',sid); await message(observer,'hub-durable-wait');
+            const observer=open('--fleet-session',sid); await message(observer,'hub-durable-wait');
             await observer.rpc('prompt',{message:'/hub-cancel-decision '+wait.details.decisionId});
             await message(observer,'hub-durable-cancelled');
             assert.ok(existsSync(row)); assert.equal(state(),'cancelled'); assert.equal(calls.length,1);
@@ -1133,7 +966,7 @@ globalThis.fetch = (input, init) => {
           assert.deepEqual([starts(),effects(),calls.length],before);
           assert.doesNotMatch(JSON.stringify(calls[1].messages),/NEVER-TRANSMIT-FIXTURE/); return;
         }
-        const observer=open('--hub-durable-session',sid); await message(observer,'hub-durable-session');
+        const observer=open('--fleet-session',sid); await message(observer,'hub-durable-session');
         assert.deepEqual((await message(observer,'hub-durable-wait')).details,wait.details);
         assert.equal(calls.length,1);
         if(crash==='expiry'){await delay(30050); }else{
@@ -1164,12 +997,12 @@ globalThis.fetch = (input, init) => {
             inputDigest:admitted.inputDigest, worktreeIdentity:admitted.worktreeIdentity, fleetPhase:admitted.fleetPhase}]);
         assert.equal(admitted.fleetPhase.phase, 'classify-risk');
         assert.ok(admitted.fleetPhase.budgetTier);
-        await ui.stop(); const attached=open('--hub-durable-session',id);
+        await ui.stop(); const attached=open('--fleet-session',id);
         const found=await message(attached,'hub-durable-binding'); assert.deepEqual(found.details,{entryId:links[0].id,journalSessionId:admitted.journalSessionId,...links[0].data});
         assert.equal(readFileSync(startsPath,'utf8').trim(),String(pid)); assert.equal(calls.length,0); assert.equal(existsSync(join(dir,'effect.journal')),false); return;
         }
         assert.equal(existsSync(receiptPath(store,key)),crash==='result');
-		await ui.stop(); const observer=open('--hub-durable-session',id);
+		await ui.stop(); const observer=open('--fleet-session',id);
 		await message(observer,'hub-durable-session'); await observer.rpc('get_state');
 		if(crash==='result') await message(observer,'hub-durable-result','fixture-original-1');
 		assert.equal(readFileSync(startsPath,'utf8').trim(),String(pid));
@@ -1220,7 +1053,7 @@ globalThis.fetch = (input, init) => {
         const ownerFile=join(store,`${key}.owner.json`); const owner=JSON.parse(readFileSync(ownerFile,'utf8'));
         writeFileSync(ownerFile,JSON.stringify({...owner,pid:process.pid,instance:'old-boot:1'}));
         await ui.stop();
-        const attached=open('--hub-durable-session',id); await message(attached,'hub-durable-session');
+        const attached=open('--fleet-session',id); await message(attached,'hub-durable-session');
         await message(attached,'hub-durable-admission');
         for(let i=0;i<3;i++){await attached.rpc('get_state'); await delay(130);}
         const unknown=await message(attached,'hub-durable-unknown');
@@ -1272,7 +1105,7 @@ globalThis.fetch = (input, init) => {
 	await until(() => calls[0]);
 	await first.stop();
 
-	const attached = open("--hub-durable-session", sessionId);
+	const attached = open("--fleet-session", sessionId);
 	await message(attached, "hub-durable-session");
 	const admitted = await message(attached, "hub-durable-admission");
 	allowReply = true;
@@ -1293,7 +1126,7 @@ globalThis.fetch = (input, init) => {
 	assert.match(JSON.stringify(calls[1].messages), /COMPOUND REQUEST/);
 	assert.match(JSON.stringify(calls[1].messages), /fixture-original-1/);
 	await attached.stop();
-	const again = open("--hub-durable-session", sessionId);
+	const again = open("--fleet-session", sessionId);
 	await message(again, "hub-durable-session");
 	assert.equal((await message(again, "hub-durable-result", "fixture-original-1")).details.submissionId, answer.details.submissionId);
 	allowReply = true;
@@ -1326,10 +1159,15 @@ globalThis.fetch = (input, init) => {
 		writeFileSync(commandPath(directory, key), JSON.stringify({ requestId, admittedAt: i + 1, display: !compact, compact, content: `${requestId} prompt` }));
 	}
 	const compatible = [["hub-durable-input", "kept prompt"], ["hub-durable-result", "kept answer"]];
-	const observed = open("--hub-durable-session", sessionId);
+	const observed = open("--fleet-session", sessionId);
 	await message(observed, "hub-durable-result", "fixture-original-4");
+	// The receipt keeps what the operator called, so a reattached UI can show it.
+	const activity = await message(observed, "hub-durable-activity");
+	assert.match(activity.content, /^✗ read \(safe\.txt\) \d+s\n✗ read \(protected\.txt\) \d+s$/, 'reads without an attached UI end as errors');
+	assert.ok(!readdirSync(join(storeRoot, store)).some(name => name.endsWith(".live.json")), "the host removes its display file");
 	assert.equal(calls.length, 4, "one inference requesting tools and one consuming denials; no UI inference");
-	assert.deepEqual((calls[2].tools as any[]).map((t:any)=>t.function.name).sort(), ["dispatch_agent","read","set_task_tier","spawn_research"]);
+	// The same catalog as the Legacy operator: Durable forwards the session's active tools.
+	assert.deepEqual((calls[2].tools as any[]).map((t:any)=>t.function.name).sort(), ["ask_user","bash","debate_panel","dispatch_agent","edit","poll_panel","read","run_flow","set_task_tier","spawn_research","write"]);
 	const followUpContext = JSON.stringify(calls[3].messages);
 	assert.doesNotMatch(followUpContext, /SAFE-SOURCE-FIXTURE/);
 	assert.doesNotMatch(followUpContext, /NEVER-TRANSMIT-FIXTURE/);
@@ -1347,7 +1185,7 @@ globalThis.fetch = (input, init) => {
 	assert.match(JSON.stringify(calls[4].messages), /Preserve the fixture marker/);
 	const manualView = await current(observed);
 	await observed.stop();
-	const afterCompact = open("--hub-durable-session", sessionId);
+	const afterCompact = open("--fleet-session", sessionId);
 	const projection = await message(afterCompact, "hub-durable-compaction");
 	assert.equal(projection.content, compacted.summary);
 	assert.deepEqual(await current(afterCompact), manualView);
@@ -1376,7 +1214,7 @@ globalThis.fetch = (input, init) => {
 	await message(afterCompact, "hub-durable-failure", failure);
 	const autoView = await current(afterCompact);
 	await afterCompact.stop();
-	const passive = open("--hub-durable-session", sessionId);
+	const passive = open("--fleet-session", sessionId);
 	const auto = await message(passive, "hub-durable-compaction");
 	assert.match(auto.content, /fixture-original-7/);
 	assert.notEqual(auto.details.entryId, projection.details.entryId);
