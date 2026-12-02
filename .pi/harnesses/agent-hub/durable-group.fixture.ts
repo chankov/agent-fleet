@@ -96,7 +96,11 @@ export function groupFixture(agentDir: string, cwd: string) {
 			// assignment ledger in the Durable store records the group.
 			assert.equal(attempts().length, 0, detail());
 			const stores = join(agentDir, 'fleet-durable');
-			const db = new DatabaseSync(join(stores, readdirSync(stores)[0], 'assignments.sqlite'), { readOnly: true });
+			// A reopened UI may add its own store before it switches to this session, so
+			// pick the one store that holds an assignment ledger.
+			const ledgers = readdirSync(stores).map(name => join(stores, name, 'assignments.sqlite')).filter(path => existsSync(path));
+			assert.equal(ledgers.length, 1, `${readdirSync(stores).join(',')}\n${detail()}`);
+			const db = new DatabaseSync(ledgers[0], { readOnly: true });
 			const rows = db.prepare('SELECT id, task, admission, outcome FROM assignments ORDER BY sequence').all();
 			db.close();
 			const ledger = rows.map(row => ({ ...JSON.parse(String(row.admission)),
