@@ -1,0 +1,62 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+
+export interface DurableLocalRoleStateLocations {
+	readonly evidenceSessionDir: string;
+	readonly journalFile: string;
+}
+
+export interface DurableLocalRoleContext {
+	readonly agentDirectory: string;
+	readonly cwd: string;
+	readonly project: string;
+	readonly hubSession: string;
+	readonly requestId: string;
+	readonly ingress?: 'inspection-restart' | 'recovery';
+	readonly taskId: string;
+	readonly inputRevision: string;
+	readonly signal: AbortSignal;
+	/** Live check of the submitting attachment, lifetime and original Fleet journal row. */
+	admit(): boolean;
+}
+
+export interface DurableLocalRoleCall extends DurableLocalRoleContext {
+	readonly toolCallId: string;
+	/** Parent-owned paths, available only while the issuing attachment is live. */
+	stateLocations(): DurableLocalRoleStateLocations;
+}
+
+const prefix = 'fleet-durable-role-';
+const liveRole = new AsyncLocalStorage<DurableLocalRoleCall>();
+
+/** Only an in-process owner can install this context; it is never read from IPC or disk. */
+export async function withDurableLocalRole<T>(context: DurableLocalRoleContext, locations: DurableLocalRoleStateLocations, run: (owner: DurableLocalRoleCall) => Promise<T>): Promise<T> {
+	const owner = new AbortController();
+	const signal = AbortSignal.any([owner.signal, context.signal]);
+	const snapshot = Object.freeze({ ...locations });
+	const admit = () => {
+		try { return !signal.aborted && context.admit() === true; }
+		catch { return false; }
+	};
+	const scoped = Object.freeze({ ...context, toolCallId: `${prefix}${randomUUID()}`, signal, admit, stateLocations: () => {
+		if (!admit()) throw Error('Durable role admission changed');
+		return snapshot;
+	} });
+	try {
+		if (!scoped.admit()) throw Error('Durable role admission changed');
+		return await liveRole.run(scoped, run, scoped);
+	} finally { owner.abort(); }
+}
+
+/** A revoked context remains visible as revoked; it must not select Legacy. */
+export function currentDurableLocalRole(): DurableLocalRoleCall | undefined {
+	return liveRole.getStore();
+}
+
+/** A marked SDK call cannot silently become an unbound local role launch. */
+export function durableLocalRoleForToolCall(id: string): DurableLocalRoleCall | undefined {
+	const owner = currentDurableLocalRole();
+	if (!owner && !id.startsWith(prefix)) return undefined;
+	if (!owner || owner.toolCallId !== id || !owner.admit()) throw Error('Durable role admission changed');
+	return owner;
+}

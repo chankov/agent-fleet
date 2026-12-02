@@ -13,6 +13,25 @@ function failed(id: string, category: any, reason = category) {
 	return { dispatchId: id, reason, category };
 }
 
+test('a live reservation binds one dispatch before effects and keeps it through failure and restore', () => {
+	const entries: any[] = [];
+	const guard = createNoProgressGuard((type, data) => entries.push({ customType: type, data }));
+	const ticket = guard.begin('durable-contract', 'current', 'researcher');
+	assert.equal(guard.bindLiveDispatch(ticket, 'fleet-dispatch'), true);
+	assert.equal(guard.bindLiveDispatch(ticket, 'fleet-dispatch'), true, 'same binding is idempotent');
+	assert.equal(guard.bindLiveDispatch(ticket, 'other-dispatch'), false);
+	guard.finish(ticket, 'current', failed('late-exception-id', 'indeterminate'));
+	assert.equal(guard.bindLiveDispatch(ticket, 'fleet-dispatch'), false, 'a settled reservation owns no launch rights');
+	const links = entries.filter(row => row.data.kind === 'ledger' && row.data.event.type === 'dispatch');
+	assert.deepEqual(links.map(row => row.data.event.dispatchId), ['fleet-dispatch']);
+	const restored = createNoProgressGuard();
+	assert.doesNotThrow(() => restored.restore(entries));
+	const attempt = restored.inspect(ticket.operationId!)?.attempts[0];
+	assert.equal(attempt?.dispatchId, 'fleet-dispatch');
+	assert.equal(attempt?.category, 'indeterminate');
+	assert.equal(restored.begin('durable-contract', 'new', 'researcher').failure?.dispatchId, 'fleet-dispatch');
+});
+
 test("restoring an orphaned start releases the executor but fences the original contract with its real dispatch", () => {
 	const entries: any[] = [];
 	const persist = (type: string, data: unknown) => entries.push({ customType: type, data });

@@ -92,7 +92,10 @@ export function beginDispatchEvidence(d: DispatchExecutorDeps, p: PreparedDispat
 	const shouldUseDigest = ids.length > 0 || !!parsedReturn; const state = sameTaskNow() ? s.getAgentStates().get(p.agent.toLowerCase()) : undefined;
 	const key = safeAgentKey(state?.def.name ?? p.agent); const backendUsed = state?.lastBackend ?? null;
 	const failureMetadata = { dispatchId: result.dispatchId ?? null, transcriptPath: result.transcriptPath ?? null,
-		agent: p.agent, task: p.task, scope: p.scopeGlobs, exitCode: result.exitCode, diagnostics: result.diagnostics ?? null };
+		agent: p.agent, task: p.task, scope: p.scopeGlobs, exitCode: result.exitCode, diagnostics: result.diagnostics ?? null,
+  lastSuccessfulCheck: result.runtimeTests?.filter(check => check.exitCode === 0).at(-1)?.command ?? null,
+  firstUnsuccessfulCheck: result.runtimeTests?.find(check => check.exitCode !== 0) ?? null,
+  nextAction: "Inspect the recorded checks and surviving changes before resuming the outstanding criterion." };
 	const artifactOutput = disposition.delivered ? (submission ? result.output + "\n\n## Submitted result\n\n" + JSON.stringify(submission, null, 2) : result.output)
 		: `# Dispatch failure\n\n\`\`\`json\n${JSON.stringify(failureMetadata, null, 2)}\n\`\`\`\n\n## Output\n\n${result.output}`;
 	const runPath = disposition.artifactKind ? d.artifacts.writeRunArtifact(key, state?.runCount ?? 0, artifactOutput, disposition.artifactKind as any, result.dispatchId, p.sessionDir) : null;

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { createSubmissionRead } from './durable-session-read.ts';
+import { createSubmissionRead, createSubmissionResearch, createSubmissionDispatch, createSubmissionRoleResult } from './durable-session-read.ts';
 // Pi normally delays creating JSONL until a user/assistant message exists. A
 // Durable UI has no local model turn. Materialize its actual session tree,
 // never a synthetic message, before making the command available to a host.
@@ -43,10 +43,16 @@ const runtime=await createAgentSessionRuntime(async ({cwd:dir,agentDir,sessionMa
  let session:AgentSession|undefined;
  if(args.name)sessionManager.appendSessionInfo(args.name);
  const settingsManager=SettingsManager.create(dir,agentDir,{projectTrusted:args.projectTrustOverride??new ProjectTrustStore(agentDir).get(dir)??false});
- const services=await createAgentSessionServices({cwd:dir,agentDir,settingsManager,extensionFlagValues:args.unknownFlags,resourceLoaderOptions:{additionalExtensionPaths:paths.filter(p=>p!==expected),noExtensions:args.noExtensions,noSkills:args.noSkills,noContextFiles:args.noContextFiles,noPromptTemplates:args.noPromptTemplates,noThemes:args.noThemes,additionalSkillPaths:args.skills,additionalThemePaths:args.themes,additionalPromptTemplatePaths:args.promptTemplates,disabledBuiltinExtensions:args.noMcp?['mcp']:undefined,systemPrompt:args.systemPrompt,appendSystemPrompt:args.appendSystemPrompt,extensionFactories:[{name:'fleet-owned-hub',factory:pi=>registerHub(pi,batch ? undefined : (signal:AbortSignal)=>async(path:string)=>{
+ const services=await createAgentSessionServices({cwd:dir,agentDir,settingsManager,extensionFlagValues:args.unknownFlags,resourceLoaderOptions:{additionalExtensionPaths:paths.filter(p=>p!==expected),noExtensions:args.noExtensions,noSkills:args.noSkills,noContextFiles:args.noContextFiles,noPromptTemplates:args.noPromptTemplates,noThemes:args.noThemes,additionalSkillPaths:args.skills,additionalThemePaths:args.themes,additionalPromptTemplatePaths:args.promptTemplates,disabledBuiltinExtensions:args.noMcp?['mcp']:undefined,systemPrompt:args.systemPrompt,appendSystemPrompt:args.appendSystemPrompt,extensionFactories:[{name:'fleet-owned-hub',factory:pi=>registerHub(pi,batch ? undefined : (signal:AbortSignal)=>{
   const loaded=services.resourceLoader.getExtensions();
   if(!session||loaded.errors.length||![guard,'<inline:fleet-owned-hub>'].every(id=>loaded.extensions.some(ext=>(ext.resolvedPath===id||ext.path===id)&&ext.handlers.get('tool_call')?.length)))throw Error('Fleet guard not active');
-  return createSubmissionRead(session,signal)(path);
+  const read=createSubmissionRead(session,signal);
+  const granted=async(path:string)=>read(path);
+  granted.research=createSubmissionResearch(session,signal);
+  granted.dispatch=createSubmissionDispatch(session,signal);
+  granted.dispatchResult=createSubmissionRoleResult(session,signal);
+  granted.researchResult=createSubmissionRoleResult(session,signal,'spawn_research');
+  return granted;
  },fileURLToPath(new URL('./durable-entry-host.ts',import.meta.url)),(binding:unknown)=>persistBinding(sessionManager,binding))}]}});
  if(services.resourceLoader.getExtensions().errors.length)throw Error('Fleet extension load failed: '+services.resourceLoader.getExtensions().errors.map(e=>e.error).join('; '));
  const patterns=args.models??settingsManager.getEnabledModels()??[];

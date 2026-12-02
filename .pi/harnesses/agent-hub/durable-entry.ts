@@ -1,16 +1,18 @@
 import {decisionScope} from '../lib/durable-decision-scope.ts';
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, unlinkSync, readdirSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { existsSync, unlinkSync, readdirSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { replaceControlCharacters, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { cancelPath, durableState, fleetBinding, findFleetBinding, readFleetPhase, writeFleetPhase, processInstance, reserveCommand, admissionPath, type DurableState, type FleetPhase, type HostAdmission, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
+import { cancelPath, durableHubStoreAddress, durableState, fleetBinding, findFleetBinding, readFleetPhase, writeFleetPhase, processInstance, reserveCommand, admissionPath, type DurableState, type FleetPhase, type HostAdmission, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
 import { serveSubmissionRead } from "./durable-read-channel.ts";
+import { withDurableLocalRole, type DurableLocalRoleCall, type DurableLocalRoleContext } from './durable-local-role-context.ts';
+import type { createSubmissionRoleResult, ResearchBudgetStop } from "./durable-session-read.ts";
 
 function panelDirectory(kind: "decision" | "durable"): string | undefined {
 	const { AGENT_FLEET_MONITOR_RUNTIME_DIR: root, AGENT_FLEET_PROFILE_ID: profile, HERDR_PANE_ID: pane } = process.env;
@@ -20,12 +22,15 @@ function panelDirectory(kind: "decision" | "durable"): string | undefined {
 	catch { return undefined; }
 }
 
-export type SubmissionReadFactory = (signal: AbortSignal) => (path: string) => Promise<string>;
-export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Promise<string>, grant?: SubmissionReadFactory, hostScript = fileURLToPath(new URL("./durable-entry-host.ts", import.meta.url)), getFleetTask?: () => HubDurableCommand["fleetTask"], persistBinding?: (binding:unknown)=>void, getFleetPhase?: () => FleetPhase) {
+export type SubmissionRead = ((path: string) => Promise<string>) & { research?: (args: Record<string, unknown>, owner: DurableLocalRoleCall) => Promise<{ text: string; budgetStop?: ResearchBudgetStop }>; dispatch?: (args: Record<string, unknown>, owner: DurableLocalRoleCall) => Promise<string> };
+type SubmissionBudgetStop = ResearchBudgetStop & Pick<HubDurableCommand, 'requestId' | 'worktreeIdentity'> & NonNullable<HubDurableCommand['fleetTask']>;
+export type SubmissionReadFactory = (signal: AbortSignal) => SubmissionRead & { dispatchResult?: ReturnType<typeof createSubmissionRoleResult>; researchResult?: ReturnType<typeof createSubmissionRoleResult> };
+export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Promise<string>, grant?: SubmissionReadFactory, hostScript = fileURLToPath(new URL("./durable-entry-host.ts", import.meta.url)), getFleetTask?: () => HubDurableCommand["fleetTask"], persistBinding?: (binding:unknown)=>void, getFleetPhase?: () => FleetPhase, getFleetRunMs?: () => number, getEvidenceSessionDir?: () => string) {
  const leases = new Set<AbortController>();
  const revoke = () => { for (const lease of leases) lease.abort(); leases.clear(); };
 	let ctx: ExtensionContext | undefined;
 	let dir: string | undefined;
+	let roleSession: Pick<DurableLocalRoleContext, 'agentDirectory' | 'project' | 'hubSession'> | undefined;
 	let timer: NodeJS.Timeout | undefined;
 	let usedAttachment = false;
 	const projectionCut = randomUUID();
@@ -68,7 +73,15 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 
 	function observe() {
 		if (!dir || cutting) return;
-		const records = readdirSync(dir).flatMap(name => {
+		const files = readdirSync(dir);
+		const stopFiles = new Map<string, string[]>();
+		for (const name of files) {
+			const match = /^([a-f0-9]{64})\.research-budget\.[0-9a-f-]{36}\.json$/i.exec(name);
+			if (!match) continue;
+			const names = stopFiles.get(match[1]) ?? [];
+			names.push(name); stopFiles.set(match[1], names);
+		}
+		const records = files.flatMap(name => {
 			if (!/^[a-f0-9]{64}\.command\.json$/.test(name)) return [];
 			const key = name.slice(0, 64);
 			let record = cache.get(key);
@@ -120,13 +133,19 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			const fleetPhase = readFleetPhase(dir, key);
 			const state = durableState(dir, key, result, fleetPhase);
 			counts.set(state, (counts.get(state) ?? 0) + 1);
-			const details = { requestId: command.requestId, ...command.fleetTask, state, ...fleetPhase };
+			const budgetStops = (stopFiles.get(key) ?? []).sort().flatMap(name => {
+				const stop = readRecord<SubmissionBudgetStop>(join(dir!, name));
+				return stop && command.fleetTask && stop.requestId === command.requestId && stop.worktreeIdentity === command.worktreeIdentity && stop.taskId === command.fleetTask.taskId && stop.inputRevision === command.fleetTask.inputRevision && (stop.reason === 'turn_timeout' || stop.reason === 'tool_timeout') && name === `${key}.research-budget.${stop.dispatchId}.json` && typeof stop.terminationConfirmed === 'boolean'
+					? [{ reason: stop.reason, dispatchId: stop.dispatchId, terminationConfirmed: stop.terminationConfirmed }] : [];
+			});
+			const details = { requestId: command.requestId, ...command.fleetTask, state, ...fleetPhase, ...(budgetStops.length ? { budgetStops } : {}) };
 			const encoded = JSON.stringify(details);
 			if (projected.get(key) !== encoded) {
 				projected.set(key, encoded);
 				const request = replaceControlCharacters(stripTerminalSequences(command.requestId));
 				const revision = state === "accepted" ? ` · revision ${fleetPhase?.acceptance?.revision}` : "";
-				show("hub-durable-state", `Durable Hub · ${stateLabels[state]}${fleetPhase ? ` · ${fleetPhase.phase}` : ""}${revision} · request ${request}`, details);
+				const budget = budgetStops.map(stop => ` · research ${stop.reason} (${stop.terminationConfirmed ? 'termination confirmed' : 'termination unconfirmed'})`).join('');
+				show("hub-durable-state", `Durable Hub · ${stateLabels[state]}${fleetPhase ? ` · ${fleetPhase.phase}` : ""}${revision}${budget} · request ${request}`, details);
 			}
 			if (shown.has(key)) continue;
 			const failure = result && "failure" in result;
@@ -183,12 +202,15 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		const command = readRecord<HubDurableCommand>(commandPath(dir, key));
 		if (command?.requestId !== id.trim() || readRecord(receiptPath(dir, key))) return;
 		publishRecord(cancelPath(dir, key), { requestId: command.requestId, ...command.fleetTask, requestedAt: Date.now() });
+		// The host first aborts the Durable root, then closes IPC. The live
+		// research binding also monitors this cancel record independently.
 		observe();
 	} });
 	pi.on("session_start", (_event, next) => {
 		revoke();
 		ctx = next;
 		dir = undefined;
+		roleSession = undefined;
 		if (timer) clearInterval(timer);
 		cache.clear();
 		projected.clear();
@@ -203,20 +225,15 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		const attachment = usedAttachment ? undefined : pi.getFlag("hub-durable-session");
 		usedAttachment = true;
 		const id = attachment ?? next.sessionManager.getSessionId();
-		if (typeof id !== "string" || !/^[a-f0-9-]{36}$/i.test(id)) throw Error("Invalid --hub-durable-session identity");
-		const checkout = realpathSync(next.cwd);
-		const agentDir = realpathSync(getAgentDir());
-		const relativeAgentDir = relative(checkout, agentDir);
-		if (!isAbsolute(relativeAgentDir) && relativeAgentDir !== ".." && !relativeAgentDir.startsWith(`..${sep}`)) {
-			throw Error("Durable Hub requires a Pi agent directory outside the worktree");
-		}
-		const root = join(agentDir, "fleet-durable");
+		if (typeof id !== 'string') throw Error('Invalid --hub-durable-session identity');
+		const project = String(pi.getFlag("project") ?? "default");
+		const agentDirectory = getAgentDir();
+		const { root, directory: candidate } = durableHubStoreAddress(agentDirectory, next.cwd, project, id);
 		privateDirectory(root);
-		const project = pi.getFlag("project") ?? "default";
-		const candidate = join(root, digest(`${checkout}\0${project}\0${id}`));
 		if (attachment && !existsSync(candidate)) throw Error("Durable Hub session not found for this worktree and project");
 		privateDirectory(candidate);
 		dir = candidate;
+		roleSession = Object.freeze({ agentDirectory, project, hubSession: id });
 		show("hub-durable-session", `Durable Hub · ${grant ? "read via attached Fleet session" : "direct prompts only; tools disabled"}. Compact with /hub-compact; stop a request with /hub-cancel <requestId>. Reattach with --hub-durable-session ${id}.`, { sessionId: id });
         if (attachment) {
             // SessionManager.findById looks up headers only. Never open a writable Pi session on attach.
@@ -291,8 +308,10 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		const directory = dir;
 		if (!directory || !ctx?.model) throw Error("Durable Hub requires an attached session and selected model");
 		const attached = ctx;
+		const session = roleSession;
 		const instructions = await getInstructions();
 		if (attached !== ctx || dir !== directory) throw Error("Durable Hub attachment changed during admission");
+		const evidenceSessionDir = getEvidenceSessionDir?.();
 		const command: HubDurableCommand = {
 			requestId, content, compact, journalSessionId:ctx.sessionManager.getSessionId(), fleetTask: compact ? undefined : getFleetTask?.(), inputDigest: digest(JSON.stringify(content)),
 			model: { provider: ctx.model.provider, modelId: ctx.model.id },
@@ -303,13 +322,16 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		const key = digest(requestId);
 		const path = commandPath(directory, key);
 		const reserved = reserveCommand(directory,key);
+		let journalBindingId: string | undefined;
         if (!reserved && !existsSync(path)) throw Error("Durable admission already reserved; not replaying");
 		if (command.fleetTask && reserved && !existsSync(path)) {
             if (!persistBinding) throw Error("Missing Fleet journal writer");
             command.fleetPhase = getFleetPhase?.();
             persistBinding({ ...fleetBinding(command), ...(command.fleetPhase ? { fleetPhase: command.fleetPhase } : {}) });
-            command.fleetJournalFile = ctx.sessionManager.getSessionFile();
-            if (!command.fleetJournalFile || !findFleetBinding(command.fleetJournalFile, command)) throw Error("Durable Fleet journal binding could not be read back");
+            command.fleetJournalFile = attached.sessionManager.getSessionFile();
+            const anchor = command.fleetJournalFile && findFleetBinding(command.fleetJournalFile, command);
+            if (!anchor || typeof anchor.id !== 'string' || !anchor.id) throw Error("Durable Fleet journal binding could not be read back");
+            journalBindingId = anchor.id;
         }
 		if (publishRecord(path, command)) {
 			if (command.fleetTask) {
@@ -336,7 +358,76 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
       }
       return ()=>{publishRecord(join(directory,`${key}.wait-end.json`),{id,cancelled:false}); if(projection)try{unlinkSync(projection);}catch{} }; },
      valid: ()=>Date.now()<expiresAt && !lease.signal.aborted && dir===directory && !!ctx && sameTask(command) && worktreeIdentity(ctx.cwd)===command.worktreeIdentity && !readRecord(cancelPath(directory,key)) && !readRecord<{cancelled:boolean}>(join(directory,`${key}.wait-end.json`))?.cancelled
-    },()=>read(path)), lease.signal);
+    },()=>read(path)), lease.signal, read.research && command.fleetTask && (async (args,expiresAt,meta,callSignal) => {
+     const task = command.fleetTask!;
+     // Use the submitting attachment, not whichever context is current when the host calls back.
+     const journal = command.fleetJournalFile;
+     let lastValidJournalVersion: string | undefined;
+     const journalCurrent = (readBack: boolean) => {
+      try {
+       if (!journalBindingId || !journal || attached.sessionManager.getSessionId() !== command.journalSessionId ||
+        attached.sessionManager.getSessionFile() !== journal) return false;
+       const { dev, ino, size, mtimeNs, ctimeNs } = statSync(journal, { bigint: true });
+       const version = `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+       // Poll for changes without rereading an unchanged journal on every tick.
+       // The entry/return checks always read back the exact original anchor.
+       if (!readBack && version === lastValidJournalVersion) return true;
+       if (findFleetBinding(journal, command)?.id !== journalBindingId) return false;
+       lastValidJournalVersion = version;
+       return true;
+      } catch { return false; }
+     };
+     const valid = () => {
+      const owner = readRecord<{pid:number;instance:string|null}>(join(directory, `${key}.owner.json`));
+      const claimed = meta.task as Partial<typeof task> | null;
+      return !!evidenceSessionDir && getEvidenceSessionDir?.()===evidenceSessionDir && Date.now()<expiresAt && !callSignal.aborted && dir===directory && ctx===attached && sameTask(command) && worktreeIdentity(attached.cwd)===command.worktreeIdentity && meta.worktreeIdentity===command.worktreeIdentity && claimed?.taskId===task.taskId && claimed.inputRevision===task.inputRevision && child.pid===meta.ownerPid && owner?.pid===meta.ownerPid && !!owner.instance && owner.instance===processInstance(owner.pid) && !readRecord(cancelPath(directory,key));
+     };
+     const admit = () => valid() && journalCurrent(false);
+     if (!session || !journal || !evidenceSessionDir || !isAbsolute(evidenceSessionDir) || !valid() || !journalCurrent(true)) throw Error('research binding rejected');
+     const binding = new AbortController();
+     const refresh = () => { try { if (valid() && journalCurrent(false)) return; } catch { /* Lost live binding. */ } binding.abort(); };
+     const watch = setInterval(refresh, 50);
+     try {
+      const signal = AbortSignal.any([callSignal, binding.signal]);
+      const { text, budgetStop } = await withDurableLocalRole({
+       ...session, ...task, requestId, cwd: attached.cwd, signal, admit,
+      }, { evidenceSessionDir, journalFile: journal }, owner => read.research!(args, owner));
+      if (signal.aborted || !valid() || !journalCurrent(true)) throw Error('research binding rejected');
+      if (budgetStop) publishRecord(join(directory, `${key}.research-budget.${budgetStop.dispatchId}.json`), { ...budgetStop, ...task, requestId: command.requestId, worktreeIdentity: command.worktreeIdentity } satisfies SubmissionBudgetStop);
+      return text;
+     } finally { clearInterval(watch); }
+    }), getFleetRunMs?.(), read.dispatch && command.fleetTask && (async (args,expiresAt,meta,callSignal) => {
+     const task = command.fleetTask!;
+     const journal = command.fleetJournalFile;
+     let lastValidJournalVersion: string | undefined;
+     const journalCurrent = (readBack: boolean) => {
+      try {
+       if (!journalBindingId || !journal || attached.sessionManager.getSessionId() !== command.journalSessionId || attached.sessionManager.getSessionFile() !== journal) return false;
+       const { dev, ino, size, mtimeNs, ctimeNs } = statSync(journal, { bigint: true });
+       const version = `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+       if (!readBack && version === lastValidJournalVersion) return true;
+       if (findFleetBinding(journal, command)?.id !== journalBindingId) return false;
+       lastValidJournalVersion = version;
+       return true;
+      } catch { return false; }
+     };
+     const valid = () => {
+      const owner = readRecord<{pid:number;instance:string|null}>(join(directory, `${key}.owner.json`));
+      const claimed = meta.task as Partial<typeof task> | null;
+      return !!evidenceSessionDir && getEvidenceSessionDir?.()===evidenceSessionDir && Date.now()<expiresAt && !callSignal.aborted && dir===directory && ctx===attached && sameTask(command) && worktreeIdentity(attached.cwd)===command.worktreeIdentity && meta.worktreeIdentity===command.worktreeIdentity && claimed?.taskId===task.taskId && claimed.inputRevision===task.inputRevision && child.pid===meta.ownerPid && owner?.pid===meta.ownerPid && !!owner.instance && owner.instance===processInstance(owner.pid) && !readRecord(cancelPath(directory,key));
+     };
+     const admit = () => valid() && journalCurrent(false);
+     if (!session || !journal || !evidenceSessionDir || !isAbsolute(evidenceSessionDir) || !valid() || !journalCurrent(true)) throw Error('dispatch binding rejected');
+     const binding = new AbortController();
+     const refresh = () => { try { if (valid() && journalCurrent(false)) return; } catch { /* Lost live binding. */ } binding.abort(); };
+     const watch = setInterval(refresh, 50);
+     try {
+      const signal = AbortSignal.any([callSignal, binding.signal]);
+      const text = await withDurableLocalRole({ ...session, ...task, requestId, cwd: attached.cwd, signal, admit }, { evidenceSessionDir, journalFile: journal }, owner => read.dispatch!(args, owner));
+      if (signal.aborted || !valid() || !journalCurrent(true)) throw Error('dispatch binding rejected');
+      return text;
+     } finally { clearInterval(watch); }
+    }));
     const release = () => { lease.abort(); leases.delete(lease); };
     child.once("disconnect", release);
     child.once("close", release);
@@ -372,7 +463,36 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	});
 	let tuiTail: Promise<void> = Promise.resolve();
     let previousTuiReceipt: string | undefined;
-	return { api, recordFleetPhase(phase: FleetPhase) {
+	return { api, async withRoleCommand<T>(next: ExtensionContext, ingress: NonNullable<DurableLocalRoleContext['ingress']>, input: string, run: (read: ReturnType<SubmissionReadFactory>, owner: DurableLocalRoleCall) => Promise<T>): Promise<T> {
+		const attached = ctx, directory = dir, session = roleSession, task = getFleetTask?.();
+		const evidenceSessionDir = getEvidenceSessionDir?.();
+		if (!attached?.model || !directory || !session || !task || !grant || !persistBinding || !evidenceSessionDir || !isAbsolute(evidenceSessionDir) || next.cwd !== attached.cwd || next.sessionManager !== attached.sessionManager) throw Error('Durable command attachment unavailable');
+		const lease = new AbortController();
+		leases.add(lease);
+		let watch: NodeJS.Timeout | undefined;
+		try {
+			const binding: HubDurableCommand = {
+				requestId: randomUUID(), fleetTask: task, journalSessionId: attached.sessionManager.getSessionId(),
+				inputDigest: digest(input), worktreeIdentity: worktreeIdentity(attached.cwd), content: input,
+				instructions: '', model: { provider: attached.model.provider, modelId: attached.model.id },
+				display: false, admittedAt: Date.now(),
+			};
+			persistBinding(fleetBinding(binding));
+			const journal = attached.sessionManager.getSessionFile();
+			const anchor = journal && findFleetBinding(journal, binding)?.id;
+			if (!journal || typeof anchor !== 'string' || !anchor) throw Error('Durable command journal anchor unavailable');
+			const admit = () => {
+				try {
+					const current = getFleetTask?.();
+					return !lease.signal.aborted && dir === directory && roleSession === session && ctx?.sessionManager === attached.sessionManager &&
+						current?.taskId === task.taskId && current.inputRevision === task.inputRevision && getEvidenceSessionDir?.() === evidenceSessionDir &&
+						worktreeIdentity(attached.cwd) === binding.worktreeIdentity && attached.sessionManager.getSessionFile() === journal && findFleetBinding(journal, binding)?.id === anchor;
+				} catch { return false; }
+			};
+			watch = setInterval(() => { if (!admit()) lease.abort(); }, 50);
+			return await withDurableLocalRole({ ...session, ...task, ingress, requestId: binding.requestId, cwd: attached.cwd, signal: lease.signal, admit }, { evidenceSessionDir, journalFile: journal }, owner => run(grant(owner.signal), owner));
+		} finally { if (watch) clearInterval(watch); lease.abort(); leases.delete(lease); }
+	}, recordFleetPhase(phase: FleetPhase) {
 		const record = lastSubmission;
 		if (dir && record && sameTask(record.command)) writeFleetPhase(dir, record.key, phase);
 	}, async input(next: ExtensionContext, text: string, images?: Extract<HubDurableCommand["content"], unknown[]>): Promise<void> {

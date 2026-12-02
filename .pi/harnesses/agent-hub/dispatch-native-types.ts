@@ -295,10 +295,12 @@ export interface PreparedNativeRun extends NativeRunBase {
 	resumeAllowed: boolean;
 	replacementSystemPrompt: string;
 	runPrompt: string;
+	/** Set only after the exact inspection reviewer preparation was admitted. */
+	durableInspection?: boolean;
 }
 
 export interface NativeSpawnOutcome {
-	res: SpawnPiAgentResult;
+	res: Omit<SpawnPiAgentResult, 'lifecycle'> & { lifecycle?: SpawnPiAgentResult['lifecycle'] };
 	runBilled: number;
 	runOut: number;
 	sessionRecycled: boolean;

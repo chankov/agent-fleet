@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { constants } from "node:fs";
 
 export type WriteIsolationBackend = "auto" | "bubblewrap" | "seatbelt" | "missing";
@@ -27,6 +27,8 @@ export interface WriteIsolationRequest {
 	lockDirectories?: string[];
 	/** Existing Pi state files a child may rewrite (for example auth.json on token refresh). */
 	stateFiles?: string[];
+	/** Existing parent-owned state roots which must not overlap any child write grant. */
+	protectedStateRoots?: readonly string[];
 	command?: string;
 	args?: string[];
 	env?: Record<string, string>;
@@ -163,6 +165,49 @@ export function resolveLockDirectories(input: Pick<WriteIsolationRequest, "lockD
 	return { directories, readOnlyEntries, stateFiles };
 }
 
+function validateProtectedStateRoots(
+	roots: readonly string[], approved: ReturnType<typeof resolveApprovedPaths>, locks: ReturnType<typeof resolveLockDirectories>,
+): void {
+	if (!roots.length) return;
+	const identities = new Map<string, string>();
+	const identity = (path: string) => {
+		const cached = identities.get(path);
+		if (cached !== undefined) return cached;
+		const { dev, ino } = statSync(path, { bigint: true });
+		if (ino === 0n) throw Error('cannot identify protected state or grant path');
+		const id = `${dev}:${ino}`;
+		identities.set(path, id);
+		return id;
+	};
+	const ancestry = (path: string) => {
+		const ids = new Set<string>();
+		for (let cursor = path;; cursor = dirname(cursor)) {
+			ids.add(identity(cursor));
+			if (dirname(cursor) === cursor) return ids;
+		}
+	};
+	const grants = [...approved.files, ...approved.directories, ...locks.directories, ...locks.stateFiles];
+	const protectedPaths = roots.map(path => {
+		if (!isAbsolute(path)) throw Error('protected state root must be absolute');
+		// Do not apply lexical normalization to a path whose traversal could
+		// cross a symlink before encountering a parent component.
+		if (path.split(sep).some(part => part === '.' || part === '..')) throw Error('protected state root contains a dot segment');
+		const nativePath = realpathSync.native(path);
+		if (!statSync(nativePath).isDirectory()) throw Error('protected state root must be a directory');
+		return { id: identity(nativePath), ancestors: ancestry(nativePath) };
+	});
+	for (const emittedGrant of new Set(grants)) {
+		const nativePath = realpathSync.native(emittedGrant);
+		const id = identity(nativePath);
+		const ancestors = ancestry(nativePath);
+		// Compare directory identities, not case or Unicode spelling. Protect
+		// the root itself and future entries (SQLite sidecars and receipts).
+		if (protectedPaths.some(root => ancestors.has(root.id) || root.ancestors.has(id))) {
+			throw Error('write grant overlaps protected state root');
+		}
+	}
+}
+
 function seatbeltRegexPath(path: string): string {
 	return path.replace(/[\\^$.*+?()[\]{}|"]/g, "\\$&");
 }
@@ -210,7 +255,10 @@ export function confineNativeChild(input: WriteIsolationRequest): WriteIsolation
 	const command = input.command ?? "pi";
 	const originalArgs = [...(input.args ?? [])];
 	const cwd = resolve(input.cwd ?? process.cwd());
-	if (input.enabled !== true) return { ...base, applied: false, failClosed: false, command, args: originalArgs, cwd, env: input.env };
+	if (input.enabled !== true) {
+		if (input.protectedStateRoots?.length) return { ...base, applied: false, failClosed: true, reason: 'protected state roots require enforced write isolation', cwd };
+		return { ...base, applied: false, failClosed: false, command, args: originalArgs, cwd, env: input.env };
+	}
 
 	const platform = input.platform ?? process.platform;
 	const expected = platform === "darwin" ? "seatbelt" : platform === "linux" ? "bubblewrap" : null;
@@ -220,7 +268,11 @@ export function confineNativeChild(input: WriteIsolationRequest): WriteIsolation
 
 	let approved: { files: string[]; directories: string[] };
 	let locks: ReturnType<typeof resolveLockDirectories>;
-	try { approved = resolveApprovedPaths(input); locks = resolveLockDirectories(input); }
+	try {
+		approved = resolveApprovedPaths(input);
+		locks = resolveLockDirectories(input);
+		validateProtectedStateRoots(input.protectedStateRoots ?? [], approved, locks);
+	}
 	catch (error) { return { ...base, applied: false, failClosed: true, reason: error instanceof Error ? error.message : String(error), cwd }; }
 	if (approved.files.length === 0 && approved.directories.length === 0)
 		return { ...base, applied: false, failClosed: true, reason: "no approved writable paths; refusing sandbox launch with an empty grant set", cwd };

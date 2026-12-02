@@ -6,7 +6,7 @@ import {beginRuntimeTrace,type TraceBus} from '../lib/execution-trace.ts';
 import {realpathSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createDamageBroker,type DamageAssessmentContext,type DamageOutcome} from './damage-guard-broker.ts';
-import type {DamageSpawnRegistration} from './damage-guard-owners.ts';
+import type {DamagePhysicalLease,DamageSpawnRegistration,DurableDamageAttempt} from './damage-guard-owners.ts';
 import {damageActionHashes} from '../lib/damage-action-hash.ts';
 import {proposedPathCheck,screenDamagePayload} from '../lib/system1/payload-screen.ts';
 import {DAMAGE_GUARD_VERSION,DAMAGE_GUARD_QUESTIONS,damageVerdict} from './damage-guard-contract.ts';
@@ -29,6 +29,11 @@ import {createDamageApproval} from './damage-guard-approval.ts';
 import {requestRuntimeAsk,type RuntimeQuestion} from '../ask-user-remote/runtime-ask.ts';
 export const DAMAGE_INPUT_ENTRY='damage-guard-input',DAMAGE_DENY_ENTRY='damage-guard-denial';
 const FLEET_INPUT_ENTRY="damage-guard-fleet-input";
+// Only the broker preparation below can mark a freshly issued physical lease.
+const durableLeases=new WeakMap<DamagePhysicalLease,DurableDamageAttempt>();
+export function matchesIssuedDurableDamageLease(lease:DamagePhysicalLease,attempt:DurableDamageAttempt):boolean{
+ return durableLeases.get(lease)===attempt;
+}
 interface HubSessionOptions {fleetInstruction?():string|undefined;relay?:PermissionRelay;root:string;snapshot:ReturnType<typeof normalizeSystem1Config>;taskId():string;childAuthority?:{taskToken():unknown;admit(identity:DamageOwnerIdentity):boolean};append(type:string,data:unknown):void;entries():unknown[];canRead(path:string):boolean;selected:boolean;service?:System1Service;traceBus?:TraceBus;ask(id:string,question:RuntimeQuestion,signal:AbortSignal,action?:DamageAction):Promise<unknown>;}
 export function createDamageHubSession(options:HubSessionOptions){
  const controller=new AbortController();let revoked=false;
@@ -258,6 +263,8 @@ export function createDamageHubSession(options:HubSessionOptions){
   if(!captured.revision)throw Error('damage_input_revision_unavailable');
   return {tools,validate,open(physical){
    if(!validate()||realpathSync(physical.cwd)!==cwd||!physical.tools.length||physical.tools.some(t=>!tools.includes(t)))throw Error('damage_physical_scope_invalid');
+   const durable=physical.durableAttempt;
+   if(durable&&((durable.role!==input.ownerId&&durable.dispatchId!==input.ownerId)||!Object.isFrozen(durable)||durable.taskId!==captured.task||!durable.dispatchId||!durable.operationId||!durable.attemptId))throw Error('damage_durable_attempt_mismatch');
    // Broker registration and owner identity are synchronous and inseparable.
    const spec={owner:input.ownerId,tools:physical.tools,cwd};
    if(linked){
@@ -269,7 +276,13 @@ export function createDamageHubSession(options:HubSessionOptions){
    if(roots?.mode==='targeted'&&roots.executionRoot===cwd)checkoutScreens.set(owner,checkoutScreen(roots,owner));
    const lease={assignment,identity:owner,validate:()=>!!authority.validate(owner,physical.tools[0],cwd),revoke:()=>owners.revoke(owner)};
    input.signal?.addEventListener('abort',lease.revoke,{once:true});owner.signal.addEventListener('abort',()=>{input.signal?.removeEventListener('abort',lease.revoke);},{once:true});
-   if(!lease.validate()){lease.revoke();throw Error('damage_physical_stale');}return lease;
+   if(!lease.validate()){lease.revoke();throw Error('damage_physical_stale');}
+   if(durable){
+    Object.freeze(lease.assignment);
+    Object.freeze(lease);
+    durableLeases.set(lease,durable);
+   }
+   return lease;
   }};
  }
  let parentController=new AbortController();

@@ -1,5 +1,5 @@
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { obj, str } from "@earendil-works/pi-schema";
+import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
 
 /** The caller supplies a request-scoped live Pi capability, never a cwd or
  * filesystem reader. Without that capability the registry must omit read. */
@@ -11,4 +11,35 @@ export function createDurableReadExtension(readThroughSession: (path: string) =>
 		execute: async ({ path }) => ({ output: [{ type: "text", text: await readThroughSession(path) }] }),
 	});
 	return defineExtension({ name: "fleet-source-read", tools: [read] });
+}
+
+/** Forwards one allowlisted spawn_research call. It does not execute research itself. */
+export function createDurableResearchExtension(researchThroughSession: (args: Record<string, unknown>) => Promise<string>) {
+	const research = defineTool({
+		name: "spawn_research",
+		description: "Run the attached Fleet session's registered read-only researcher. Do not claim the result before this tool returns.",
+		parameters: obj({
+			task: str(), practices: opt(arr(str())), persona: opt(str()), model: opt(str()),
+			artifacts: opt(arr(str())), read_scope: opt(arr(str())), goal: opt(str()), expected_result: opt(str()),
+		}),
+		execute: async (args) => ({ output: [{ type: "text", text: await researchThroughSession(args) }] }),
+	});
+	return defineExtension({ name: "fleet-spawn-research", tools: [research] });
+}
+
+/** Forwards one dispatch_agent call. The registered Fleet tool owns schema checks and effects. */
+export function createDurableDispatchExtension(dispatchThroughSession: (args: Record<string, unknown>) => Promise<string>) {
+	const dispatch = defineTool({
+		name: "dispatch_agent",
+		description: "Forward one call to the attached Fleet session's registered dispatch_agent tool. Do not claim a worker started before this tool returns.",
+		parameters: obj({
+			agent: str(), task: str(), practices: opt(arr(str())), artifacts: opt(arr(str())), scope: opt(arr(str())),
+			deliverables: opt(arr(str())), scope_mode: opt(str()), watchdog: opt(bool()), review_reason: opt(str()),
+			private_config_files: opt(arr(str())), verifier_sources: opt(arr(str())), worktree: opt(str()),
+			review_head: opt(str()), review_base: opt(str()), review_mode: opt(str()), parallel: opt(bool()),
+			after: opt(arr(str())), backend: opt(str()), triage_id: opt(str()), triage_reason: opt(str()),
+		}),
+		execute: async (args) => ({ output: [{ type: "text", text: await dispatchThroughSession(args) }] }),
+	});
+	return defineExtension({ name: "fleet-dispatch-agent", tools: [dispatch] });
 }

@@ -339,3 +339,9 @@ test("unparsed tool starts do not copy the raw value into the observation", () =
 	assert.equal(JSON.stringify(observation).includes("SENTINEL_UNPARSED"), false);
 	assert.equal(m.trail().join("\n"), "[object Object] [object Object]");
 });
+
+test("worker absolute paths and relative scope share the dispatch cwd", () => {
+ const monitor = createDriftMonitor({cwd: "/work/repo", scopeGlobs: ["src/**"]});
+ assert.equal(monitor.onToolStart("edit", JSON.stringify({path: "/work/repo/src/a.ts"})), null);
+ assert.equal(monitor.onToolStart("edit", JSON.stringify({path: "../other/src/a.ts"})).rule, "scope");
+});

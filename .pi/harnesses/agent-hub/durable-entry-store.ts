@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { ModelThinkingLevel, UserMessage, Usage } from "@earendil-works/pi-ai";
 import type { UsageState } from "@earendil-works/pi-durable";
 
@@ -37,6 +37,21 @@ export function worktreeIdentity(cwd: string): string {
 	const path = realpathSync(cwd);
 	const { dev, ino } = statSync(path, { bigint: true });
 	return digest(`${path}\0${dev}\0${ino}`);
+}
+
+export function isOutsideWorktree(path: string, worktree: string): boolean {
+	const rel = relative(realpathSync(worktree), path);
+	return isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`);
+}
+
+/** Stable address used by the live Hub and passive readers. No directory creation. */
+export function durableHubStoreAddress(agentDirectory: string, checkout: string, project: string, sessionId: string) {
+	if (typeof sessionId !== 'string' || !/^[a-f0-9-]{36}$/i.test(sessionId)) throw Error('Invalid --hub-durable-session identity');
+	const agentDir = realpathSync(agentDirectory);
+	const worktree = realpathSync(checkout);
+	if (!isOutsideWorktree(agentDir, worktree)) throw Error('Durable Hub requires a Pi agent directory outside the worktree');
+	const root = join(agentDir, 'fleet-durable');
+	return { root, directory: join(root, digest(`${worktree}\0${project}\0${sessionId}`)) };
 }
 
 export function privateDirectory(path: string): void {

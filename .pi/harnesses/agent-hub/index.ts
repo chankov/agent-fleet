@@ -1,4 +1,4 @@
-import { dispatchAccess, isTrackedAccess } from "./dispatch-access.ts";
+import { dispatchAccess, isInspectionAccess, isTrackedAccess } from "./dispatch-access.ts";
 import {createCodexBootstrapControls} from './codex-bootstrap.ts';
 import {homedir} from 'node:os';
 import { privateDeclarationHash, type PrivateProofUse } from './private-config-review.ts';
@@ -28,7 +28,10 @@ import { loadProactiveConfig, isCaptureEnabled } from "./proactive-config.ts";
 import { createProactiveRuntime, createHubCapture, composeHubProactive } from "./proactive-runtime.ts";
 import type { ProactiveConfig } from "./proactive-types.ts";
 import { registerRecover, runRecoverCommand } from "./commands/recover.ts";
+import { withDurableLocalRole } from './durable-local-role-context.ts';
+import { prepareDurableContinuation, reserveDurableSuccessor } from './durable-role-attempt.ts';
 import { createRecoveryContinuation } from './recovery-continuation.ts';
+import { effectiveProcessStage } from './process-obligations.ts';
 import { registerRecoverTask } from './tools/recover-task.ts';
 import { createNoProgressGuard, processRecoveryAttempts } from "./no-progress.ts";
 import { renderNextInvocation, renderRecoverCommands } from './recover-policy.ts';
@@ -43,7 +46,8 @@ import { registerFilesystemTool, FILESYSTEM_POLICY_ROOTS_ENV } from './filesyste
 import type { AgentDef, AgentState, ResearchState } from "./types.ts";
 import { DEFAULT_OVERRIDES, parseAgentTeamOverrides, type AgentTeamOverrides } from "./config/overrides.ts";
 import { loadAgentConfiguration } from "./config/agents.ts";
-import { isResearcherRole, roleDefinitionNotice, ROLE_NAMES, type IgnoredDefinition, type RoleName } from "./config/roles.ts";
+import type { DispatchAgentParams } from './tools/context.ts';
+import { isReviewerRole, isResearcherRole, roleDefinitionNotice, ROLE_NAMES, type IgnoredDefinition, type RoleName } from "./config/roles.ts";
 import { PRACTICE_IDS } from "./config/practices.ts";
 import { abbrevThinking, displayName, extractAskUserQuestions, extractNeedsResearch, resolveDelegateExtension, resolveThinkingLevel } from "./presentation.ts";
 import { MAX_LIVE_ENTRY_CHARS, appendTimelineEvent, appendTimelineText, flushTimelineStore } from "./timeline.ts";
@@ -268,7 +272,7 @@ import { createDurableEntry, type SubmissionReadFactory } from "./durable-entry.
 export default function (extensionApi: ExtensionAPI) { return registerHub(extensionApi); }
 export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFactory, hostScript?: string, persistBinding?: (binding:unknown)=>void) {
 	const durable = process.env.AGENT_FLEET_HUB_DURABLE === "1"
-		? createDurableEntry(extensionApi, async () => { await assessHubInput(); return buildHubSystemPrompt().systemPrompt; }, grant, hostScript, () => accessTaskIdentity(), persistBinding, () => durableFleetPhase(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() })))
+		? createDurableEntry(extensionApi, async () => { await assessHubInput(); return buildHubSystemPrompt().systemPrompt; }, grant, hostScript, () => accessTaskIdentity(), persistBinding, () => durableFleetPhase(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() })), () => currentBudget().agentTurnMs, () => sessionDir)
 		: undefined;
 	const pi = durable?.api ?? extensionApi;
 	pi.registerFlag("hub-durable-session", { description: "Reattach a Durable Hub session by id", type: "string" });
@@ -338,7 +342,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	// AGENT_HUB_EXEMPTIONS_FILE env plumbing.
 	let exemptionsFile: string | null = null;
  const accessEpochs=new Map<string,string>();
- const accessTaskIdentity=()=>({taskId:noProgress.taskId(),inputRevision:crypto.createHash('sha256').update(JSON.stringify({task:hubTaskText,revision:taskTriage?.current?.revision??''})).digest('hex')});
+ const accessTaskIdentity=()=>({taskId:noProgress.taskId(),inputRevision:crypto.createHash('sha256').update(JSON.stringify({task:hubTaskText ?? restoredTaskInput,revision:taskTriage?.current?.revision??''})).digest('hex')});
 	const accessApprovalRouter = createAccessApprovalRouter({
   relay:permissionRelay,appendPermissionLog:entry=>pi.appendEntry('damage-permission-decision',entry),taskIdentity:accessTaskIdentity,currentChild:request=>accessEpochs.get(request.agent)===request.accessEpoch&&agentStates.get(request.agent)?.status==='running',
 		traceBus: pi.events,
@@ -1250,8 +1254,9 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		},
 	});
 
- const continueTask = createRecoveryContinuation({
-  guard: noProgress, research: toolCtx.executeRecoveryResearch, execute: toolCtx.executeDispatchAgent,
+ const runContinuation = createRecoveryContinuation({
+  guard: noProgress,
+  research: toolCtx.executeRecoveryResearch, execute: toolCtx.executeDispatchAgent,
   sessionDir: () => sessionDir,
   // A recorded parallel instance (builder--p2) does not survive a restart; re-create it
   // from its base persona so the continuation keeps the original executor identity.
@@ -1276,6 +1281,38 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
    endWait: (id, sameTask) => { const wait = executionHistory.endAskUser(id, Date.now()); if (sameTask && wait > 0) taskClock = addTaskClockWait(taskClock, wait); },
   }),
  });
+ // Both the slash command and the registered tool enter here. Even when the
+ // saved specialist is a peer, continuation first needs a local researcher.
+ const continueTask: typeof runContinuation = async (id, request, signal, onUpdate, ctx) => {
+  if (!durable) return runContinuation(id, request, signal, onUpdate, ctx);
+  const refuse = (reason: string, text: string) => ({
+   content: [{ type: 'text' as const, text: 'Durable local continuation refused: ' + text }],
+   details: { status: 'recovery_refused', reason, started: false, exitCode: 1 },
+  });
+  const basis = noProgress.continuationBasis(request.operationId, request.attemptId);
+  const invocation = basis && noProgress.invocation(request.operationId, basis.attemptId);
+  if (!basis || !noProgress.canContinue(request.operationId, request.attemptId) || invocation?.tool !== 'dispatch_agent' || !('agent' in invocation.params) ||
+      !isReviewerRole(normalizeAgentInput(invocation.params.agent)) || invocation.params.backend === 'coms')
+   return refuse('durable_recovery_owner_unavailable', 'no live recovery owner for the original native inspection.');
+  try {
+   return await durable.withRoleCommand(ctx, 'recovery', JSON.stringify(['af-recover', request.operationId, request.attemptId]), async (read, owner) => {
+    const { researchResult, dispatchResult } = read;
+    if (!researchResult || !dispatchResult) return refuse('durable_recovery_owner_unavailable', 'guarded tools unavailable.');
+    const predecessor = { ...owner, operationId: request.operationId, attemptId: basis.attemptId, dispatchId: basis.dispatchId, role: 'reviewer' as const };
+    const disposition = prepareDurableContinuation(predecessor, request.attemptId);
+    if (disposition === 'successor_reserved') return refuse('successor_reserved', 'another attachment already reserved this continuation. Inspect the successor before retrying.');
+    if (disposition !== 'retired') return refuse('durable_predecessor_' + disposition, disposition === 'claimed' ? 'the predecessor was already claimed; effects may exist.' : 'the predecessor binding could not be verified.');
+    const lifetime = signal ? AbortSignal.any([signal, owner.signal]) : owner.signal;
+    const context = { ...owner, signal: lifetime };
+    return runContinuation(id, request, lifetime, onUpdate, ctx, {
+     research: async (_id, params) => withDurableLocalRole(context, owner.stateLocations(), async child =>
+      (await researchResult({ ...params }, child)).result),
+     execute: async (_id, params) => withDurableLocalRole(context, owner.stateLocations(), async child =>
+      (await dispatchResult({ ...params }, child, () => reserveDurableSuccessor(predecessor, request.attemptId, owner.requestId))).result),
+    });
+   });
+  } catch { return refuse('durable_recovery_owner_unavailable', 'live command attachment unavailable.'); }
+ };
  registerRecoverTask(pi, continueTask);
 	function triageInput(task: string, scope: string[], language: string, domain: string): TriageInput {
   const candidates = [...agentStates.values()].map(s => {
@@ -1363,12 +1400,53 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		getAgents: () => agentStates, displayName, modelWorkBlocked: () => false,
 		cancelWait: (state, kind) => cancelLocalWaitOnly({ abort: state.comsAbort, monitorBridge, monitorKey: monitorKeyForAgent(state.def.name, state.dispatchId ?? state.runCount), event: { kind } }),
 		cancelOwned: state => { fenceOperatorCancel(state); cancelLocalOwnedProcess({ process: state.proc, monitorBridge, monitorKey: monitorKeyForAgent(state.def.name, state.dispatchId ?? state.runCount), treeKill: killPiTree }); },
-		restartSpecialist: async (state: AgentState, ctx) => {
+		restartSpecialist: async (state: AgentState, ctx, ingress) => {
    if(state.resumeContract?.worktreeId){
     ctx.ui.notify("Restart this worktree review through dispatch_agent with the original checkout and commit range.", "warning");
     return;
    }
 			const key = state.def.name.toLowerCase();
+			const peerRestart = () => {
+				const access = dispatchAccess(state.def);
+				if (!mayRouteToComs(key) || (access.writable === false && !isInspectionAccess(access)) ||
+					isolatedWriterAgents.has(key) || effectiveProcessStage(processState, 'confirmation')) return undefined;
+				const route = resolveDispatchBackend({ agentName: key, policy: dispatchPolicy, livePeerNames: peersInScope().map(peer => peer.name) });
+				// Pin a live peer: disappearance or a later peer gate must not fall through
+				// to an unowned Legacy child. The peer-required wait already has no fallback.
+				return route.backend === 'coms' ? 'coms' as const : route.backend === 'await-coms' ? 'auto' as const : undefined;
+			};
+			const refuseLocalRestart = () => ctx.ui.notify('Durable local restart refused: no live command owner is bound to a new worker attempt. No local restart started.', 'warning');
+			let backend: 'auto' | 'coms' = 'auto';
+			if (durable) {
+				if (state.proc || (state.status === 'running' && state.lastBackend !== 'coms')) { refuseLocalRestart(); return; }
+				const peer = peerRestart();
+				if (!peer) {
+					const dispatchId = state.dispatchId;
+					const operation = dispatchId ? noProgress.byDispatch(dispatchId) : undefined;
+					const latest = operation?.attempts.at(-1);
+					const invocation = operation && latest ? noProgress.invocation(operation.operationId, latest.attemptId) : undefined;
+					const params = invocation?.tool === 'dispatch_agent' ? invocation.params as DispatchAgentParams : undefined;
+					if (ingress !== 'slash' || !operation || operation.abandoned || operation.taskId !== noProgress.taskId() ||
+						!latest || !latest.completed || latest.category || latest.dispatchId !== dispatchId ||
+						state.status === 'running' || state.proc || state.comsAbort || state.lastBackend !== 'native' ||
+						!params || params.backend !== 'native' || normalizeAgentInput(params.agent) !== key || !isReviewerRole(key) ||
+						!isInspectionAccess(dispatchAccess(state.def, params.review_mode))) { refuseLocalRestart(); return; }
+					try {
+						const outcome = await durable.withRoleCommand(ctx, 'inspection-restart', JSON.stringify(['af-agents-restart', key, operation.operationId, latest.attemptId]), async (read, owner) => {
+							if (!read.dispatchResult) throw Error('Guarded dispatch unavailable');
+							return read.dispatchResult({ ...params }, owner, () => {
+								const current = noProgress.inspect(operation.operationId);
+								const attempt = current?.attempts.at(-1);
+								return agentStates.get(key) === state && state.dispatchId === dispatchId && state.status !== 'running' && !state.proc && !state.comsAbort &&
+									!!current && !current.abandoned && attempt?.attemptId === latest.attemptId && !!attempt.completed && !attempt.category && !peerRestart();
+							});
+						});
+						ctx.ui.notify(outcome.result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n'), outcome.isError ? 'warning' : 'info');
+					} catch { refuseLocalRestart(); }
+					return;
+				}
+				backend = peer;
+			}
 			const restartingOwnChild = !!state.proc && state.status === "running";
 			if (state.lastBackend === "coms" && (state.comsAbort || [...activeWriters.values()].some(writer => writer.agent.toLowerCase() === key))) {
 				ctx.ui.notify("Wait for the peer's terminal reply before restarting this dispatch.", "warning");
@@ -1383,6 +1461,11 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 				else await cancelLocalWaitOnly({ abort: state.comsAbort, monitorBridge, monitorKey: monitorKeyForAgent(state.def.name, state.dispatchId ?? state.runCount), event: { kind: "restart" } });
 				await terminated;
 			}
+			if (durable && backend === 'auto') {
+				const peer = peerRestart();
+				if (!peer) { refuseLocalRestart(); return; }
+				backend = peer;
+			}
 			const access = { ...dispatchAccess(state.def), comsWriter: mayRouteToComs(key) };
 			const needsWriter = isTrackedAccess(access) || access.comsWriter;
 			const otherWriter = [...activeWriters.values()].some(writer => !(restartingOwnChild && writer.agent.toLowerCase() === key));
@@ -1393,7 +1476,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			const release = needsWriter ? reserveUnisolatedWriter(key) : undefined;
 			try {
 				state.sessionFile = null;
-				const result = await dispatchAgent(state.def.name, state.task, ctx, [], state.lastScope ?? state.resumeContract?.scope ?? [], undefined, "auto", false, undefined, [], access);
+				const result = await dispatchAgent(state.def.name, state.task, ctx, [], state.lastScope ?? state.resumeContract?.scope ?? [], undefined, backend, false, undefined, [], access);
 				pi.sendMessage({ customType: "agent-restart-result", content: `[${displayName(state.def.name)}] restarted by operator and ${result.exitCode === 0 ? "completed" : "failed"} in ${Math.round(result.elapsed / 1000)}s.`, display: true }, { deliverAs: "followUp", triggerTurn: true });
 			} finally { release?.(); }
 		},

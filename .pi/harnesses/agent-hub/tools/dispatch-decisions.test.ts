@@ -1084,3 +1084,18 @@ test("the main Hub owns a reviewer in a linked checkout and revalidates its proo
  assert.equal(stageRevisionCurrent(restored.review,current,restored.changedFiles),false);
  assert.equal(readFileSync(join(f.cwd,'a.ts'),'utf8'),'unrelated draft\n');
 });
+
+test("wide acceptance review routes a current failed integration check back to implementation", async t => {
+ const {cwd, d} = await gitDiagnosticsFixture(t);
+ const state = applyProcessClassification(createProcessState(), {risk:"low", scope:"wide", reason:"integration"}).state;
+ const revision = revisionOf(cwd, []);
+ d.state.getProcessState = () => noteProcessStage(state, "acceptance", {revision, evidenceRef:"check", changedFiles:["src/api.ts","README.md"]});
+ d.state.getAssertions = () => [{id:"A1", tag:"test", text:"Exercise normal ingress", source:"plan", testCommand:"npm test", status:"failed", evidenceTaskId:d.noProgress.taskId(), evidenceRevision:revision}];
+ d._agents.set("reviewer", {def:{name:"reviewer",tools:"read"},runCount:0,lastBackend:"native"});
+ const run = createDispatchExecutor(d as any);
+ const review = () => run("review", {agent:"reviewer", practices:["independent-review"], task:"Inspect integration", scope:["src/api.ts"]}, undefined, undefined, {cwd} as any);
+ assert.equal((await review()).details.reason, "review_blocked_by_failed_check");
+ writeFileSync(join(cwd,"src/api.ts"),"export const value = 2;");
+ assert.equal(d._task(), 0);
+ assert.notEqual((await review()).details.reason, "review_blocked_by_failed_check");
+});

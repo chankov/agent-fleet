@@ -32,6 +32,17 @@ interface Failure {
 	userInterrupt?: boolean;
 }
 interface Ticket { allowed: boolean; key: string; executorKey: string; scope: string[]; generation: object; id: object; operationId?: string; attemptId?: string; failure?: Failure; continuation?: { report: string; reportRef: string }; refusal?: "busy" | "recovery" | "unterminated" | "restore" | "continuation"; }
+
+export interface LiveRecoveryAttempt {
+	readonly taskId: string;
+	readonly operationId: string;
+	readonly attemptId: string;
+	readonly toolCallId: string;
+	/** Bind the actual Fleet dispatch before its first effect; never grants permission. */
+	bindDispatch(dispatchId: string): boolean;
+}
+const liveRecoveryAttempt = new AsyncLocalStorage<LiveRecoveryAttempt>();
+export const currentRecoveryAttempt = () => liveRecoveryAttempt.getStore();
 interface RecordedFailure { fingerprint: string; failure: Failure; authorized: boolean; }
 
 export const RECOVER_ENTRY = 'agent-hub-recover-event';
@@ -156,6 +167,7 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
 	const pending = new Map<string, object>();
 	const pendingExecutors = new Map<string, object>();
 	const pendingLineages = new Map<string, { operationId: string; attemptId: string }>();
+	const liveDispatch = new WeakMap<object, string>();
 	const failures = new Map<string, RecordedFailure>();
 	const heldFences = new Map<string, RecordedFailure>();
     const dispatchEvidence = new Map<string, DispatchEvidence>();
@@ -256,6 +268,16 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
 			ownedAttempts.add(id);
 			return { allowed: true, key, executorKey, scope, generation, id, ...lineage, ...(continuing && permit ? { continuation: { report: permit.report, reportRef: permit.reportRef } } : {}) };
 		},
+		bindLiveDispatch(ticket: Ticket, dispatchId: string): boolean {
+			if (!ticket.allowed || ticket.generation !== generation || pending.get(ticket.key) !== ticket.id || pendingExecutors.get(ticket.executorKey) !== ticket.id || !ticket.operationId || !ticket.attemptId) return false;
+			const id = recovery.inspect(ticket.operationId)?.attempts.at(-1);
+			if (id?.attemptId !== ticket.attemptId) return false;
+			const bound = liveDispatch.get(ticket.id);
+			if (bound) return bound === dispatchId;
+			if (!recovery.bindDispatch(ticket.operationId, ticket.attemptId, dispatchId)) return false;
+			liveDispatch.set(ticket.id, dispatchId);
+			return true;
+		},
 		finish(ticket: Ticket, fingerprint: string, failure?: Failure) {
 			ownedAttempts.delete(ticket.id);
 			if (!ticket.allowed || ticket.generation !== generation || pending.get(ticket.key) !== ticket.id || pendingExecutors.get(ticket.executorKey) !== ticket.id) return;
@@ -265,7 +287,9 @@ export function createNoProgressGuard(persist?: (type: string, data: unknown) =>
 			const held = heldFences.get(ticket.key);
 			heldFences.delete(ticket.key);
 			if (failure && ticket.operationId && ticket.attemptId) {
-				recovery.bindDispatch(ticket.operationId, ticket.attemptId, failure.dispatchId);
+				const bound = liveDispatch.get(ticket.id);
+				if (bound) failure = { ...failure, dispatchId: bound };
+				else recovery.bindDispatch(ticket.operationId, ticket.attemptId, failure.dispatchId);
 				recovery.fail(ticket.operationId, ticket.attemptId, failure.category);
 			} else if (!failure && ticket.operationId && ticket.attemptId) recovery.complete(ticket.operationId, ticket.attemptId);
 			const attempts = ticket.operationId ? recovery.inspect(ticket.operationId)?.attempts : undefined;
@@ -827,7 +851,11 @@ export function withNoProgress<P extends DispatchAgentParams | SpawnResearchPara
 		let failure: Failure | undefined;
 		let result: any;
 		try {
-			result = await execute(id, params, signal, onUpdate, ctx);
+			const { operationId, attemptId } = ticket;
+			result = operationId && attemptId ? await liveRecoveryAttempt.run(Object.freeze({
+				taskId: d.noProgress.taskId(), operationId, attemptId, toolCallId: id,
+				bindDispatch: (dispatchId: string) => d.noProgress.bindLiveDispatch(ticket, dispatchId),
+			}), () => execute(id, params, signal, onUpdate, ctx)) : await execute(id, params, signal, onUpdate, ctx);
 			const details = result.details as any;
 			const category = recoveryCategoryFromDetails(details);
 			// A busy refusal never started work, so it must not become no-progress history.

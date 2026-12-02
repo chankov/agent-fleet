@@ -5,11 +5,16 @@ import {isDeepStrictEqual} from 'node:util';
 import {validDamageAssignment, type DamageAssignment} from './damage-guard-broker.ts';
 import {DAMAGE_ASSIGNMENT_ENV} from '../lib/damage-guard-port.ts';
 
+/** In-process correlation only; supplying these values does not authorize a lease. */
+export type DurableDamageAttempt = Readonly<{
+ role:'researcher'|'reviewer';taskId:string;dispatchId:string;operationId:string;attemptId:string;
+}>;
+
 /** Trusted parent factory. Each open owns partial-registration cleanup on failure. */
 export interface DamageSpawnRegistration {
  tools: readonly string[];
  validate(): boolean;
- open(physical: {tools: readonly string[];cwd: string}): DamagePhysicalLease | Promise<DamagePhysicalLease>;
+ open(physical: {tools: readonly string[];cwd: string;durableAttempt?:DurableDamageAttempt}): DamagePhysicalLease | Promise<DamagePhysicalLease>;
 }
 export interface DamagePhysicalLease {
  assignment: DamageAssignment;

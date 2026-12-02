@@ -19,7 +19,7 @@ test("native diagnostic details survive the tool boundary and full failure artif
 	d.state.getSessionDir = () => dir;
 	d.artifacts = createAssertionsArtifactsContext({ getAssertions: () => [], getSessionDir: () => dir, getRunHistoryKeep: () => 2, setStatus() {} });
 	const diagnostics = { reason: "assistant_error", assistantError: "SYNTHETIC: provider failed", stderr: "stderr beginning " + "x".repeat(4000) + " end", modelUsed: "actual/model", toolCallsStarted: 0, termination: null, processExitCode: 1 };
-	d.dispatchAgent = async () => ({ output: "Agent failed", exitCode: 1, elapsed: 1, dispatchId: "diagnostic-run-1", transcriptPath: join(dir, "transcript.jsonl"), diagnostics });
+	d.dispatchAgent = async () => ({ output: "Agent failed", exitCode: 1, elapsed: 1, dispatchId: "diagnostic-run-1", transcriptPath: join(dir, "transcript.jsonl"), diagnostics, runtimeTests: [{command:"first-check", exitCode:0},{command:"failed-check",exitCode:1},{command:"interrupted-check",exitCode:null}] });
 	const result = await createDispatchExecutor(d as any)("call", { agent: "editor", task: "bounded task", scope: ["src/*.ts"] }, undefined, undefined, { cwd: dir } as any);
 	const details = result.details as any;
 	assert.deepEqual(details.diagnostics, diagnostics);
@@ -28,6 +28,9 @@ test("native diagnostic details survive the tool boundary and full failure artif
 	const body = readFileSync(details.failurePath, "utf8");
 	assert.ok(body.includes(diagnostics.stderr), "artifact preserves complete stderr, not only the display tail");
 	assert.ok(body.includes(diagnostics.assistantError));
+ const metadata = JSON.parse(body.split("```json\n")[1].split("\n```")[0]);
+ assert.equal(metadata.lastSuccessfulCheck, "first-check");
+ assert.equal(metadata.firstUnsuccessfulCheck.command, "failed-check");
 	assert.ok(body.includes("diagnostic-run-1")); assert.ok(body.includes("bounded task")); assert.ok(body.includes("src/*.ts"));
 	assert.ok(details.failurePath.includes("diagnostic-run-1"));
 });

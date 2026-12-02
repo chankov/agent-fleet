@@ -32,6 +32,9 @@ import { contextOverflowDiagnostic, shouldRecycleSession } from "./run-budget.js
 import { estimatePromptTokens, resolveContextWindow, shouldRecycleBeforeSpawn } from "./context-window.js";
 import { quarantineIfUnusable } from "./session-health.js";
 import { requireSafetyHarness } from "./safety-routing.ts";
+import { currentDurableLocalRole } from "./durable-local-role-context.ts";
+import { currentRecoveryAttempt } from "./no-progress.ts";
+import { selectDurableInspectionReviewer } from "./dispatch-native-spawn.ts";
 import { buildSpecialistContextManifest, nativeSpecialistSystemPrompt } from "../lib/context-budget-child-prompt.ts";
 import { extractAssertionIds } from "./return-contract.js";
 import type { NativeDispatchResult, NativeRunBase, PreparedNativeRun } from "./dispatch-native-types.ts";
@@ -257,10 +260,24 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 	const wantThinking = thinkingLevel !== "off";
 	extensions.push(fileURLToPath(new URL("./specialist-result.ts", import.meta.url)));
  effectiveTools = [...new Set([...effectiveTools.split(",").filter(Boolean), "submit_result"])].join(",");
+	const durableOwner = currentDurableLocalRole();
+	let durableInspection = false;
+	if (durableOwner) {
+		const recovery = currentRecoveryAttempt();
+		const bound = recovery?.taskId === durableOwner.taskId && recovery.toolCallId === durableOwner.toolCallId && recovery.bindDispatch(base.dispatchId);
+		if (!bound) return { ...await base.finishRun('durable_reviewer_binding_unavailable: physical dispatch id was not bound to the reserved operation before effects. Nothing started.', 1), lifecycle: { launched: false, closeSeen: false } };
+		const selected = selectDurableInspectionReviewer({
+			role: personaKey, inspection, linked: linkedReview, queued: false,
+			tools: effectiveTools.split(',').filter(Boolean), extensions,
+			boundedOutput: Boolean(boundedOutput), filesystem: Boolean(deterministicTools), delegated: delegationActive,
+		});
+		if (selected !== 'durable') return { ...await base.finishRun(selected.fence, 1), lifecycle: { launched: false, closeSeen: false } };
+		durableInspection = true;
+	}
  let runPrompt = deps.appendDeclaredScope(deps.appendInputArtifacts(task, inputArtifacts), scopeGlobs) + "\n\n" + SPECIALIST_RESULT_INSTRUCTION;
 	let writeIsolation: WriteIsolationRequest | undefined;
 	let writeIsolationPolicy;
-	if (assist['write-isolation'] || activeCheck) {
+	if (assist['write-isolation'] || activeCheck || durableInspection) {
 		const artifactRoot = safePathWithin(base.sessionDir, "artifacts");
 		const tempRoot = safePathWithin(base.evidenceDir, "runtime-tmp");
 		mkdirSync(artifactRoot, { recursive: true, mode: 0o700 });
@@ -360,5 +377,6 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 		resumeAllowed,
 		replacementSystemPrompt,
 		runPrompt,
+		durableInspection,
 	};
 }

@@ -15,6 +15,7 @@ Wait for an explicit human answer before dependent work. Silence is not approval
 export function dispatchFragment(fleetActive: boolean): string {
 	if (!fleetActive) return "";
 	return `- Missing repository facts are not ambiguities: use \`spawn_research\` or listed \`filesystem\` stat/inventory/excerpt/readback. Choose a research helper when it adds value, not merely because the file is large. Never invent constraints. ${ORCHESTRATOR_CLARIFICATION}
+- For a routing or integration criterion, probe the real entry point first. Record the selected worker and observable result. After a focused fix or preliminary review, return to that probe. A failing probe calls for implementation; an unchanged blocker calls for a concise handoff. Once functional checks pass, request one independent review covering the integrated changed scope.
 - Reuse completed independent review of unchanged scope and requirements. A new review focus needs an explicit review_reason; rewording alone is not a reason for another auditor. Older results become references to exact originals; retrieve them when details matter. Requirements stay in the current task capsule.
 - Planning and plan review are optional at every size and risk: follow an existing plan directly, and never start a planning/review pipeline merely because the task is wide, high-risk or lacks a plan.
 - Trivial/small refuses architecture and security-review assignments without charging. Use the working assignment, or raise tier with an honest reason first. Never repeat an unchanged refusal.

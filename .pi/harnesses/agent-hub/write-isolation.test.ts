@@ -76,6 +76,89 @@ test("T6c rejects globs, escaping paths, missing and mismatched backends without
 	assert.equal(mismatched.failClosed, true);
 });
 
+test('protected state roots refuse disabled isolation and overlapping grants before launch', () => {
+	const root = fixture();
+	const state = join(root, 'runtime', 'fleet-state');
+	mkdirSync(state);
+	const database = join(state, 'worker.sqlite');
+	writeFileSync(database, 'fixture');
+	const alias = join(root, 'state-alias');
+	symlinkSync(state, alias);
+	const ambiguous = `${alias}/..`;
+	assert.equal(realpathSync.native(ambiguous), realpathSync.native(join(root, 'runtime')));
+	for (const platform of ['darwin', 'linux'] as const) {
+		const base = { enabled: true, cwd: root, platform, backendPath: '/fixture/sandbox', allowlist: ['allowed.txt'], protectedStateRoots: [state] };
+		for (const grants of [
+			{ allowlist: ['runtime/'] },
+			{ runtimePaths: [database] },
+			{ artifactPaths: [state] },
+			{ tempPaths: [alias] },
+			{ lockDirectories: [join(root, 'runtime')] },
+			{ stateFiles: [database] },
+		]) {
+			const refused = confineNativeChild({ ...base, ...grants });
+			assert.equal(refused.applied, false);
+			assert.equal(refused.failClosed, true);
+			assert.equal(refused.command, undefined);
+			assert.equal(refused.reason, 'write grant overlaps protected state root');
+		}
+		const traversal = confineNativeChild({ ...base, protectedStateRoots: [ambiguous] });
+		assert.equal(traversal.reason, 'protected state root contains a dot segment');
+		assert.equal(traversal.failClosed, true);
+		assert.equal(traversal.command, undefined);
+		const disabled = confineNativeChild({ ...base, enabled: false });
+		assert.equal(disabled.failClosed, true);
+		assert.equal(disabled.command, undefined);
+		for (const invalid of ['fleet-state', database, join(root, 'missing')]) {
+			const refused = confineNativeChild({ ...base, protectedStateRoots: [invalid] });
+			assert.equal(refused.failClosed, true);
+			assert.equal(refused.command, undefined);
+		}
+		const disjoint = confineNativeChild({ ...base, protectedStateRoots: [alias], runtimePaths: [join(root, 'artifacts')] });
+		assert.equal(disjoint.applied, true, disjoint.reason);
+		assert.deepEqual(disjoint.writableDirectories, [realpathSync(join(root, 'artifacts'))]);
+	}
+});
+
+test('protected state ancestry checks accept filesystem spelling equivalence', t => {
+	const root = fixture();
+	const state = join(root, 'runtime', 'ParentState');
+	mkdirSync(state);
+	writeFileSync(join(state, 'worker.sqlite'), 'fixture');
+	const alternate = join(root, 'runtime', 'parentstate');
+	if (!existsSync(alternate)) return t.skip('fixture filesystem is case-sensitive');
+	const base = { enabled: true, cwd: root, platform: 'darwin' as const, backendPath: '/fixture/sandbox', allowlist: ['allowed.txt'], protectedStateRoots: [alternate] };
+	for (const runtimePaths of [[join(state, 'worker.sqlite')], [join(root, 'runtime')], [state]]) {
+		const refused = confineNativeChild({ ...base, runtimePaths });
+		assert.equal(refused.reason, 'write grant overlaps protected state root');
+		assert.equal(refused.failClosed, true);
+		assert.equal(refused.command, undefined);
+	}
+	const disjoint = confineNativeChild({ ...base, artifactPaths: [join(root, 'artifacts')] });
+	assert.equal(disjoint.applied, true, disjoint.reason);
+});
+
+test('enforced sandbox keeps protected state contents and directory read-only', { skip: !(process.platform === 'darwin' || hasLinuxSandbox) }, () => {
+	const root = fixture();
+	const state = join(root, 'blocked-dir');
+	writeFileSync(join(state, 'worker.sqlite'), 'parent checkpoint');
+	writeFileSync(join(state, 'receipt.json'), 'parent receipt');
+	const script = [
+		'printf permitted > allowed.txt || exit 40',
+		'(printf modified > blocked-dir/worker.sqlite) 2>/dev/null && exit 41',
+		'(printf sidecar > blocked-dir/worker.sqlite-wal) 2>/dev/null && exit 42',
+		'mv blocked-dir/receipt.json blocked-dir/replaced.json 2>/dev/null && exit 43',
+		'mv blocked-dir blocked-dir-replaced 2>/dev/null && exit 44',
+		'exit 0',
+	].join('; ');
+	const result = runLaunch(shellLaunch(root, script, { protectedStateRoots: [state] }));
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(readFileSync(join(root, 'allowed.txt'), 'utf8'), 'permitted');
+	assert.equal(readFileSync(join(state, 'worker.sqlite'), 'utf8'), 'parent checkpoint');
+	assert.equal(readFileSync(join(state, 'receipt.json'), 'utf8'), 'parent receipt');
+	assert.equal(existsSync(join(state, 'worker.sqlite-wal')), false);
+});
+
 test("T6c policy is whole-process, direct-write, damage-control overlay and never rollback", () => {
 	const policy = policyFor({ allowlist: ["src/allowed.ts"], runtimePaths: [".pi/runtime"], artifactPaths: [".pi/artifacts"] });
 	assert.equal(policy.mechanism, process.platform === "darwin" ? "seatbelt" : "bubblewrap");

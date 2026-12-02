@@ -9,8 +9,8 @@ import { AssistantEntry, CompactionEntry, Harness, createRegistry } from "@earen
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { cancelPath, stoppedPath, findFleetBinding, claimGeneration, processInstance, admissionPath, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
-import { createDurableReadExtension } from "./durable-entry-tools.ts";
-import { requestSubmissionRead } from "./durable-read-channel.ts";
+import { createDurableDispatchExtension, createDurableReadExtension, createDurableResearchExtension } from "./durable-entry-tools.ts";
+import { requestSubmissionDispatch, requestSubmissionRead, requestSubmissionResearch } from "./durable-read-channel.ts";
 
 async function run(dir: string, key: string): Promise<void> {
 	process.umask(0o077);
@@ -66,15 +66,47 @@ async function run(dir: string, key: string): Promise<void> {
 			return;
 		}
 		const registry = createRegistry();
-		const read = process.connected && process.send && !command.compact ? createDurableReadExtension(async path => {
+		const live = process.connected && process.send && !command.compact;
+		const read = live ? createDurableReadExtension(async path => {
 			if (cancelled()) throw Error("Durable request cancelled");
 			const text = await requestSubmissionRead(key, path);
 			if (cancelled()) throw Error("Durable request cancelled");
 			return text;
 		}) : undefined;
+		const research = live && command.fleetTask ? createDurableResearchExtension(async args => {
+			if (cancelled()) throw Error("Durable request cancelled");
+			const text = await requestSubmissionResearch(key, args, { task: command.fleetTask ?? null, worktreeIdentity: command.worktreeIdentity, ownerPid: process.pid });
+			if (cancelled()) throw Error("Durable request cancelled");
+			return text;
+		}) : undefined;
+		const dispatch = live && command.fleetTask ? createDurableDispatchExtension(async args => {
+			if (cancelled()) throw Error("Durable request cancelled");
+			const text = await requestSubmissionDispatch(key, args, { task: command.fleetTask ?? null, worktreeIdentity: command.worktreeIdentity, ownerPid: process.pid });
+			if (cancelled()) throw Error("Durable request cancelled");
+			return text;
+		}) : undefined;
 		if (read) registry.install(read);
+		if (research) registry.install(research);
+		if (dispatch) registry.install(dispatch);
+		const modelLifetime = new AbortController();
+		// Fleet can revoke an in-flight tool and reply before the host's next
+		// cancellation poll. Check the same marker at provider ingress so
+		// Durable cannot spend a new model turn processing that rejected tool.
+		const requestModels = new Proxy(models, {
+			get(target, key) {
+				if (key === 'streamSimple' || key === 'completeSimple') return (...args: Parameters<ModelRuntime['streamSimple']>) => {
+					if (cancelled()) modelLifetime.abort(Error('Durable request cancelled'));
+					modelLifetime.signal.throwIfAborted();
+					const [model, input, options] = args;
+					const signal = options?.signal ? AbortSignal.any([options.signal, modelLifetime.signal]) : modelLifetime.signal;
+					return target[key](model, input, { ...options, signal });
+				};
+				const member = Reflect.get(target, key, target);
+				return typeof member === 'function' ? member.bind(target) : member;
+			},
+		});
 		const harness = await Harness.open(await openNodeSqliteStorage(join(dir, "conversation.sqlite")), {
-			models, registry, settings: { retry: { maxRetries: 0 } },
+			models: requestModels, registry, settings: { retry: { maxRetries: 0 } },
 		}, context);
 		let result: HubDurableReceipt;
 		let monitor: NodeJS.Timeout | undefined;
@@ -83,15 +115,16 @@ async function run(dir: string, key: string): Promise<void> {
 			const root = await harness.root(context);
 			await root.configure({
 				cwd: process.cwd(), model: command.model, thinkingLevel: command.thinkingLevel,
-				instructions: command.instructions, extensions: read ? [read] : [], maxTurns: 2,
+				instructions: command.instructions, extensions: [read, research, dispatch].flatMap(extension => extension ? [extension] : []),
 				compaction: { ...SettingsManager.create(process.cwd(), getAgentDir()).getCompactionSettings({ provider: command.model.provider, id: command.model.modelId }), ...command.compact, backgroundTokens: 0 },
 			}, context);
 			// Only the current owner can ask the scheduler to stop. Never open a
 			// harness to cancel an interrupted owner: that could replay an effect.
 			monitor = setInterval(() => {
 				if (cancelled() && !stopping) {
-					if (process.connected) process.disconnect?.();
+					modelLifetime.abort(Error('Durable request cancelled'));
 					stopping = root.abort(context);
+					if (process.connected) process.disconnect?.();
 					void stopping.catch(() => {}); // Await and propagate before confirming stop.
 				}
 			}, 50);

@@ -1,5 +1,6 @@
 import { resultFromToolEvent, SPECIALIST_EVIDENCE_FILE_ENV } from "./specialist-result-receipt.ts";
 import type { SpecialistResult } from "./specialist-result.ts";
+import { admittedPilotRole, admittedReadOnlyCatalog, createInheritedRoleToolChannel, leasedRoleTools, type DurableRoleToolChannel } from './durable-role-protocol.ts';
 import { createContextContinuityBroker } from './context-continuity-broker.ts';
 import { openContextOwner, revokeContextOwner } from './context-continuity-owners.ts';
 import { CONTEXT_CHANNEL_ENV, parseContextChannel } from './context-continuity-client.ts';
@@ -16,7 +17,10 @@ import { join,resolve } from 'node:path';
 import { sessionRootsFromEnv,sessionGitEnv } from '../lib/workspace-context.ts';
 import { readDamagePolicy } from '../lib/damage-policy.ts';
 import { resourceClosureGaps } from '../lib/resource-closure.js';
-import { damageAssignmentEnv, type DamagePhysicalLease, type DamageSpawnRegistration } from './damage-guard-owners.ts';
+import { damageAssignmentEnv, type DamagePhysicalLease, type DamageSpawnRegistration, type DurableDamageAttempt } from './damage-guard-owners.ts';
+import { matchesIssuedDurableDamageLease } from './damage-guard-hub.ts';
+import { admitDurableRoleExtensions } from './safety-routing.ts';
+import { validateBoundAssertionIds } from './return-contract.js';
 import { SYSTEM1_API_KEY_ENV } from "../lib/system1/config.js";
 import { confineNativeChild, type WriteIsolationRequest, type WriteIsolationResult } from "./write-isolation.ts";
 /**
@@ -119,6 +123,23 @@ export interface SpawnPiAgentOptions {
 	turnDeadlineMs?: number | null;
 	/** Opt-in T5 transport bound; complete original output is retained under this directory. */
 	boundedOutputDir?: string;
+	/**
+	 * Fixture-only. Parent Durable owns the model loop; this launch is only the
+	 * guarded tool process. Absent means the existing Pi model launch.
+	 */
+	durableRoleTool?: {
+		storeDir: string;
+		role?: 'researcher' | 'reviewer';
+		catalog?: readonly string[];
+		/** Reviewer-only. Does not add a Damage Control tool or a file grant. */
+		pilotResultAssertionIds?: readonly string[];
+		/** Exact canonical inspection triple. Not ambient and not a fallback. */
+		inspectionExtensions?: readonly string[];
+		/** null means the absent real contract. An array is used as supplied, including empty. */
+		boundAssertionIds?: readonly string[] | null;
+		attempt?: DurableDamageAttempt;
+		attach: (channel: DurableRoleToolChannel) => void;
+	};
 }
 
 export interface ModelFallbackNotice {
@@ -224,6 +245,12 @@ export function killPiTree(proc: ChildProcess, signal: NodeJS.Signals = "SIGTERM
 	}
 }
 
+function validInspectionBoundIds(value: readonly string[] | null | undefined): boolean {
+	if (value === undefined || value === null) return true;
+	try { return validateBoundAssertionIds(value) !== undefined; }
+	catch { return false; }
+}
+
 export function spawnPiAgent(opts: SpawnPiAgentOptions, cbs: SpawnPiAgentCallbacks = {}): Promise<SpawnPiAgentResult> {
 	return withProfileWork(async () => {
 		try {
@@ -244,6 +271,29 @@ async function spawnPiAgentUnchecked(
 	cbs: SpawnPiAgentCallbacks = {},
 ): Promise<SpawnPiAgentResult> {
  const inherited=nativeChildEnv(process.env,opts.env),roots=sessionRootsFromEnv(inherited);
+ const durable = opts.durableRoleTool;
+ const unsupportedDurable = (): SpawnPiAgentResult => ({output:'',stderr:'Unsupported runtime configuration for the fixture-only Durable role child',exitCode:1,spawnError:'durable_role_tool_parity_unproven',modelUsed:opts.model,toolCallsStarted:0,lifecycle:{launched:false,closeSeen:false}});
+ let durableCatalog: ReturnType<typeof admittedReadOnlyCatalog> | undefined;
+ let durableRole: ReturnType<typeof admittedPilotRole> | undefined;
+ let durableGuard: string | undefined;
+ if (durable) {
+  let durableAdmission: ReturnType<typeof admitDurableRoleExtensions>;
+  try { durableCatalog = admittedReadOnlyCatalog(durable.catalog); durableRole = admittedPilotRole(durable.role); durableAdmission = admitDurableRoleExtensions(opts.extensions); durableGuard = durableAdmission.guard; }
+  catch { return unsupportedDurable(); }
+  const pilotResultIds = durable.pilotResultAssertionIds;
+  const inspection = durableAdmission.mode === 'inspection';
+  const leasedCatalog = leasedRoleTools(durableCatalog);
+  if (roots?.mode === 'targeted' || opts.resume || opts.tools !== durableCatalog.join(',') ||
+   (opts.damageRegistration && leasedCatalog.some(tool => !opts.damageRegistration!.tools.includes(tool))) ||
+   (pilotResultIds && (inspection || durableRole !== 'reviewer' || !opts.writeIsolation || !opts.damageRegistration || !durableCatalog?.includes('read') || pilotResultIds.some(id => typeof id !== 'string'))) ||
+   (inspection && (!durable.inspectionExtensions || durable.inspectionExtensions.length !== 3 || durable.inspectionExtensions.some((path, index) => path !== durableAdmission.extensions?.[index]) || durableRole !== 'reviewer' || durableCatalog.join(',') !== 'read,grep,find,ls' || !opts.writeIsolation || !opts.damageRegistration || pilotResultIds || !validInspectionBoundIds(durable.boundAssertionIds))) ||
+   (!inspection && durable.inspectionExtensions) ||
+   (durableRole === 'reviewer' && (!opts.writeIsolation || !opts.damageRegistration)) || opts.discoveryRegistration || opts.physicalAttempt ||
+   opts.toolWatchdog || opts.boundedOutputDir || opts.assignedEvidenceFile || opts.runtimeTestObserver || opts.specialistResultTool) return unsupportedDurable();
+  opts = {...opts, durableRoleTool: {...durable, catalog: durableCatalog}};
+ }
+ const durableCatalogKey = durableCatalog?.join(',');
+ const durableAttempt = durable?.attempt && Object.freeze({...durable.attempt});
  if(roots?.mode==='targeted'){
   if(realpathSync(opts.cwd??process.cwd())!==roots.executionRoot)throw Error('native_child_target_mismatch');
   const extensions=(opts.extensions??[]).map(path=>realpathSync(resolve(roots.workspaceRoot,path)));
@@ -283,7 +333,9 @@ async function spawnPiAgentUnchecked(
   damageRevoked = true; // Revocation can synchronously abort and re-enter kill.
   damageLease.revoke();
  };
- const damageTools = opts.tools.split(',').map(t=>t.trim()).filter((t,i,all)=>['bash','write','edit','read','filesystem'].includes(t) && opts.damageRegistration?.tools.includes(t) && all.indexOf(t)===i);
+ // Use the entire admitted physical catalog, never the Legacy intersection.
+ const damageTools = durableCatalog ? (opts.damageRegistration ? [...leasedRoleTools(durableCatalog)] : []) :
+  opts.tools.split(',').map(t=>t.trim()).filter((t,i,all)=>['bash','write','edit','read','filesystem'].includes(t) && opts.damageRegistration?.tools.includes(t) && all.indexOf(t)===i);
  const damageAssigned = damageTools.length > 0;
  const checkTarget=()=>withHubSyncTiming('native.target', () => {if(sessionRootsFromEnv()?.targetId!==roots?.targetId)throw Error('native_child_target_changed');});
  const checkDamage = () => {
@@ -311,14 +363,15 @@ async function spawnPiAgentUnchecked(
  if (!opts.signal?.aborted && !attemptSignal?.aborted && damageAssigned) {
   checkDamage();
   const cwd = realpathSync(opts.cwd ?? process.cwd());
-  try { damageLease = await opts.damageRegistration!.open({tools:damageTools,cwd}); }
+  try { damageLease = await opts.damageRegistration!.open(durableAttempt ? {tools:damageTools,cwd,durableAttempt} : {tools:damageTools,cwd}); }
   catch (error) {
-   const safeCodes=['damage_owner_target_mismatch','damage_owner_authority_unavailable','damage_owner_scope_widening','damage_owner_admission_denied','damage_physical_scope_invalid','damage_broker_unavailable','damage_physical_stale'];
+   const safeCodes=['damage_owner_target_mismatch','damage_owner_authority_unavailable','damage_owner_scope_widening','damage_owner_admission_denied','damage_physical_scope_invalid','damage_broker_unavailable','damage_physical_stale','damage_durable_attempt_mismatch'];
    const reason=error instanceof Error && safeCodes.includes(error.message)?`: ${error.message}`:'';
    throw Error(`damage_physical_registration_unavailable${reason}`);
   }
   try {
    if (!damageLease || typeof damageLease.revoke !== 'function' || typeof damageLease.validate !== 'function' || !damageLease.identity?.signal || !damageLease.identity.attempt || !damageLease.identity.owner || damageLease.identity.cwd !== cwd || damageLease.identity.tools.length !== damageTools.length || damageTools.some(t=>!damageLease!.identity.tools.includes(t))) throw Error();
+   if (durable && (!durableAttempt || durableAttempt.role !== durableRole || !matchesIssuedDurableDamageLease(damageLease,durableAttempt))) throw Error();
    damageEnv = damageAssignmentEnv(damageLease.assignment);
   } catch { throw Error('damage_physical_lease_invalid'); }
   checkDamage();
@@ -344,20 +397,44 @@ async function spawnPiAgentUnchecked(
 		});
 	}
  checkDamage();
- args.push('-e',roots?.mode==='targeted'?join(roots.resourceRoot,'.pi/harnesses/agent-hub/context-continuity-child.ts'):fileURLToPath(new URL('./context-continuity-child.ts',import.meta.url)));
- try {
-  contextBroker ??= createContextContinuityBroker();
-  const broker=await contextBroker;
-  const parent=parseContextChannel(process.env[CONTEXT_CHANNEL_ENV]);
-  contextOwner=openContextOwner(opts.sessionFile,parent?.owner??null);
-  contextAssignment=JSON.stringify(broker.assignment(contextOwner));
- } catch { contextBroker=undefined; } // Local child deterministic recovery does not depend on semantic inference.
+ if (!opts.durableRoleTool) {
+  args.push('-e',roots?.mode==='targeted'?join(roots.resourceRoot,'.pi/harnesses/agent-hub/context-continuity-child.ts'):fileURLToPath(new URL('./context-continuity-child.ts',import.meta.url)));
+  try {
+   contextBroker ??= createContextContinuityBroker();
+   const broker=await contextBroker;
+   const parent=parseContextChannel(process.env[CONTEXT_CHANNEL_ENV]);
+   contextOwner=openContextOwner(opts.sessionFile,parent?.owner??null);
+   contextAssignment=JSON.stringify(broker.assignment(contextOwner));
+  } catch { contextBroker=undefined; } // Local child deterministic recovery does not depend on semantic inference.
+ }
  if(opts.signal?.aborted || attemptSignal?.aborted || discoveryAttempt?.signal.aborted || damageLease?.identity?.signal?.aborted) {
   endAttempt();return {output:"",stderr:"",exitCode:null,modelUsed:opts.model,toolCallsStarted:0,termination:{reason:"cancelled",confirmed:false,escalated:false},lifecycle:{launched:false,closeSeen:false}};
  }
  checkDamage();
 	const childEnv = {...nativeChildEnv(process.env, opts.env), ...(opts.assignedEvidenceFile ? {[SPECIALIST_EVIDENCE_FILE_ENV]:opts.assignedEvidenceFile} : {}), ...discoveryAttempt?.env,...damageEnv,...(contextAssignment?{[CONTEXT_CHANNEL_ENV]:contextAssignment}:{})};
-	const isolation = opts.writeIsolation ? confineNativeChild({ ...opts.writeIsolation, command: "pi", args, env: envRecord(childEnv) }) : undefined;
+	if (opts.durableRoleTool) {
+		const storeDir = opts.durableRoleTool.storeDir;
+		const env = childEnv as NodeJS.ProcessEnv;
+		for (const key of Object.keys(env)) {
+			const value = env[key];
+			if (key === CONTEXT_CHANNEL_ENV || key === "PI_CODING_AGENT_DIR" || key === "AF_DURABLE_STORE" || key === "AGENT_HUB_ASK_ENDPOINT" || (storeDir && value?.includes(storeDir))) delete env[key];
+		}
+	}
+	const durableLaunchArgs = durableGuard ? [
+		fileURLToPath(new URL('./durable-role-tool-child.ts', import.meta.url)),
+		'--admitted-guard', durableGuard, '--admitted-catalog', durableCatalogKey ?? 'read',
+		...(opts.durableRoleTool?.pilotResultAssertionIds ? ['--pilot-result-contract', JSON.stringify(opts.durableRoleTool.pilotResultAssertionIds)] : []),
+		...(opts.durableRoleTool?.inspectionExtensions ? ['--inspection-extensions', JSON.stringify(opts.durableRoleTool.inspectionExtensions), '--bound-assertion-ids', JSON.stringify(opts.durableRoleTool.boundAssertionIds ?? null)] : []),
+	] : [];
+	// A requested pilot sandbox must wrap the Node SDK child. Omission stays the
+	// existing unsandboxed fixture launch; a refused sandbox never falls through.
+	const isolation = opts.writeIsolation ? confineNativeChild({
+		...opts.writeIsolation,
+		...(opts.durableRoleTool ? { protectedStateRoots: [opts.durableRoleTool.storeDir, ...opts.writeIsolation.protectedStateRoots ?? []] } : {}),
+		command: opts.durableRoleTool ? process.execPath : "pi",
+		args: durableGuard ? durableLaunchArgs : args,
+		env: envRecord(childEnv),
+	}) : undefined;
 	const publishedIsolation = isolation ? isolationWithoutEnv(isolation) : undefined;
 	if (isolation && !isolation.applied) {
 		endAttempt();
@@ -368,8 +445,14 @@ async function spawnPiAgentUnchecked(
 			lifecycle: { launched: false, closeSeen: false },
 		});
 	}
-	const launchCommand = isolation?.command ?? "pi";
-	const launchArgs = isolation?.args ?? args;
+	if (opts.durableRoleTool && opts.writeIsolation && (!damageLease || !opts.writeIsolation.protectedStateRoots?.length || !isolation?.command || !isolation.args)) {
+		endAttempt();
+		return { output: '', stderr: 'Sandboxed role launch requires a protected state binding and live Damage Control lease',
+			spawnError: 'sandboxed_role_authority_unavailable', exitCode: 1, modelUsed: opts.model, toolCallsStarted: 0,
+			lifecycle: { launched: false, closeSeen: false } };
+	}
+	const launchCommand = opts.durableRoleTool ? isolation?.command ?? process.execPath : isolation?.command ?? "pi";
+	const launchArgs = opts.durableRoleTool ? isolation?.args ?? durableLaunchArgs : isolation?.args ?? args;
 	const watchdog = opts.toolWatchdog;
 	const turnDeadlineMs = opts.turnDeadlineMs ?? null;
 	// A watchdog or deadline must own its group: group signalling remains valid even
@@ -398,7 +481,8 @@ async function spawnPiAgentUnchecked(
   proc.kill=(signal)=>{if(signal!==0){revokeDamage();discoveryAttempt?.revoke();if(contextOwner)revokeContextOwner(contextOwner.attempt);}return originalKill(signal);};
 
 		proc.stdin?.on("error", () => {});
-		proc.stdin?.end(opts.prompt);
+		const roleChannel = opts.durableRoleTool ? createInheritedRoleToolChannel(proc, { sandboxWrapper: isolation?.applied === true }) : undefined;
+		if (!roleChannel) proc.stdin?.end(opts.prompt);
 
 		let buffer = "";
 		let settled = false;
@@ -445,6 +529,7 @@ async function spawnPiAgentUnchecked(
 		const settle = (code: number | null, spawnError?: string) => {
 			if (settled) return;
 			settled = true;
+			if (code !== 0 || !closeSeen || roleChannel?.sessionShutdowns !== 1) roleChannel?.abandon();
    if (toolStarts.size) invalidateToolOrder();
 			cleanup();
 			if (termination) termination.confirmed = closeSeen;
@@ -474,9 +559,10 @@ async function spawnPiAgentUnchecked(
 			});
 		};
 		const terminate = (reason: Termination["reason"], tool?: ToolTimeout) => {
-			// The first classification wins; later cancellation/exit events keep it.
-			if (termination) return;
+			// Set the verdict before notifying transport listeners, which can abort reentrantly.
+			if (termination || (roleChannel && settled)) return;
 			termination = { reason, confirmed: false, escalated: false, ...(tool ? { tool } : {}) };
+			roleChannel?.abandon(reason === 'cancelled' ? 'cancelled' : 'transport_lost');
    revokeDamage();
    discoveryAttempt?.revoke(); // fence replies immediately, not after kill/pipe settlement
 			clearCalls();
@@ -612,6 +698,7 @@ async function spawnPiAgentUnchecked(
 		// Valid events are handled exactly as before; a handler exception still does not abort the stream.
 		let targetLost = false;
 		const ingestLine = (line: string, firstInBatch: boolean) => {
+			if (roleChannel) { roleChannel.ingest(line); return; }
 			if (targetLost) return;
 			let event: any;
 			try { event = JSON.parse(line); } catch { invalidateToolOrder(); return; }
@@ -627,33 +714,46 @@ async function spawnPiAgentUnchecked(
 		stdout.setEncoding("utf-8");
 		const drainStdout = async () => {
 			let sliceEnd = 0;
-			for await (const chunk of stdout) {
-				buffer += chunk;
-				const lines = buffer.split("\n");
-				buffer = lines.pop() || "";
-				let checkBatch = true;
-				for (const line of lines) {
-					if (!line.trim()) continue;
-					const nextSlice = performance.now() >= sliceEnd;
-					if (nextSlice) await yieldToIO();
-					if (settled) return;
-					ingestLine(line, checkBatch || nextSlice);
-					checkBatch = false;
-					if (nextSlice) sliceEnd = performance.now() + 12;
+			try {
+				for await (const chunk of stdout) {
+					buffer += chunk;
+					const lines = buffer.split("\n");
+					buffer = lines.pop() || "";
+					let checkBatch = true;
+					for (const line of lines) {
+						if (!line.trim()) continue;
+						const nextSlice = performance.now() >= sliceEnd;
+						if (nextSlice) await yieldToIO();
+						if (settled) return;
+						ingestLine(line, checkBatch || nextSlice);
+						checkBatch = false;
+						if (nextSlice) sliceEnd = performance.now() + 12;
+					}
 				}
+				if (!settled && buffer.trim()) ingestLine(buffer, true);
+			} finally {
+				if (roleChannel && roleChannel.sessionShutdowns !== 1 && !termination && !settled) terminate('drift_stop');
 			}
-			if (!settled && buffer.trim()) ingestLine(buffer, true);
 		};
 		const drained = drainStdout().catch(() => { invalidateToolOrder(); });
 		proc.stderr!.setEncoding("utf-8");
 		proc.stderr!.on("data", (chunk: string) => stderrChunks.push(chunk));
-  proc.once('exit', () => { discoveryAttempt?.signal.removeEventListener('abort', onAbort); damageLease?.identity.signal.removeEventListener('abort', onAbort); revokeDamage(); discoveryAttempt?.revoke(); });
+  proc.once('exit', (code, signal) => {
+   discoveryAttempt?.signal.removeEventListener('abort', onAbort); damageLease?.identity.signal.removeEventListener('abort', onAbort);
+   // Only the clean exit of a child already asked to shut down may drain its buffered ACK.
+   if (roleChannel && !roleChannel.canDrainOnExit(code, signal)) terminate('drift_stop');
+   revokeDamage(); discoveryAttempt?.revoke();
+  });
 		proc.on("close", (code) => {
 			closeSeen = true;
 			void drained.then(() => settle(code));
 		});
 		proc.on("error", (err) => settle(1, err.message));
-  try { cbs.onProcess?.(proc); cbs.onControl?.({ terminate: (reason = 'drift_stop') => { if (!settled) terminate(reason); } }); } catch { terminate('cancelled'); }
+  try {
+	  if (roleChannel) opts.durableRoleTool!.attach(roleChannel);
+	  cbs.onProcess?.(proc);
+	  cbs.onControl?.({ terminate: (reason = 'drift_stop') => { if (!settled) terminate(reason); } });
+  } catch { terminate('cancelled'); }
 	});
  } finally { endAttempt(); }
 }

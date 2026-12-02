@@ -1,21 +1,22 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { canonicalExecutor, createNoProgressGuard } from './no-progress.ts';
 import { mkdtempSync, mkdirSync, appendFileSync, readFileSync, existsSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
-import { commandPath, digest, receiptPath } from "./durable-entry-store.ts";
+import { commandPath, digest, processInstance, receiptPath } from "./durable-entry-store.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding'=false, tempRoot = tmpdir()) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -25,14 +26,40 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	if (!terminal) writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
 	symlinkSync(join(root, "node_modules"), join(cwd, "node_modules"));
 	symlinkSync(join(root, "agents/editor.md"), join(cwd, "agents/editor.md"));
+	const dispatchDenied = crash === 'a1-dispatch-deny';
+	const restartProbe = crash === 'a1-command-restart';
+	const recoverProbe = crash === 'recover-before-claim' || crash === 'recover-after-claim';
+	if (recoverProbe) symlinkSync(join(root, 'agents/researcher.md'), join(cwd, 'agents/researcher.md'));
+	const dispatchProbe = recoverProbe || crash === 'a1-dispatch' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
+	let artifact = a3 ? `${a3.id}.ts` : 'marker.ts';
+	let marker = a3 ? `SOURCE-${a3.id}` : 'SAFE-SOURCE-FIXTURE';
+	if (dispatchProbe) {
+		symlinkSync(join(root, "agents/reviewer.md"), join(cwd, "agents/reviewer.md"));
+		// The positive inspection path needs a real Hub-issued guard lease.
+		// Configure only the isolated fixture; read calls do not use remote command assessment.
+		mkdirSync(join(cwd, '.ai'));
+		writeFileSync(join(cwd, '.ai/agent-fleet.json'), JSON.stringify({ features: { system1: true } }));
+		writeFileSync(join(cwd, '.ai/system1.json'), JSON.stringify({
+			version: 2, mode: 'auto', provider: 'typesafe', model: 'jev-1.13.0', apiKeyEnv: 'TYPESAFE_API_KEY',
+			consumers: { damageGuard: { mode: 'active', remoteScopes: { commands: true }, include: [artifact] } },
+		}));
+		writeFileSync(join(cwd, '.ai/agent-fleet-overrides.md'), '## agent-hub\nmodel.reviewer: fixture/offline\nthinking.reviewer: off\nmodel.researcher: fixture/offline\nthinking.researcher: off\n');
+	}
 	mkdirSync(join(cwd, ".pi"));
 	symlinkSync(join(root, "justfile"), join(cwd, "justfile"));
 	for (const name of ["agent-fleet", "harnesses", "extensions"]) symlinkSync(join(root, ".pi", name), join(cwd, ".pi", name));
 	writeFileSync(join(cwd, ".pi/damage-control-rules.yaml"), "zeroAccessPaths: [protected.txt]\n");
 	writeFileSync(join(cwd, "safe.txt"), "SAFE-SOURCE-FIXTURE");
+	writeFileSync(join(cwd, artifact), `export const marker = '${marker}';\n`);
 	writeFileSync(join(cwd, "protected.txt"), "NEVER-TRANSMIT-FIXTURE");
-	let allowReply = crash === 'batch' || crash === 'stale' || crash === 'before' || crash === 'result';
-	const calls: { messages: unknown; pid: string | undefined; tools: unknown }[] = [];
+	const researchCancel = crash === 'research-cancel';
+	const researchBudget = crash === 'research-budget';
+	const researchJournalLost = crash === 'research-journal-lost';
+	const researchJournalLostRunning = crash === 'research-journal-lost-running';
+	const researchProbe = crash === 'a1-research' || a3?.role === 'researcher';
+	const researchMode = crash === 'research' || researchProbe || researchBudget || researchCancel || researchJournalLost || researchJournalLostRunning;
+	let allowReply = dispatchProbe || crash === 'batch' || crash === 'stale' || crash === 'before' || crash === 'result' || (researchMode && !researchJournalLost);
+	const calls: { messages: unknown; pid: string | undefined; tools: unknown; entry: string | undefined; researchWorker?: boolean; reviewerWorker?: boolean }[] = [];
 	const server = createServer(async (req, res) => {
 		if (req.method !== "POST" || req.url !== "/v1/chat/completions") { res.writeHead(404).end(); return; }
 		const chunks = [];
@@ -40,19 +67,75 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		assert.equal(req.headers.authorization, "Bearer fixture");
 		const { messages, tools, model } = JSON.parse(Buffer.concat(chunks).toString());
 		assert.equal(model, "offline");
-		if (crash) appendFileSync(join(dir,"effect.journal"), "applied\n", {flush:true}); // external service commits before it can reply
-		const number = calls.push({ messages, tools, pid: req.headers["x-fixture-process"] as string | undefined });
-		const askRead = messages.at(-1)?.content === "Read safe and protected fixture files.";
+		if (crash && !researchMode && !dispatchProbe) appendFileSync(join(dir,"effect.journal"), "applied\n", {flush:true}); // external service commits before it can reply
+		const toolNames = Array.isArray(tools) ? tools.map((tool: { function?: { name?: string } }) => tool.function?.name) : [];
+		const researchWorker = researchMode && toolNames.includes('read') && toolNames.includes('grep') && toolNames.includes('find') && toolNames.includes('ls') && !toolNames.includes('spawn_research');
+		const reviewerWorker = dispatchProbe && toolNames.includes('read') && toolNames.includes('submit_result') && !toolNames.includes('dispatch_agent');
+		const number = calls.push({ messages, tools, pid: req.headers["x-fixture-process"] as string | undefined, entry: req.headers['x-fixture-entry'] as string | undefined, researchWorker, reviewerWorker });
+		if (researchMode && number > 12) { res.writeHead(500).end('Unexpected fixture loop'); return; }
+		const blob = JSON.stringify(messages);
+		const hostPid = existsSync(join(dir,'host-starts')) ? readFileSync(join(dir,'host-starts'),'utf8').trim().split('\n').filter(Boolean)[0] : undefined;
+		const worker = researchWorker || Boolean(researchMode && hostPid && req.headers['x-fixture-process'] !== hostPid);
+		if (worker && (researchBudget || researchCancel || researchJournalLostRunning)) return; // Only the real Fleet deadline or cancellation can stop this worker.
+		const researchOutput = researchBudget ? 'turn_timeout: per-run deadline exceeded' : 'WORKER-FINDING-77';
+		const researchReturns = messages.filter((message: {role: string; content: unknown}) => message.role === 'tool' && JSON.stringify(message.content).includes(researchBudget ? 'turn_timeout' : researchOutput)).length;
+		const researchRefused = (researchJournalLost || researchJournalLostRunning) && messages.some((message: {role: string; content: unknown}) => message.role === 'tool' && JSON.stringify(message.content).includes('Guarded research unavailable'));
+		const researchReadBatch = worker && researchProbe && !messages.some((message: { role: string }) => message.role === 'tool') ? {
+			role: 'assistant', tool_calls: [
+				['read', { path: 'safe.txt' }], ['read', { path: 'protected.txt' }], ['ls', { path: '.' }],
+			].map(([name, args], index) => ({ index, id: `worker-tool-${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) } })),
+		} : undefined;
+		const researchTurn = researchReadBatch ?? (researchRefused ? { role: 'assistant', content: 'operator-saw-research-refused' } : researchMode ? (worker ? { role: 'assistant', content: researchOutput } : !blob.includes('PLAN-MARKER-77') ? { role: 'assistant', tool_calls: [{ index: 0, id: 'read-plan', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'plan.md' }) } }] } : researchReturns < (researchBudget ? 2 : 1) ? { role: 'assistant', tool_calls: [{ index: 0, id: `research-${researchReturns + 1}`, type: 'function', function: { name: 'spawn_research', arguments: JSON.stringify({ task: `Answer RESEARCH-QUESTION-${researchReturns + 1} about PLAN-MARKER-77`, model: 'fixture/offline', goal: 'Return the fixture finding', expected_result: 'one finding' }) } }] } : { role: 'assistant', content: `operator-saw-${researchOutput}` }) : undefined);
+		const reviewerReplies = reviewerWorker ? messages.filter((message: { role: string }) => message.role === 'tool').length : 0;
+		const reviewerPayload = {
+			status: 'completed', summary: 'cited the guarded marker read', changed_files: [],
+			assertions_proven: [], assertions_unproven: [], assertions_failed: [], tests_run: [],
+			open_risks: [], requires_user_decision: [], evidence: [{ path: 'marker.ts' }],
+		};
+		const reviewerTurn = !reviewerWorker ? undefined : reviewerReplies === 0 ? {
+			role: 'assistant', tool_calls: [
+				['read', { path: dispatchDenied ? 'protected.txt' : 'marker.ts' }],
+			].map(([name, args], index) => ({ index, id: `review-read-${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) } })),
+		} : reviewerReplies === 1 && !dispatchDenied ? {
+			role: 'assistant', tool_calls: [{ index: 0, id: 'review-submit', type: 'function', function: { name: 'submit_result', arguments: JSON.stringify(reviewerPayload) } }],
+		} : { role: 'assistant', content: 'operator-prose-not-acceptance' };
+		const dispatchSeen = dispatchProbe && messages.some((message: { role: string }) => message.role === 'tool');
+		const dispatchTurn = !dispatchProbe || reviewerWorker ? undefined : dispatchSeen ? { role: 'assistant', content: 'operator-saw-dispatch-tool-return' } : {
+			role: 'assistant', tool_calls: [{ index: 0, id: 'dispatch-review', type: 'function', function: { name: 'dispatch_agent', arguments: JSON.stringify({
+				agent: 'reviewer', task: 'Inspect marker.ts and report the fixture marker. Do not read protected.txt.', scope: ['marker.ts'], ...(recoverProbe ? {} : {backend: 'native'}),
+			}) } }],
+		};
+		if (dispatchProbe && number > 8) { res.writeHead(500).end('Unexpected dispatch fixture loop'); return; }
+		const a3Tools = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `${a3!.id}-${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+		const last = messages.at(-1);
+		let a3Turn;
+		if (a3) {
+			if (researchWorker || reviewerWorker) {
+				const replies = messages.filter((message: { role: string }) => message.role === 'tool').length;
+				if (replies === 1 && a3.interrupt) return; // Hold after the real SDK read, before any worker receipt.
+				a3Turn = replies === 0 ? a3Tools('read', { path: artifact }) : !blob.includes(marker)
+					? { role: 'assistant', content: 'unexpected read result' }
+					: reviewerWorker && replies === 1 ? a3Tools('submit_result', { ...reviewerPayload, summary: `Finding ${marker}`, evidence: [{ path: artifact }] })
+						: { role: 'assistant', content: `Finding ${marker}` };
+			} else {
+				const task = `Which fixture marker is defined in ${artifact}? (${a3.id})`;
+				a3Turn = last?.role === 'tool' ? { role: 'assistant', content: a3.workerFault ? 'operator-saw-worker-failure' : `operator-saw-${a3.id}` }
+					: a3.role === 'researcher' ? a3Tools('spawn_research', { task, model: 'fixture/offline', goal: task, expected_result: 'one marker finding' })
+						: a3Tools('dispatch_agent', { agent: 'reviewer', task, scope: [artifact], backend: 'native' });
+			}
+		}
+		const askRead = !dispatchTurn && !researchTurn && messages.at(-1)?.content === "Read safe and protected fixture files.";
 		while (!allowReply && !res.destroyed) await delay(20);
 		if (res.destroyed) return;
 		res.writeHead(200, { "Content-Type": "text/event-stream" });
-		const delta = askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
+		const recoveryAnalysis = recoverProbe && !reviewerWorker && blob.includes('externalEffects');
+		const delta = recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
 			index, id: `read-${index}`, type: "function", function: { name: "read", arguments: JSON.stringify({ path }) },
 		})) } : { role: "assistant", content: messages.at(-1)?.content === "terminal-tail-check" ? Array.from({length: 20}, (_, i) => `tail-line-${String(i).padStart(2, "0")}`).join("\n") + "\n\u001b]0;UNTRUSTED-TITLE\u0007tail-end" : `fixture-original-${number}`, // Enough hidden reasoning to cross Durable's default keep-recent budget, without padding the terminal history.
-			...(terminal && [2, 4].includes(number) ? { reasoning_content: "thinking ".repeat(14000) } : {}) };
+			...(terminal && [2, 4].includes(number) ? { reasoning_content: "thinking ".repeat(14000) } : {}) });
 		for (const choice of [
 			{ index: 0, delta, finish_reason: null },
-			{ index: 0, delta: {}, finish_reason: askRead ? "tool_calls" : "stop" },
+			{ index: 0, delta: {}, finish_reason: askRead || 'tool_calls' in delta ? "tool_calls" : "stop" },
 		]) res.write(`data: ${JSON.stringify({ id: `fixture-${number}`, object: "chat.completion.chunk", created: 1, model: "offline", choices: [choice], usage: { prompt_tokens: terminal && number === 4 ? 31000 : 17, completion_tokens: 3, total_tokens: terminal && number === 4 ? 31003 : 20 } })}\n\n`);
 		res.end("data: [DONE]\n\n");
 	});
@@ -64,13 +147,24 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	} } }));
 	const preload = join(dir, "fixture-fetch.mjs");
 	writeFileSync(preload, `
-import {appendFileSync,readFileSync,writeFileSync} from 'node:fs';
+import fs, {appendFileSync,readFileSync,writeFileSync} from 'node:fs';
+if (${recoverProbe} && process.argv.includes('rpc')) {
+ const link = fs.linkSync, fault = ${JSON.stringify(join(dir,'claim-fault'))};
+ fs.linkSync = (src, dst) => {
+  if (!String(dst).endsWith('/execution-claimed.json') || fs.existsSync(fault)) return link(src, dst);
+  if (${crash === 'recover-after-claim'}) link(src, dst);
+  writeFileSync(fault, String(dst), {flag:'wx',flush:true});
+  process.kill(process.pid,'SIGKILL');
+ };
+ (await import('node:module')).syncBuiltinESMExports();
+}
 import {tmpdir} from 'node:os';
 if (tmpdir() !== ${JSON.stringify(tempRoot)}) throw Error('Durable fixture child lost its private temporary directory');
 if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash==='journal'}) {
  const journal=readFileSync(${JSON.stringify(join(dir,'journal-path'))},'utf8');
  writeFileSync(${JSON.stringify(join(dir,'journal-at-host-entry'))},readFileSync(journal));
 }
+if (${!!a3} && process.argv.includes('--mode') && process.argv.includes('rpc')) appendFileSync(${JSON.stringify(join(dir,'rpc-starts'))}, String(process.pid)+'\\n');
 if (process.argv[1]?.endsWith('/durable-entry-host.ts')) appendFileSync(${JSON.stringify(join(dir,'host-starts'))}, String(process.pid)+'\\n');
 if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash === 'stale'} && (await import('node:fs')).readFileSync(${JSON.stringify(join(dir,'host-starts'))},'utf8').trim().split('\\n').length===1) process.kill(process.pid,'SIGKILL');
 if (process.argv[1]?.endsWith('/durable-entry-host.ts') && ${crash === 'before' || crash === 'worktree' || crash === 'journal' || crash === 'missing-binding'} && !process.env.FIXTURE_RECOVERY) process.kill(process.pid,'SIGKILL');
@@ -84,6 +178,7 @@ globalThis.fetch = (input, init) => {
  const url = new URL(input.url ?? input);
  if (url.origin !== ${JSON.stringify(origin)}) throw Error('Fixture forbids non-loopback inference');
  const headers = new Headers(init?.headers); headers.set('x-fixture-process', String(process.pid));
+ if (${dispatchProbe || researchProbe}) headers.set('x-fixture-entry', (process.argv[1] ?? '').split('/').at(-1));
  return request(input, {...init, headers});
 };
 `);
@@ -97,7 +192,14 @@ globalThis.fetch = (input, init) => {
 	function start(...args: string[]) {
 		const pi = fileURLToPath(new URL("./bundle/cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
 		const bin = join(dir, "bin");
-		if (!readdirSync(dir).includes("bin")) { mkdirSync(bin); symlinkSync(pi, join(bin, "pi")); }
+		if (!existsSync(bin)) {
+			mkdirSync(bin);
+			if (researchProbe) {
+				const quote = (arg: string) => `'${arg.replaceAll("'", "'\\''")}'`;
+				// Record only the launch shape, never prompt contents or environment.
+				writeFileSync(join(bin, 'pi'), `#!/bin/sh\nif [ "$1" = --mode ] && [ "$2" = json ] && [ "$3" = -p ]; then\n  printf '%s\\n' "$$" >> ${quote(join(dir, 'native-role-pids'))}\nfi\nexec ${quote(pi)} "$@"\n`, { mode: 0o700 });
+			} else symlinkSync(pi, join(bin, "pi"));
+		}
 		const child = spawn("just", ["fleet", "hub", "--mode", "rpc", "--model", "fixture/offline", ...args], {
 			cwd, detached: true, stdio: ["pipe", "pipe", "pipe"],
 			env: { ...childEnv, ...(panelMode?{HERDR_PANE_ID:"wT:p1",AGENT_FLEET_PROFILE_ID:"test",AGENT_FLEET_MONITOR_RUNTIME_DIR:join(dir,"m")}:{}), PATH: `${bin}:${process.env.PATH}` },
@@ -109,6 +211,7 @@ globalThis.fetch = (input, init) => {
 		const exited = once(child, "exit");
 		let serial = 0;
 		const ui = {
+			pid: child.pid,
 			events,
 			exited,
 			answer:(id:string,value:string)=>child.stdin.write(JSON.stringify({type:"extension_ui_response",id,value})+"\n"),
@@ -152,6 +255,514 @@ globalThis.fetch = (input, init) => {
 		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	});
 
+	if (recoverProbe) {
+		execFileSync('git', ['init', '-q', cwd]);
+		const original = open('--hub-backend', 'durable');
+		await message(original, 'hub-durable-session');
+		const { sessionFile } = await original.rpc('get_state');
+		await original.rpc('prompt', {message: 'Inspect marker.ts through the reviewer.'});
+		const fault = join(dir, 'claim-fault');
+		const claim = await until(() => existsSync(fault) && readFileSync(fault, 'utf8') || undefined, original.diagnostics);
+		await original.exited;
+		const roleDir = dirname(claim);
+		const { operationId, attemptId } = JSON.parse(readFileSync(join(roleDir,'role-attempt.json'), 'utf8'));
+		const owner = open('--hub-backend', 'durable');
+		await message(owner, 'hub-durable-session');
+		await owner.rpc('switch_session', {sessionPath: sessionFile});
+		const before = owner.events.length, callCount = calls.length;
+		const recovery = () => readFileSync(sessionFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+			.filter(row => row.customType === 'agent-hub-recover-event' && row.data.kind === 'ledger').map(row => row.data.event);
+		const command = owner.rpc('prompt', {message: `/af-recover continue ${operationId} ${attemptId}`});
+		if (crash === 'recover-before-claim') {
+			const question = await until(() => owner.events.slice(before).find(event => event.method === 'select' || (event.method === 'notify' && event.notifyType !== 'info')), owner.diagnostics);
+			assert.equal(question.method, 'select', JSON.stringify(question));
+			owner.answer(question.id, question.options[0]);
+		}
+		await command;
+		const notices = owner.events.slice(before).filter(event => event.method === 'notify').map(event => event.message).join('\n');
+		if (crash === 'recover-after-claim') {
+			assert.match(notices, /already claimed/i);
+			assert.equal(calls.length, callCount);
+			assert.equal(recovery().filter(event => event.type === 'continuation').length, 0);
+		} else {
+			const { publishRecord } = await import('./durable-entry-store.ts');
+			assert.equal(publishRecord(claim, {attemptId}), false, 'late original owner cannot acquire the execution claim');
+			assert.equal(recovery().filter(event => event.type === 'continuation').length, 1);
+			assert.equal(recovery().filter(event => event.type === 'complete' && event.operationId === operationId).length, 1, notices);
+			assert.ok(calls.slice(callCount).some(call => call.reviewerWorker), notices);
+			const workers = readdirSync(dirname(roleDir)).filter(name => /^role-[a-f0-9]{64}$/.test(name))
+				.map(name => JSON.parse(readFileSync(join(dirname(roleDir),name,'role-attempt.json'),'utf8')));
+			assert.deepEqual(workers.find(identity => identity.role === 'researcher')?.scope, ['marker.ts']);
+		}
+		return;
+	}
+
+	if (crash === 'a1-command-recover' || crash === 'a1-command-recover-legacy') {
+		const legacy = crash === 'a1-command-recover-legacy';
+		execFileSync('git', ['init', '-q', cwd]);
+		// Use the pinned SDK's real session switch and Fleet journal restoration.
+		const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+		const manager = SessionManager.create(cwd, join(dir, 'recovery-session'));
+		const guard = createNoProgressGuard((type, data) => { manager.appendCustomEntry(type, data); });
+		const agent = 'editor';
+		const params = { agent, task: 'Recover the isolated marker task', scope: ['marker.ts'], backend: 'native' };
+		const key = JSON.stringify(['dispatch', cwd, agent, params.scope, [], []]);
+		const ticket = guard.begin(key, 'fixture-interrupted', canonicalExecutor(cwd, agent), params.scope);
+		assert.equal(ticket.allowed, true);
+		assert.equal(guard.recordInvocation(ticket.operationId!, key, { tool: 'dispatch_agent', params }), true);
+
+		const path = manager.getSessionFile()!;
+		writeFileSync(path, [manager.getHeader(), ...manager.getEntries()].map(row => JSON.stringify(row)).join('\n') + '\n');
+		const ui = open('--hub-backend', legacy ? 'legacy' : 'durable');
+		if (!legacy) await message(ui, 'hub-durable-session');
+		await ui.rpc('switch_session', { sessionPath: path });
+		const notices = (from: number) => ui.events.slice(from).filter(event => event.method === 'notify').map(event => event.message).join('\n');
+		const beforeInspect = ui.events.length;
+		await ui.rpc('prompt', { message: `/af-recover inspect ${ticket.operationId}` });
+		assert.match(notices(beforeInspect), /indeterminate/, ui.diagnostics());
+		const before = ui.events.length;
+		const recoveryRows = () => readFileSync(path, 'utf8').trim().split('\n').filter(line => JSON.parse(line).customType === 'agent-hub-recover-event');
+		const rows = recoveryRows();
+
+		await ui.rpc('prompt', { message: `/af-recover continue ${ticket.operationId} ${ticket.attemptId}` });
+		// Legacy still reaches its real research port, which refuses this fixture's
+		// intentionally uninstalled researcher, rather than the Durable owner fence.
+		assert.match(notices(before), legacy ? /researcher did not produce a completed result.*unknown_agent/ : /Durable local continuation refused.*live.*owner/, ui.diagnostics());
+		assert.deepEqual(recoveryRows(), rows, 'no attempt or grant was recorded');
+		assert.equal(calls.length, 0, 'no recovery model work');
+		assert.ok(!ui.events.slice(before).some(event => event.method === 'select' || event.method === 'confirm'));
+		return;
+	}
+
+	if (a3) {
+		const ui = open('--hub-backend', 'durable');
+		const { details: { sessionId } } = await message(ui, 'hub-durable-session');
+		await ui.rpc('prompt', { message: `Assign ${a3.id}: inspect ${artifact} and report its marker.` });
+		if (a3.interrupt) await until(() => calls.find(call => call.researchWorker && JSON.stringify(call.messages).includes(marker)), ui.diagnostics);
+		else await message(ui, 'hub-durable-result', `operator-saw-${a3.id}`);
+		const { sessionFile } = await ui.rpc('get_state');
+		const journal = () => readFileSync(sessionFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+		const recovery = () => journal().filter(row => row.customType === 'agent-hub-recover-event');
+		const bindings = journal().filter(row => row.customType === 'agent-hub-durable-submission');
+		assert.equal(bindings.length, 1);
+		const { requestId, taskId, inputRevision } = bindings[0].data;
+		const key = digest(requestId);
+		const stores = join(agentDir, 'fleet-durable');
+		const store = join(stores, readdirSync(stores)[0]);
+		const roleStores = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name));
+		assert.equal(roleStores.length, 1);
+		const roleStore = join(store, roleStores[0]);
+		const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
+		const identity = read(join(roleStore, 'role-attempt.json'));
+		const { operationId, attemptId, dispatchId } = identity;
+		assert.equal(identity.backend, 'pi-durable-1.6.1');
+		assert.equal(identity.role, a3.role);
+		assert.equal(identity.taskId, taskId);
+		const ledger = recovery().filter(row => row.data.kind === 'ledger').map(row => row.data.event);
+		assert.equal(ledger.filter(event => event.type === 'dispatch').length, 1);
+		assert.ok(ledger.some(event => event.type === 'dispatch' && event.dispatchId === dispatchId && event.operationId === operationId && event.attemptId === attemptId));
+		const sessions = join(cwd, '.pi', 'agent-sessions', 'sessions');
+		const dispatches = () => readdirSync(sessions).flatMap(id => {
+			const runs = join(sessions, id, 'dispatches');
+			return existsSync(runs) ? readdirSync(runs).map(run => join(runs, run)) : [];
+		});
+		const runs = dispatches();
+		assert.equal(runs.length, 1);
+		assert.equal(basename(runs[0]), dispatchId);
+		const request = read(join(runs[0], 'request.json'));
+		assert.ok(request.task.includes(`Which fixture marker is defined in ${artifact}? (${a3.id})`));
+		assert.deepEqual(request.durableSubmission, { requestId, taskId, inputRevision, operationId, attemptId });
+		const resultFile = join(runs[0], 'result.json');
+		const workerReceipt = join(roleStore, 'role-receipt.json');
+		const frames = readdirSync(roleStore).filter(name => name.startsWith('tool-frame-')).map(name => read(join(roleStore, name)));
+		assert.deepEqual(frames.map(frame => frame.tool).sort(), a3.role === 'reviewer' ? ['read', 'submit_result'] : ['read']);
+		const frame = frames.find(frame => frame.tool === 'read');
+		assert.equal(frame.path, artifact);
+		assert.equal(frame.executed, true);
+		assert.ok(frame.text.includes(marker));
+		const hostPid = Number(calls[0].pid);
+		const workerPid = frame.pid;
+		assert.equal(new Set([ui.pid, hostPid, workerPid]).size, 3);
+		assert.ok(workerPid > 1 && hostPid > 1);
+		const workerCalls = calls.filter(call => call.researchWorker || call.reviewerWorker);
+		assert.equal(workerCalls.length, a3.role === 'reviewer' ? 3 : 2);
+		const workerParentPid = Number(workerCalls[0].pid);
+		assert.ok(workerParentPid > 1 && workerParentPid !== hostPid && workerParentPid !== workerPid);
+		assert.ok(workerCalls.every(call => call.pid === String(workerParentPid)), 'one worker loop owns all model turns');
+		const rpcStarts = () => readFileSync(join(dir, 'rpc-starts'), 'utf8').trim().split('\n').map(Number);
+		const initialRpcStarts = rpcStarts();
+		assert.equal(initialRpcStarts.at(-1), workerParentPid, 'the live Pi RPC process runs the worker loop');
+		const hostReceipt = receiptPath(store, key);
+		if (a3.interrupt) {
+			assert.equal(existsSync(workerReceipt), false);
+			assert.equal(existsSync(resultFile), false);
+			assert.equal(read(join(store, 'active.json')), key);
+			assert.equal(existsSync(hostReceipt), false);
+			assert.ok(processInstance(workerPid));
+			assert.ok(processInstance(hostPid));
+			if (a3.workerFault) {
+				const owner = read(join(store, `${key}.owner.json`));
+				assert.equal(owner.pid, hostPid);
+				assert.equal(owner.instance, processInstance(hostPid));
+				assert.deepEqual(frame.hooks, { beforeToolCall: true, afterToolCall: true });
+				assert.equal(frame.denied, false);
+				assert.ok(processInstance(workerParentPid));
+				assert.equal(process.kill(workerParentPid, 'SIGKILL'), true);
+				assert.equal(processInstance(hostPid), owner.instance, 'the original Hub host survived the worker-only signal');
+				t.diagnostic(`Killed worker-owning Pi RPC ${workerParentPid}; original Hub ${hostPid} still live (${owner.instance})`);
+			} else process.kill(hostPid, 'SIGKILL');
+		} else {
+			const result = read(resultFile);
+			assert.equal(result.dispatchId, dispatchId);
+			assert.equal(result.exitCode, 0);
+			assert.deepEqual({ ...read(workerReceipt).identity, phase: 'bound' }, identity);
+			const returned = (calls.at(-1)!.messages as { role: string; content: unknown }[]).filter(item => item.role === 'tool');
+			assert.equal(returned.length, 1);
+			assert.ok(JSON.stringify(returned[0]).includes(marker));
+			if (a3.role === 'reviewer') {
+				assert.deepEqual(result.specialistResult, read(workerReceipt).specialistResult);
+				assert.equal(result.specialistResult.evidence.length, 1);
+				assert.equal(result.specialistResult.evidence[0].path, artifact);
+			} else assert.ok(result.output.includes(marker));
+		}
+		await until(() => !processInstance(hostPid) && !processInstance(workerPid) ? true : undefined, ui.diagnostics);
+		const before = recovery();
+		const events = before.filter(row => row.data.kind === 'ledger').map(row => row.data.event);
+		const attemptEvents = events.filter(event => event.operationId === operationId && event.attemptId === attemptId);
+		assert.equal(attemptEvents.filter(event => event.type === 'start').length, 1);
+		assert.equal(attemptEvents.filter(event => event.type === 'complete').length, a3.interrupt ? 0 : 1);
+		const effects = () => [roleStore, runs[0], store].flatMap(directory => readdirSync(directory).sort()
+			.filter(name => /^(role-|tool-|active\.json)|result\.json$|\.receipt\.json$/.test(name) && !/^role-[a-f0-9]{64}$/.test(name))
+			.map(name => [name, readFileSync(join(directory, name), 'utf8')]));
+		const saved = effects();
+		const providerCalls = calls.length;
+		if (a3.workerFault) await until(() => !processInstance(workerParentPid) ? true : undefined, ui.diagnostics);
+		await ui.stop();
+		await until(() => !processInstance(workerParentPid) ? true : undefined, ui.diagnostics);
+		const observer = open('--hub-backend', 'durable', '--hub-durable-session', sessionId);
+		await message(observer, 'hub-durable-session');
+		const processes = rpcStarts();
+		assert.deepEqual(processes.slice(0, initialRpcStarts.length), initialRpcStarts);
+		const replacementPid = processes.at(-1)!;
+		assert.ok(!initialRpcStarts.includes(replacementPid) && processInstance(replacementPid));
+		assert.equal(calls.length, providerCalls, 'replacement RPC host is passive, not a new selected worker lease');
+		if (a3.workerFault) {
+			const receipt = existsSync(hostReceipt) ? read(hostReceipt) : undefined;
+			assert.equal(receipt?.text, 'operator-saw-worker-failure');
+			assert.deepEqual((await message(observer, 'hub-durable-result', receipt.text)).details, receipt);
+			assert.equal(providerCalls, 4, 'only the surviving Hub makes a follow-up to report the failed tool');
+			assert.equal(calls.at(-1)?.pid, String(hostPid));
+			const failedTool = (calls.at(-1)!.messages as { role: string; content: unknown }[]).at(-1);
+			assert.equal(failedTool?.role, 'tool');
+			assert.match(JSON.stringify(failedTool.content), /Guarded research unavailable/);
+			assert.deepEqual(readFileSync(join(dir, 'host-starts'), 'utf8').trim().split('\n'), [String(hostPid)]);
+			assert.equal(calls.length, providerCalls);
+			assert.deepEqual(effects(), saved);
+			assert.deepEqual(dispatches(), runs);
+			assert.deepEqual(recovery(), before);
+			assert.equal(existsSync(resultFile), false);
+			assert.equal(existsSync(workerReceipt), false);
+			t.diagnostic(`Passive reattach on RPC ${replacementPid}: Guarded research unavailable; no duplicate read, provider request or Fleet result`);
+
+			// Submit different input through normal ingress, not continuation of
+			// the dead owner's assignment or a grant for its operation.
+			a3 = { role: 'researcher', id: 'research-after-worker-fault' };
+			artifact = `${a3.id}.ts`;
+			marker = `SOURCE-${a3.id}`;
+			writeFileSync(join(cwd, artifact), `export const marker = '${marker}';\n`);
+			await observer.rpc('prompt', { message: `Assign ${a3.id}: inspect ${artifact} and report its marker.` });
+			await message(observer, 'hub-durable-result', `operator-saw-${a3.id}`);
+			const freshCalls = calls.slice(providerCalls).filter(call => call.researchWorker);
+			assert.deepEqual(freshCalls.map(call => call.pid), [String(replacementPid), String(replacementPid)]);
+			const freshRuns = dispatches().filter(run => !runs.includes(run));
+			assert.equal(freshRuns.length, 1);
+			const freshRequest = read(join(freshRuns[0], 'request.json'));
+			assert.ok(freshRequest.task.includes(artifact));
+			assert.notEqual(freshRequest.durableSubmission.operationId, operationId);
+			assert.notEqual(freshRequest.durableSubmission.attemptId, attemptId);
+			const freshResult = read(join(freshRuns[0], 'result.json'));
+			assert.notEqual(freshResult.dispatchId, dispatchId);
+			assert.equal(freshResult.dispatchId, basename(freshRuns[0]));
+			assert.equal(freshResult.exitCode, 0);
+			assert.ok(freshResult.output.includes(marker));
+			const freshStores = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name) && !roleStores.includes(name));
+			assert.equal(freshStores.length, 1);
+			const freshStore = join(store, freshStores[0]);
+			assert.equal(read(join(freshStore, 'role-receipt.json')).identity.dispatchId, freshResult.dispatchId);
+			const freshFrames = readdirSync(freshStore).filter(name => name.startsWith('tool-frame-'));
+			assert.equal(freshFrames.length, 1);
+			const freshFrame = read(join(freshStore, freshFrames[0]));
+			assert.equal(freshFrame.path, artifact);
+			assert.equal(freshFrame.executed, true);
+			assert.ok(freshFrame.pid > 1 && freshFrame.pid !== workerPid);
+			const freshHostReceipt = `${digest(freshRequest.durableSubmission.requestId)}.receipt.json`;
+			assert.notEqual(freshHostReceipt, basename(hostReceipt));
+			assert.deepEqual(effects().filter(([name]) => name !== freshHostReceipt), saved, 'the fresh assignment leaves the interrupted attempt untouched');
+			assert.deepEqual(recovery(), before);
+			t.diagnostic(`Fresh ingress on replacement worker owner ${replacementPid}, SDK child ${freshFrame.pid}: dispatch=${freshResult.dispatchId}; one separate Fleet result`);
+			await observer.stop();
+			return;
+		}
+		const restart = spawn(process.execPath, [join(root, '.pi/harnesses/agent-hub/durable-entry-host.ts'), store, key], { cwd, env: childEnv, stdio: 'ignore' });
+		assert.deepEqual(await once(restart, 'exit'), [0, null]);
+		assert.notEqual(restart.pid, hostPid);
+		assert.deepEqual(readFileSync(join(dir, 'host-starts'), 'utf8').trim().split('\n'), [String(hostPid), String(restart.pid)]);
+		if (a3.interrupt) {
+			const unknown = await message(observer, 'hub-durable-unknown');
+			assert.equal(unknown.details.requestId, requestId);
+		} else {
+			const settled = await message(observer, 'hub-durable-result', `operator-saw-${a3.id}`);
+			assert.deepEqual(settled.details, read(hostReceipt));
+		}
+		assert.equal(calls.length, providerCalls, 'real host restart did not replay inference');
+		assert.deepEqual(effects(), saved, 'no new tool calls/frames or changed receipts');
+		assert.deepEqual(dispatches(), runs);
+		assert.deepEqual(recovery(), before, 'restart did not mint recovery authority or append a new outcome');
+		t.diagnostic(`${a3.id}: ${a3.interrupt ? 'effect_unknown; no Fleet result' : 'one settled Fleet result'}; dispatch=${dispatchId}; attempt=${attemptId}; Hub ${hostPid}->${restart.pid}; worker-owning RPC ${workerParentPid}->${replacementPid} (reattach only); SDK child ${workerPid}; provider calls=${providerCalls} unchanged`);
+		await observer.stop();
+		return;
+	}
+
+	if (dispatchProbe) {
+		const ui = open('--hub-backend', 'durable');
+		await message(ui, 'hub-durable-session');
+		await ui.rpc('prompt', { message: 'Dispatch a local reviewer to review safe.txt.' });
+		await message(ui, 'hub-durable-result', 'operator-saw-dispatch-tool-return');
+		const workerCalls = calls.filter(call => call.reviewerWorker);
+		const hostCalls = calls.filter(call => !call.reviewerWorker);
+		assert.equal(hostCalls.length, 2, JSON.stringify(calls.map(call => ({ reviewer: call.reviewerWorker, tools: call.tools }))));
+		assert.ok((hostCalls[0].tools as any[]).some(tool => tool.function.name === 'dispatch_agent'));
+		const detail = (hostCalls[1].messages as any[]).find(item => item.role === 'tool');
+		assert.ok(detail, 'Fleet dispatch returned a tool result');
+		assert.ok(workerCalls.length >= 2, `distinct reviewer model turns for read and submit_result: ${JSON.stringify(detail).slice(0, 3200)}`);
+		assert.doesNotMatch(JSON.stringify(calls), /NEVER-TRANSMIT-FIXTURE/);
+		assert.doesNotMatch(JSON.stringify(calls), /not registered|unknown tool|Durable worker route is not ready/i);
+		const readTools = (workerCalls[0].tools as { function: { name: string; parameters: unknown } }[]).map(tool => tool.function);
+		assert.deepEqual(readTools.map(tool => tool.name), ['read', 'grep', 'find', 'ls', 'submit_result']);
+		const { createReadToolDefinition } = await import('@earendil-works/pi-coding-agent');
+		assert.deepEqual(readTools.find(tool => tool.name === 'read')?.parameters, createReadToolDefinition(cwd).parameters);
+		const state = await ui.rpc('get_state');
+		const journal = readFileSync(state.sessionFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+		const sessions = join(cwd, '.pi', 'agent-sessions', 'sessions');
+		const evidencePaths = readdirSync(sessions).flatMap(id => {
+			const runs = join(sessions, id, 'dispatches');
+			return existsSync(runs) ? readdirSync(runs).map(run => join(runs, run, 'result.json')).filter(path => existsSync(path)) : [];
+		});
+		assert.equal(evidencePaths.length, 1, 'one Fleet dispatch record');
+		const settled = JSON.parse(readFileSync(evidencePaths[0], 'utf8'));
+		const store = join(agentDir, 'fleet-durable', readdirSync(join(agentDir, 'fleet-durable'))[0]);
+		const roleStores = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name));
+		assert.equal(roleStores.length, 1, 'one worker store');
+		const workerStore = join(store, roleStores[0]);
+		const frames = readdirSync(workerStore).filter(name => /^tool-frame-.*\.json$/.test(name)).map(name => JSON.parse(readFileSync(join(workerStore, name), 'utf8')));
+		const receiptPath = join(workerStore, 'role-receipt.json');
+		if (dispatchDenied) {
+			assert.equal(frames.length, 1);
+			assert.equal(frames[0].path, 'protected.txt');
+			assert.equal(frames[0].denied, true);
+			assert.equal(frames[0].executed, false);
+			assert.equal(existsSync(receiptPath), false);
+			assert.equal(settled.specialistResult, undefined);
+			const deniedAttempt = JSON.parse(readFileSync(join(workerStore, 'role-attempt.json'), 'utf8'));
+			const terminalEvent = journal.filter(row => row.customType === 'agent-hub-recover-event')
+				.map(row => row.data.event).find(event => event.type === 'failure' && event.attemptId === deniedAttempt.attemptId);
+			assert.equal(terminalEvent?.category, 'indeterminate', JSON.stringify(journal.filter(row => row.customType === 'agent-hub-recover-event').map(row => row.data.event)));
+			const before = ui.events.length, modelCalls = calls.length;
+			await ui.rpc('prompt', { message: '/af-agents-restart reviewer' });
+			assert.match(JSON.stringify(ui.events.slice(before)), /Durable local restart refused/, ui.diagnostics());
+			assert.equal(calls.length, modelCalls);
+			assert.deepEqual(readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name)), roleStores);
+			assert.equal(readFileSync(state.sessionFile, 'utf8').trim().split('\n').filter(line => JSON.parse(line).customType === 'agent-hub-recover-event').length,
+				journal.filter(row => row.customType === 'agent-hub-recover-event').length, 'refusal must not reserve a new attempt');
+			return;
+		}
+		assert.ok(existsSync(receiptPath), `No settled worker receipt: ${JSON.stringify(detail).slice(0, 3200)}`);
+		const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+		assert.equal(receipt.acceptance, false);
+		assert.equal(receipt.identity.dispatchId, settled.dispatchId);
+		assert.equal(settled.specialistResult.evidence.length, 1);
+		assert.equal(settled.specialistResult.evidence[0].path, 'marker.ts');
+		assert.equal(receipt.specialistResult.evidence[0].sha256, settled.specialistResult.evidence[0].sha256);
+		const safe = frames.find(frame => frame.path === 'marker.ts');
+		assert.equal(safe?.executed, true);
+		assert.deepEqual(safe.hooks, { beforeToolCall: true, afterToolCall: true });
+		const ledger = journal.filter(row => row.customType === 'agent-hub-recover-event' && row.data.kind === 'ledger').map(row => row.data.event);
+		assert.equal(ledger.filter((event: { type: string; dispatchId?: string }) => event.type === 'dispatch' && event.dispatchId === settled.dispatchId).length, 1);
+		t.diagnostic(`A1 dispatch_agent: hub=durable; worker=pi-durable-1.6.1; dispatch=${settled.dispatchId}; SDK read and canonical submit_result`);
+		if (restartProbe) {
+			const before = ui.events.length;
+			const modelCalls = calls.length;
+			await ui.rpc('prompt', { message: '/af-agents-restart reviewer' });
+			const stores = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name) && name !== roleStores[0]);
+			assert.equal(stores.length, 1, JSON.stringify(ui.events.slice(before)) + ui.diagnostics());
+			const restarted = JSON.parse(readFileSync(join(store, stores[0], 'role-receipt.json'), 'utf8'));
+			assert.notEqual(restarted.identity.dispatchId, settled.dispatchId);
+			assert.notEqual(restarted.identity.attemptId, receipt.identity.attemptId);
+			assert.equal(restarted.specialistResult.evidence[0].sha256, receipt.specialistResult.evidence[0].sha256);
+			assert.ok(calls.slice(modelCalls).length >= 2);
+			assert.ok(calls.slice(modelCalls).every(call => call.reviewerWorker), 'restart must not generate a Hub model turn');
+		}
+		return;
+	}
+	if (researchMode) {
+		writeFileSync(join(cwd, 'plan.md'), 'PLAN-MARKER-77\n');
+		if (researchBudget) {
+			mkdirSync(join(cwd, '.ai'));
+			writeFileSync(join(cwd, '.ai/agent-fleet-overrides.md'), '## agent-hub\nagent-turn-timeout-s: 15\n');
+		}
+		const ui = open('--hub-backend', 'durable');
+		const response = researchBudget ? 'operator-saw-turn_timeout: per-run deadline exceeded' : 'operator-saw-WORKER-FINDING-77';
+		const session = await message(ui, 'hub-durable-session');
+		const deadline = performance.now() + 70_000;
+		const fail = (why: string) => { throw Error(`${why}\nui=${ui.pid} calls=${JSON.stringify(calls.map(call => ({ pid: call.pid, tools: call.tools, tail: JSON.stringify(call.messages).slice(-500) })))}\n${ui.diagnostics()}`); };
+		await ui.rpc('prompt', { message: 'Read plan.md then research RESEARCH-QUESTION and answer the operator.' });
+		if (researchJournalLost || researchJournalLostRunning) {
+			// Alter only the disposable fixture's journal, after the host has
+			// admitted the prompt (and optionally after a physical researcher starts).
+			await until(() => researchJournalLostRunning ? calls.find(call => call.pid !== calls[0]?.pid) : calls[0], ui.diagnostics);
+			const { sessionFile } = await ui.rpc('get_state');
+			const rows = readFileSync(sessionFile, 'utf8').trimEnd().split('\n');
+			const kept = rows.filter(line => JSON.parse(line).customType !== 'agent-hub-durable-submission');
+			assert.equal(kept.length, rows.length - 1);
+			writeFileSync(sessionFile, kept.join('\n') + '\n');
+			allowReply = true;
+			await message(ui, 'hub-durable-result', 'operator-saw-research-refused');
+			assert.equal(calls.filter(call => call.pid === calls[0].pid).length, 3, 'read, refused research, and final Hub response');
+			assert.equal(calls.filter(call => call.pid !== calls[0].pid).length, researchJournalLostRunning ? 1 : 0);
+			const sessions = join(cwd, '.pi', 'agent-sessions', 'sessions');
+			const dispatches = () => !existsSync(sessions) ? [] : readdirSync(sessions).flatMap(id => {
+				const runs = join(sessions, id, 'dispatches');
+				return existsSync(runs) ? readdirSync(runs).map(run => join(runs, run)) : [];
+			});
+			if (researchJournalLostRunning) {
+				const results = dispatches();
+				assert.equal(results.length, 1, 'no replay after losing the journal anchor');
+				const settled = JSON.parse(readFileSync(join(results[0], 'result.json'), 'utf8'));
+				assert.equal(settled.exitCode, 130);
+				assert.match(settled.output, /cancelled.*terminationConfirmed=true/s);
+				assert.ok(!ui.events.some(event => event.message?.details?.budgetStops), 'journal loss is not budget exhaustion');
+			} else assert.deepEqual(dispatches(), [], 'no Fleet dispatch was admitted');
+			return;
+		}
+		if (researchCancel) {
+			await until(() => calls.find(call => call.pid !== calls[0]?.pid && JSON.stringify(call.messages).includes('RESEARCH-QUESTION')),ui.diagnostics);
+			const state = await ui.rpc('get_state');
+			const rows = readFileSync(state.sessionFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+			const binding = rows.find(row => row.customType === 'agent-hub-durable-submission').data;
+			await ui.rpc('prompt',{message:'/hub-cancel '+binding.requestId});
+			await until(() => ui.events.find(event => event.message?.customType === 'hub-durable-failure' && event.message.details.failure === 'cancelled'),ui.diagnostics);
+			const evidence = await until(() => ui.events.find(event => event.message?.customType === 'hub-durable-state' && event.message.details.requestId === binding.requestId && event.message.details.state === 'stopped'),ui.diagnostics);
+			assert.equal(evidence.message.details.taskId,binding.taskId);
+			assert.equal(evidence.message.details.budgetStops,undefined);
+			const dirs = join(cwd,'.pi','agent-sessions','sessions');
+			const settled = await until(() => !existsSync(dirs) ? undefined : readdirSync(dirs).flatMap(sessionId => {
+				const runs = join(dirs,sessionId,'dispatches');
+				return !existsSync(runs) ? [] : readdirSync(runs).flatMap(run => {
+					const result = join(runs,run,'result.json');
+					return existsSync(result) ? [JSON.parse(readFileSync(result,'utf8'))] : [];
+				});
+			}).find(result => result.exitCode === 130),ui.diagnostics);
+			assert.match(settled.output,/cancelled.*terminationConfirmed=true/s);
+			if (calls.length !== 3) fail('expected two Hub model turns and one cancelled researcher');
+			return;
+		}
+		while (performance.now() < deadline && !ui.events.some(event => event.message?.content === response)) await delay(50);
+		if (!ui.events.some(event => event.message?.content === response)) fail('research ingress did not finish');
+		const starts = readFileSync(join(dir, 'host-starts'), 'utf8').trim().split('\n').filter(Boolean);
+		assert.deepEqual(starts, [String(calls[0].pid)], 'one host, distinct from the UI');
+		assert.notEqual(String(ui.pid), starts[0]);
+		const hostCalls = calls.filter(call => call.pid === starts[0] && !call.researchWorker);
+		const workerCalls = calls.filter(call => call.researchWorker || call.pid !== starts[0]);
+		const expectedRuns = researchBudget ? 2 : 1;
+		assert.equal(hostCalls.length, 2 + expectedRuns, 'one read, each assignment, and one operator answer');
+		assert.equal(workerCalls.length, researchProbe ? 2 : expectedRuns, 'only expected researcher model requests');
+		assert.notEqual(workerCalls[0].pid, String(ui.pid));
+		assert.doesNotMatch(JSON.stringify(workerCalls[0].messages), /Durable Host's offered tools/);
+		assert.ok((hostCalls[0].tools as any[]).some(tool => tool.function.name === 'spawn_research'));
+		assert.ok((hostCalls[0].tools as any[]).some(tool => tool.function.name === 'dispatch_agent'), 'registered dispatch stays listed; this ingress must not call it');
+		assert.ok(!hostCalls.some(call => (call.messages as any[]).some(message => message.role === 'assistant' && JSON.stringify(message).includes('"name":"dispatch_agent"'))));
+		assert.ok((hostCalls[1].messages as any[]).some(message => message.role === 'tool' && JSON.stringify(message).includes('PLAN-MARKER-77')));
+		assert.ok((hostCalls[2].messages as any[]).some(message => message.role === 'tool' && JSON.stringify(message).includes(researchBudget ? 'turn_timeout' : 'WORKER-FINDING-77')));
+		assert.match(JSON.stringify(workerCalls[0].messages), /RESEARCH-QUESTION/);
+		const state = await ui.rpc('get_state');
+		const journal = readFileSync(state.sessionFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+		const bindings = journal.filter(row => row.customType === 'agent-hub-durable-submission');
+		assert.equal(bindings.length, 1);
+		const store = join(agentDir, 'fleet-durable', readdirSync(join(agentDir, 'fleet-durable'))[0]);
+		assert.equal(readdirSync(store).filter(name => name.endsWith('.command.json')).length, 1);
+		const evidencePaths = [...new Set(Array.from(JSON.stringify(hostCalls.at(-1)!.messages).matchAll(/(\/[^"\\]+\/dispatches\/[0-9a-f-]{36}\/result\.json)/g), match => match[1]))];
+		assert.equal(evidencePaths.length, expectedRuns, 'each research return names distinct Fleet evidence');
+		assert.equal(readdirSync(dirname(dirname(evidencePaths[0]))).length, expectedRuns);
+		for (const [i, evidencePath] of evidencePaths.entries()) {
+			const request = JSON.parse(readFileSync(join(dirname(evidencePath), 'request.json'), 'utf8'));
+			const settled = JSON.parse(readFileSync(evidencePath, 'utf8'));
+			assert.ok(request.task.includes(`RESEARCH-QUESTION-${i + 1}`));
+			assert.equal(request.modelRequested, 'fixture/offline');
+			const dispatchId = basename(dirname(evidencePath));
+			const ledger = journal.filter(row => row.customType === 'agent-hub-recover-event' && row.data.kind === 'ledger').map(row => row.data.event);
+			const linked = ledger.filter((event: any) => event.type === 'dispatch' && event.dispatchId === dispatchId);
+			assert.equal(linked.length, 1, 'one journal binding for the actual physical dispatch');
+			const { operationId, attemptId } = linked[0];
+			assert.ok(ledger.some((event: any) => event.type === 'start' && event.operationId === operationId && event.attemptId === attemptId));
+			assert.deepEqual(request.durableSubmission, {
+				requestId: bindings[0].data.requestId, taskId: bindings[0].data.taskId, inputRevision: bindings[0].data.inputRevision,
+				operationId, attemptId,
+			}, 'real research evidence correlates the live submission and the reserved recovery attempt');
+			if (researchBudget) {
+				assert.equal(settled.exitCode, 124);
+				assert.match(settled.output, /turn_timeout: .*per-run deadline/);
+				assert.match(settled.output, /terminationConfirmed=true/);
+			} else assert.match(settled.output, /WORKER-FINDING-77/);
+		}
+		assert.equal(bindings[0].data.requestId, JSON.parse(readFileSync(commandPath(store, readdirSync(store).find(name => name.endsWith('.command.json'))!.slice(0, 64)), 'utf8')).requestId);
+		const checkBudgetState = async (viewer: typeof ui) => {
+			const snapshot = await until(() => viewer.events.find(event => event.type === 'message_end' && event.message?.customType === 'hub-durable-state' && typeof event.message.content === 'string' && event.message.content.includes('research turn_timeout') && event.message.details.budgetStops?.length === expectedRuns)?.message, viewer.diagnostics);
+			assert.equal(snapshot.details.requestId, bindings[0].data.requestId);
+			assert.equal(snapshot.details.taskId, bindings[0].data.taskId);
+			assert.equal(snapshot.details.inputRevision, bindings[0].data.inputRevision);
+			assert.ok(snapshot.details.phase, 'includes current Fleet task phase');
+			assert.deepEqual(snapshot.details.budgetStops, evidencePaths.map(path => basename(dirname(path))).sort().map(dispatchId => ({reason:'turn_timeout', dispatchId, terminationConfirmed:true})));
+		};
+		if (researchBudget) await checkBudgetState(ui);
+		else assert.ok(!ui.events.some(event => event.message?.details?.budgetStops));
+		const seen = calls.length;
+		const again = open('--hub-durable-session', session.details.sessionId);
+		await message(again, 'hub-durable-result', response);
+		if (researchBudget) await checkBudgetState(again);
+		assert.equal(readFileSync(join(dir, 'host-starts'), 'utf8').trim().split('\n').filter(Boolean).length, 1);
+		assert.equal(calls.length, seen, 'passive reattachment does not replay research');
+		if (researchProbe) {
+			assert.ok(hostCalls.every(call => call.entry === 'durable-entry-host.ts'));
+			assert.equal(existsSync(join(dir, 'native-role-pids')), false, 'Durable research does not launch Legacy Pi');
+			const roleStores = readdirSync(store).filter(name => /^role-[a-f0-9]{64}$/.test(name));
+			assert.equal(roleStores.length, 1, 'one per-attempt Durable worker store');
+			const catalog = (workerCalls[0].tools as {function: {name: string; parameters: unknown}}[]).map(tool => tool.function);
+			assert.deepEqual(catalog.map(tool => tool.name), ['read', 'grep', 'find', 'ls']);
+			const { createReadToolDefinition, createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition } = await import('@earendil-works/pi-coding-agent');
+			const sdk = [createReadToolDefinition(cwd), createGrepToolDefinition(cwd), createFindToolDefinition(cwd), createLsToolDefinition(cwd)];
+			assert.deepEqual(catalog.map(tool => tool.parameters), sdk.map(tool => tool.parameters));
+			const workerStore = join(store, roleStores[0]);
+			const identity = JSON.parse(readFileSync(join(workerStore, 'role-attempt.json'), 'utf8'));
+			assert.equal(identity.backend, 'pi-durable-1.6.1');
+			assert.equal(identity.dispatchId, basename(dirname(evidencePaths[0])));
+			const toolMessages = (workerCalls[1].messages as { role: string; content: unknown }[]).filter(message => message.role === 'tool');
+			assert.equal(toolMessages.length, 3);
+			assert.match(JSON.stringify(toolMessages), /SAFE-SOURCE-FIXTURE/);
+			assert.doesNotMatch(JSON.stringify(toolMessages), /NEVER-TRANSMIT-FIXTURE/);
+			const frames = readdirSync(workerStore).filter(name => /^tool-frame-.*\.json$/.test(name))
+				.map(name => JSON.parse(readFileSync(join(workerStore, name), 'utf8')));
+			assert.equal(frames.length, 3);
+			const safe = frames.find(frame => frame.path === 'safe.txt');
+			assert.equal(safe?.executed, true);
+			assert.deepEqual(safe.hooks, { beforeToolCall: true, afterToolCall: true });
+			for (const frame of [frames.find(frame => frame.path === 'protected.txt'), frames.find(frame => frame.tool === 'ls')]) {
+				assert.equal(frame?.denied, true);
+				assert.equal(frame.executed, false);
+			}
+			t.diagnostic(`A1 spawn_research: hub=durable; worker=pi-durable-1.6.1; dispatch=${identity.dispatchId}; SDK read executed, protected read and traversal refused`);
+		}
+		return;
+	}
 	if (terminal) {
 		const socket = join(dir, "tmux");
 		const bin = join(dir, "bin");
@@ -450,7 +1061,7 @@ globalThis.fetch = (input, init) => {
 	const observed = open("--hub-durable-session", sessionId);
 	await message(observed, "hub-durable-result", "fixture-original-4");
 	assert.equal(calls.length, 4, "one inference requesting tools and one consuming denials; no UI inference");
-	assert.deepEqual((calls[2].tools as any[]).map(t=>t.function.name), ["read"]);
+	assert.deepEqual((calls[2].tools as any[]).map((t:any)=>t.function.name).sort(), ["read","spawn_research"]);
 	const followUpContext = JSON.stringify(calls[3].messages);
 	assert.doesNotMatch(followUpContext, /SAFE-SOURCE-FIXTURE/);
 	assert.doesNotMatch(followUpContext, /NEVER-TRANSMIT-FIXTURE/);

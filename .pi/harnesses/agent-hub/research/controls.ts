@@ -4,7 +4,7 @@ import type { ResearchAgentDef, ResearchRuntime, ResearchState } from "./runtime
 export interface ResearchControlPorts<TDef extends ResearchAgentDef> {
 	runtime: ResearchRuntime<TDef>;
 	refresh(): void;
-	restartSpecialist(state: any, ctx: ExtensionContext): Promise<void>;
+	restartSpecialist(state: any, ctx: ExtensionContext, ingress?: 'slash'): Promise<void>;
 	getAgents(): Map<string, any>;
 	displayName(name: string): string;
 	modelWorkBlocked(ctx: ExtensionContext): boolean;
@@ -67,7 +67,7 @@ export function createResearchControls<TDef extends ResearchAgentDef>(ports: Res
 			const state = name ? ports.getAgents().get(name.toLowerCase()) : undefined;
 			if (!state) { ctx.ui.notify(`Usage: /af-agents-restart <name>. Known: ${specialistTargets(ports) || "none"}`, "error"); return; }
 			if (!state.task) { ctx.ui.notify(`${ports.displayName(state.def.name)} has no previous task to restart.`, "warning"); return; }
-			ctx.ui.notify(`Restarting ${ports.displayName(state.def.name)} (fresh)...`, "info"); await ports.restartSpecialist(state, ctx);
+			ctx.ui.notify(`Restarting ${ports.displayName(state.def.name)} (fresh)...`, "info"); await ports.restartSpecialist(state, ctx, 'slash');
 		},
 	};
 	return controls;

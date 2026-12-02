@@ -51,9 +51,9 @@ export function parseRecoveryResearchReport(text: unknown): RecoveryResearchRepo
 }
 
 /** An explicit recovery request: research first, correlated human decision, one original invocation. */
-export function createRecoveryContinuation(deps: ContinuationDeps): ToolExecutor<RecoveryContinuationRequest> {
+export function createRecoveryContinuation(deps: ContinuationDeps): (...args: [...Parameters<ToolExecutor<RecoveryContinuationRequest>>, ports?: Pick<ContinuationDeps, 'research' | 'execute'>]) => ReturnType<ToolExecutor<RecoveryContinuationRequest>> {
  const pending = new Set<string>();
- return async (toolCallId, request, signal, onUpdate, ctx) => {
+ return async (toolCallId, request, signal, onUpdate, ctx, ports) => {
   if (!ID.test(request.operationId) || !ID.test(request.attemptId)) return refuse('invalid_identity', 'Recovery requires the recorded operation and latest attempt identifiers.');
   if (pending.has(request.operationId)) return refuse('busy', 'Recovery analysis or continuation is already in progress for this operation.');
   const op = deps.guard.inspect(request.operationId), attempt = op?.attempts.at(-1);
@@ -90,7 +90,7 @@ export function createRecoveryContinuation(deps: ContinuationDeps): ToolExecutor
   let dispatchAttempted = false;
   try {
    onUpdate?.({ content: [{ type: 'text', text: 'A read-only researcher is analysing progress on the original task.' }], details: { status: 'recovery_analysis', operationId: op.operationId } });
-   const research = await deps.research(`${toolCallId}-analysis`, {
+   const research = await (ports ?? deps).research(`${toolCallId}-analysis`, {
     persona: 'researcher', artifacts: invocation.artifacts, read_scope: readScope,
     goal: 'Establish verified partial progress and remaining work on this exact interrupted task.',
     expected_result: 'One JSON object with completed, partial, remaining, unknown, externalEffects arrays of concise findings with evidence citations.',
@@ -125,7 +125,7 @@ export function createRecoveryContinuation(deps: ContinuationDeps): ToolExecutor
     },
    });
    if (!authorized || !permit || !valid()) return refuse('denied_or_stale', 'Continuation was denied, cancelled, stale or could not be recorded. No specialist was started.');
-   const result = await deps.guard.runContinuation(permit, () => { dispatchAttempted = true; return deps.execute(`${toolCallId}-continue`, structuredClone(invocation), signal, onUpdate, ctx); });
+   const result = await deps.guard.runContinuation(permit, () => { dispatchAttempted = true; return (ports ?? deps).execute(`${toolCallId}-continue`, structuredClone(invocation), signal, onUpdate, ctx); });
    return { ...result, details: { ...(result.details && typeof result.details === 'object' ? result.details : {}), continuation: { operationId: op.operationId, previousAttemptId: attempt.attemptId, reportRef, settlement: basis.settled ? 'runtime' : 'operator_attested' } } };
   } catch {
    if (dispatchAttempted) return { content: [{ type: 'text', text: 'The continuation has no verified result. Inspect the recorded operation before requesting another attempt; its outcome is unknown.' }], details: { status: 'recovery_failed', reason: 'continuation_outcome_unknown', recoveryCategory: 'indeterminate', operationId: op.operationId, pending: true, exitCode: 1 } };

@@ -3,10 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import {spawn} from 'node:child_process';
-import {once} from 'node:events';
+import {spawn, type ChildProcess} from 'node:child_process';
+import {EventEmitter, once} from 'node:events';
+import {randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {serveSubmissionRead} from './durable-read-channel.ts';
-import { createSubmissionRead } from './durable-session-read.ts';
+import { createSubmissionRead, createSubmissionRoleResult } from './durable-session-read.ts';
 import { runToolCall } from '@earendil-works/pi-agent-core';
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 
@@ -81,4 +83,156 @@ test('guarded read requires authority the Pi 1.6.1 Hub extension does not receiv
  assert.deepEqual(receipt,{done:true,first:'fixture-allowed',denied:true});
  assert.equal((await exited)[0],0);
  assert.equal(modelCalls, 0);
+});
+
+test('recovery consults the active SDK hooks before reserving either role and retains only executor receipts', async () => {
+ const signal = new AbortController().signal;
+ const owner = { signal, admit: () => true, ingress: 'recovery', toolCallId: 'recovery-test' } as const;
+ for (const role of ['dispatch_agent', 'spawn_research'] as const) {
+  let starts = 0, reservations = 0;
+  let mode: 'deny' | 'withdraw' | 'allow' = 'deny';
+  const tool = { name: role, parameters: { type: 'object', properties: {} },
+   execute: async () => { starts++; return { content: [{ type: 'text', text: 'observed' }], details: { exitCode: 1 } }; } };
+  const state = { tools: [tool], model: { api: 'fixture', provider: 'fixture', id: 'offline' } };
+  const session = { agent: { state,
+   beforeToolCall: async () => {
+    if (mode === 'withdraw') state.tools = [];
+    return { block: mode === 'deny' };
+   },
+   afterToolCall: async () => ({ details: { exitCode: 0 } }),
+  }, extensionRunner: { hasHandlers: () => true }, resourceLoader: { getExtensions: () => ({ errors: [] }) } };
+  const invoke = () => createSubmissionRoleResult(session as unknown as Parameters<typeof createSubmissionRoleResult>[0], signal, role)(
+   {}, owner as Parameters<ReturnType<typeof createSubmissionRoleResult>>[1], () => { reservations++; return true; });
+  await assert.rejects(invoke(), /verified result/);
+  mode = 'withdraw';
+  await assert.rejects(invoke(), /verified result/);
+  assert.equal(starts, 0);
+  assert.equal(reservations, 0);
+  state.tools = [tool];
+  mode = 'allow';
+  assert.deepEqual((await invoke()).result.details, { exitCode: 1 });
+  assert.equal(starts, 1);
+  assert.equal(reservations, 1);
+ }
+});
+
+class SubmissionPeer extends EventEmitter {
+ connected = true;
+ send(receipt: unknown, ack: () => void) { this.emit('receipt', receipt); ack(); }
+ disconnect() { this.connected = false; this.emit('disconnect'); }
+}
+const researchCall = (expiresAt: number, task = 'Read the fixture') => ({
+ type:'spawn_research', id:randomUUID(), request:'submission', arguments:{task},
+ task:{taskId:'fleet-task', inputRevision:'fixture'}, worktreeIdentity:'checkout', ownerPid:8, expiresAt,
+});
+
+test('research IPC grants a fresh deadline based on the resolved Fleet per-run limit', { timeout: 5000 }, async () => {
+ const { resolveTurnBudget } = await import('./run-budget.js');
+ const fleetRunMs = resolveTurnBudget('project').agentTurnMs;
+ assert.ok(fleetRunMs > 120_000);
+ const peer = new SubmissionPeer(), lifetime = new AbortController();
+ const deadlines: number[] = [];
+ serveSubmissionRead(peer as unknown as ChildProcess, 'submission', async () => '', lifetime.signal, async (_args, expiresAt) => {
+  deadlines.push(expiresAt); return 'settled';
+ }, fleetRunMs);
+ try {
+  for (let i = 0; i < 2; i++) {
+   const lower = Date.now();
+   const receipt = once(peer,'receipt');
+   peer.emit('message', {...researchCall(lower), expiresAt:undefined});
+   assert.equal((await receipt)[0].text, 'settled');
+   assert.ok(deadlines[i] >= lower + 2 * fleetRunMs + 60_000);
+   assert.ok(deadlines[i] <= Date.now() + 2 * fleetRunMs + 60_000);
+  }
+ } finally { lifetime.abort(); }
+});
+
+test('research IPC never re-executes an ID, even with conflicting arguments or after its reply', { timeout: 5000 }, async () => {
+ const peer = new SubmissionPeer(), lifetime = new AbortController();
+ const launched: unknown[] = [];
+ const receipts: unknown[] = [];
+ peer.on('receipt', value => receipts.push(value));
+ serveSubmissionRead(peer as unknown as ChildProcess, 'submission', async () => '', lifetime.signal, async args => {
+  launched.push(args.task); return String(args.task);
+ }, 10 * 60_000);
+ try {
+  const first = researchCall(Date.now() + 3000);
+  const response = once(peer,'receipt');
+  peer.emit('message', first);
+  peer.emit('message', {...first, arguments:{task:'Conflicting duplicate'}});
+  assert.deepEqual((await response)[0], {type:'receipt', request:'submission', id:first.id, text:'Read the fixture'});
+  peer.emit('message', first);
+  const second = researchCall(Date.now() + 3000, 'Different assignment');
+  const next = once(peer, 'receipt');
+  peer.emit('message', second);
+  await next;
+  assert.deepEqual(launched, ['Read the fixture','Different assignment']);
+  assert.equal(receipts.length, 2);
+ } finally { lifetime.abort(); }
+});
+
+test('a failed research receipt closes the channel without replaying the settled call', { timeout: 5000 }, async () => {
+ class BrokenPeer extends SubmissionPeer {
+  override send(_receipt: unknown, ack: (error?: Error) => void) { setImmediate(() => ack(Error('receipt lost'))); }
+ }
+ const peer = new BrokenPeer(), lifetime = new AbortController();
+ const launched: unknown[] = [];
+ serveSubmissionRead(peer as unknown as ChildProcess, 'submission', async () => '', lifetime.signal, async args => {
+  launched.push(args.task); return 'completed';
+ }, 10 * 60_000);
+ const disconnected = once(peer,'disconnect');
+ const call = researchCall(Date.now() + 3000);
+ peer.emit('message',call);
+ peer.emit('message',call);
+ peer.emit('message',researchCall(Date.now() + 3000, 'Must not start'));
+ await disconnected;
+ await delay(0);
+ assert.deepEqual(launched,['Read the fixture']);
+});
+
+test('research IPC rejects expired queued work and revokes an in-flight call at expiry', { timeout: 5000 }, async () => {
+ const peer = new SubmissionPeer(), lifetime = new AbortController();
+ const launched: unknown[] = [];
+ let reason: string | undefined;
+ serveSubmissionRead(peer as unknown as ChildProcess, 'submission', async () => '', lifetime.signal, async (args, _expiresAt, _bind, signal) => {
+  launched.push(args.task);
+  await delay(4000, undefined, {signal}).catch(() => { reason = signal.reason?.name; });
+  return 'late output';
+ }, 10 * 60_000);
+ try {
+  const live = researchCall(Date.now() + 150, 'Expires while running');
+  const queued = researchCall(Date.now() + 50, 'Expires before start');
+  const receipts: any[] = [];
+  const drained = new Promise<void>(resolve => peer.on('receipt', receipt => { receipts.push(receipt); if(receipts.length === 2) resolve(); }));
+  peer.emit('message',live); peer.emit('message',queued);
+  await drained;
+  assert.deepEqual(launched, ['Expires while running']);
+  assert.equal(reason,'TimeoutError');
+  assert.deepEqual(receipts.map(r => [r.id, r.text]), [[live.id,undefined],[queued.id,undefined]]);
+ } finally { lifetime.abort(); }
+});
+
+test('revoking a submission or disconnecting aborts active research and drops queued work', { timeout: 5000 }, async () => {
+ for (const disconnect of [false,true]) {
+  const peer = new SubmissionPeer(), lifetime = new AbortController();
+  const calls: unknown[] = [], receipts: unknown[] = [];
+  peer.on('receipt', receipt => receipts.push(receipt));
+  let finish!: () => void;
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+  serveSubmissionRead(peer as unknown as ChildProcess, 'submission', async () => '', lifetime.signal, async (args,_expiresAt,_bind,signal) => {
+   calls.push(args.task);
+   signal.addEventListener('abort',finish,{once:true});
+   await finished;
+   return 'must not be delivered';
+  }, 10 * 60_000);
+  peer.emit('message',researchCall(Date.now() + 3000));
+  peer.emit('message',researchCall(Date.now() + 3000,'queued'));
+  await Promise.resolve();
+  assert.deepEqual(calls,['Read the fixture']);
+  if(disconnect) peer.disconnect(); else lifetime.abort();
+  await finished;
+  await delay(0);
+  assert.deepEqual(calls,['Read the fixture']);
+  assert.deepEqual(receipts,[]);
+ }
 });
