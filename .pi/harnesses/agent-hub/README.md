@@ -697,8 +697,9 @@ fallback stream keeps the legacy zoom controls. Both overlays size to the termin
 `/af-agents-history` (or **`h`** while the Fleet Dashboard is open) opens a read-only overlay (same chrome as `/af-zoom`) that replays the session as an
 execution **tree**:
 
-- **Operator turns** — each dispatcher turn that actually dispatched something is a depth-0 row
-  labelled `(dispatcher)`. Chat-only turns add no rows.
+- **Operator turns** — each locally started Durable request has an `Operator (model name)` row, even
+  without workers. Reattaching does not backfill timings from old receipts. Legacy turns still show
+  `Dispatcher (dispatcher)` only when they launched a worker.
 - **Dispatched specialists and research helpers** nest one level beneath the turn that launched them;
   **delegate sub-sub-agents** nest one level deeper still under the specialist that spawned them — in
   start order at every level.
@@ -706,16 +707,16 @@ execution **tree**:
   concurrent fan-out reads as a visually grouped block.
 - **Real-work durations** — each row shows that node's *own* work: its span **minus the time it spent
   awaiting children**. A dispatcher blocked on six concurrent agents is credited only for the time it
-  actually worked between/around the awaits, never for the await itself — so the same wall-clock isn't
-  counted twice up the tree. The same subtraction applies to a specialist awaiting its own delegate
+  actually worked between/around the awaits, never for the await itself. Overlapping waits are
+  subtracted only once. The same subtraction applies to a specialist awaiting its own delegate
   children. Format: plain seconds under a minute (`42sec`), `m:ss` above it (`10:20min` for 620s).
   Running rows tick live (the overlay re-renders once a second) and a new dispatch appears the instant
   it starts.
 - **Footer** shows `Σ real work <total> · <n> runs (agents <a> + dispatchers <d>)` — the real work of
   *everyone*: the dispatched specialists' and research helpers' full runtime (`agents`) plus each
   dispatcher turn's own work (`dispatchers` — its span minus the time it awaited agents **and** the
-  human via `ask_user`). Wall-clock is deliberately **not** shown: it would fold in the idle gaps
-  while you're away between turns, and `ask_user` waits are subtracted for the same reason.
+  human via `ask_user`). When Durable turns are present, this component is labelled `operators`.
+  The footer does not include idle gaps between turns.
 
 Navigate with `↑/↓`, press `G` to jump back to the live tail, and `Q`/`Esc` to close. The log resets
 on each session start.

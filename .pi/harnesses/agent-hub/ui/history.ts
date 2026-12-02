@@ -20,11 +20,15 @@ export class HistoryUI {
 	private scrollOffset = 0;
 	private followTail = true;
 
-	constructor(
-		private getEntries: () => HistoryEntry[],
-		private getLabel: () => string,
-		private onDone: () => void,
-	) {}
+	private getEntries: () => HistoryEntry[];
+	private getLabel: () => string;
+	private onDone: () => void;
+
+	constructor(getEntries: () => HistoryEntry[], getLabel: () => string, onDone: () => void) {
+		this.getEntries = getEntries;
+		this.getLabel = getLabel;
+		this.onDone = onDone;
+	}
 
 	handleInput(data: string, tui: any): void {
 		if (matchesKey(data, Key.up)) {
@@ -103,9 +107,8 @@ export class HistoryUI {
 	}
 
 	// Build the display rows by walking the parent→child tree. Siblings are sorted by
-	// start time; those whose runs overlap form a "wave" and are marked parallel
-	// (a "│→" connector). Indentation tracks tree depth, so delegate sub-sub-agents
-	// nest under the specialist that spawned them.
+	// start time; concurrent siblings use the original │→ marker, and indentation
+	// shows ancestry (including delegates nested under their specialist).
 	private buildRows(childrenOf: Map<HistoryEntry | null, HistoryEntry[]>, width: number, theme: any, now: number): string[] {
 		// Mark parallel waves within each sibling group.
 		const parallel = new Set<HistoryEntry>();
@@ -142,7 +145,7 @@ export class HistoryUI {
 			const connector = isPar ? theme.fg("accent", "│→ ") : "";
 			let label: string;
 			if (entry.kind === "orchestrator") {
-				label = `${theme.bold(theme.fg("accent", entry.name))} ${theme.fg("dim", "(dispatcher)")}`;
+				label = `${theme.bold(theme.fg("accent", entry.name))} ${theme.fg("dim", `(${entry.model ?? "dispatcher"})`)}`;
 			} else if (entry.kind === "delegate") {
 				label = `${theme.fg("dim", entry.name)} ${theme.fg("dim", "(delegate)")}`;
 			} else {
@@ -183,7 +186,7 @@ export class HistoryUI {
 			const dispatcherMs = dispatchers.reduce((n, e) => n + this.realWorkMs(e, childrenOf.get(e) ?? [], now), 0);
 			summaryLine =
 				theme.fg("success", theme.bold(` Σ real work ${fmtDuration(agentMs + dispatcherMs)}`)) +
-				theme.fg("dim", ` · ${runEntries.length} runs  (agents ${fmtDuration(agentMs)} + dispatchers ${fmtDuration(dispatcherMs)})`);
+				theme.fg("dim", ` · ${runEntries.length} runs  (agents ${fmtDuration(agentMs)} + ${dispatchers.some(e => e.model !== undefined) ? "operators" : "dispatchers"} ${fmtDuration(dispatcherMs)})`);
 		}
 
 		const bottom = new Container();

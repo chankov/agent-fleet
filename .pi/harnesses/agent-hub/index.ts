@@ -284,6 +284,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	// One Durable request is one operator turn. The goal loop settles after it exactly as it
 	// does after agent_settled, which a Durable Hub never emits (the UI's own agent takes no turn).
 	let operatorRunStartedAt: number | undefined;
+	const executionHistory = createExecutionHistoryStore();
 	const durableGoalTurns: DurableTurnEvents = {
 		display: () => refreshFleetUi?.(),
 		started: text => { goalLoop.agentStart(); goalLoop.messageStart({ role: "user", content: text }); },
@@ -298,7 +299,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		},
 	};
 	const durable = process.env.AGENT_FLEET_HUB_DURABLE === "1"
-		? createDurableEntry(extensionApi, async () => { await assessHubInput(); return buildHubSystemPrompt().systemPrompt; }, grant, hostScript, () => accessTaskIdentity(), persistBinding, () => durableFleetPhase(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() })), () => DURABLE_FLEET_CALL_MS, () => sessionDir, durableGoalTurns)
+		? createDurableEntry(extensionApi, async () => { await assessHubInput(); return buildHubSystemPrompt().systemPrompt; }, grant, hostScript, () => accessTaskIdentity(), persistBinding, () => durableFleetPhase(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() })), () => DURABLE_FLEET_CALL_MS, () => sessionDir, durableGoalTurns, executionHistory)
 		: undefined;
 	if (durable) provideStats?.(durable.stats);
 	const pi = durable?.api ?? extensionApi;
@@ -388,11 +389,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	// Metadata only: prompt text is never retained by this ledger.
 	let lastHubLedger: ContextBudgetComponent[] = [];
 	let nextResearchId = 1;
-
-	// ── Execution history (/af-agents-history) ──────────
-	// The typed store owns entries and turn/ask_user bookkeeping; index.ts owns
-	// composition and wires lifecycle events to its explicit API.
-	const executionHistory = createExecutionHistoryStore();
 
 	let researchPersonas: AgentDef[] = [];
 	/** Agent files the Hub does not dispatch (decision D2) and roles with no definition. */
