@@ -5,7 +5,9 @@ import { lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { publishRecord, readRecord } from './durable-entry-store.ts';
 
-const definition = { schema: 1, tools: 1, runtime: '1.6.1' };
+const definition = { schema: 1, tools: 1, runtime: '1.7.0' };
+// Runtimes whose stores open unchanged: 1.6.1 and 1.7.0 share SQLite schema 2.
+const compatibleRuntimes: readonly string[] = ['1.6.1', definition.runtime];
 export function checkStoreDefinition(dir: string, initialize = false) {
 	const path = join(dir, 'fleet-format.json');
 	let stat = lstatSync(path, { throwIfNoEntry: false });
@@ -25,12 +27,12 @@ export function checkStoreDefinition(dir: string, initialize = false) {
 	if (
 		format?.schema !== definition.schema ||
 		format.tools !== definition.tools ||
-		format.runtime !== definition.runtime
+		!compatibleRuntimes.includes(format.runtime)
 	)
 		throw Error('Unsupported Durable store or tool definition');
 }
 
-// SDK 1.6.1 has two ordered migrations. This check is also used on a
+// SDK 1.7.0 has two ordered migrations. This check is also used on a
 // passive attachment, where importing or starting the scheduler is forbidden.
 export function checkConversationSchema(dir: string) {
 	const path = join(dir, 'conversation.sqlite');

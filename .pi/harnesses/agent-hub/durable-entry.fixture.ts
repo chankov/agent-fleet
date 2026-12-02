@@ -608,7 +608,7 @@ globalThis.fetch = (input, init) => {
 		const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
 		const identity = read(join(roleStore, 'role-attempt.json'));
 		const { operationId, attemptId, dispatchId } = identity;
-		assert.equal(identity.backend, 'pi-durable-1.6.1');
+		assert.equal(identity.backend, 'pi-durable-1.7.0');
 		assert.equal(identity.role, a3.role);
 		assert.equal(identity.taskId, taskId);
 		const ledger = recovery().filter(row => row.data.kind === 'ledger').map(row => row.data.event);
@@ -850,7 +850,7 @@ globalThis.fetch = (input, init) => {
 		assert.deepEqual(safe.hooks, { beforeToolCall: true, afterToolCall: true });
 		const ledger = journal.filter(row => row.customType === 'agent-hub-recover-event' && row.data.kind === 'ledger').map(row => row.data.event);
 		assert.equal(ledger.filter((event: { type: string; dispatchId?: string }) => event.type === 'dispatch' && event.dispatchId === settled.dispatchId).length, 1);
-		t.diagnostic(`A1 dispatch_agent: hub=durable; worker=pi-durable-1.6.1; dispatch=${settled.dispatchId}; SDK read and canonical submit_result`);
+		t.diagnostic(`A1 dispatch_agent: hub=durable; worker=pi-durable-1.7.0; dispatch=${settled.dispatchId}; SDK read and canonical submit_result`);
 		if (restartProbe) {
 			const before = ui.events.length;
 			const modelCalls = calls.length;
@@ -1005,7 +1005,7 @@ globalThis.fetch = (input, init) => {
 			assert.deepEqual(catalog.map(tool => tool.parameters), sdk.map(tool => tool.parameters));
 			const workerStore = join(store, roleStores[0]);
 			const identity = JSON.parse(readFileSync(join(workerStore, 'role-attempt.json'), 'utf8'));
-			assert.equal(identity.backend, 'pi-durable-1.6.1');
+			assert.equal(identity.backend, 'pi-durable-1.7.0');
 			assert.equal(identity.dispatchId, basename(dirname(evidencePaths[0])));
 			const toolMessages = (workerCalls[1].messages as { role: string; content: unknown }[]).filter(message => message.role === 'tool');
 			assert.equal(toolMessages.length, 3);
@@ -1021,7 +1021,7 @@ globalThis.fetch = (input, init) => {
 				assert.equal(frame?.denied, true);
 				assert.equal(frame.executed, false);
 			}
-			t.diagnostic(`A1 spawn_research: hub=durable; worker=pi-durable-1.6.1; dispatch=${identity.dispatchId}; SDK read executed, protected read and traversal refused`);
+			t.diagnostic(`A1 spawn_research: hub=durable; worker=pi-durable-1.7.0; dispatch=${identity.dispatchId}; SDK read executed, protected read and traversal refused`);
 		}
 		return;
 	}

@@ -10,6 +10,6 @@ Recover local role assignments and peer deliveries across restarts, preserve rol
 Before upgrading:
 
 - Node.js 22.19 or newer is required (previously 18).
-- Run `just fleet deps` (or `just fleet setup --allow-exec`) once. The Hub runtime has a new pinned dependency and `just fleet` stops at its preflight until it is installed, for either backend.
+- Run `just fleet deps` (or `just fleet setup --allow-exec`) once. The Hub runtime now pins Pi and Pi Durable 1.7.0 and `just fleet` stops at its preflight until it is installed, for either backend.
 - The Durable operator has a smaller tool catalog than Legacy: guarded `read`, `spawn_research`, `dispatch_agent`, `set_task_tier` and, with peers, `coms_list`, `coms_send` and `coms_get`. `ask_user`, the assertion tools, `debate_panel`, `poll_panel`, `coms_await`, `run_flow` and the Herdr tools are available to the model only on Legacy. `/af-debate` and `/af-poll` work on both.
 - A local Durable editor replaces existing files named exactly in its scope. Creating files, `edit` and `bash` need a peer or a Legacy Hub. See "Local Durable worker permissions" in `docs/agents.md`.

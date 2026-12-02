@@ -23,11 +23,21 @@ test('admit the previous SDK schema only after migrating a copy; reject an unsup
 	const next = new DatabaseSync(file, { readOnly: true });
 	assert.equal(next.prepare('SELECT version FROM durable_schema').get()?.version, 2);
 	next.close();
-	writeFileSync(join(dir, 'fleet-format.json'), JSON.stringify({ schema: 1, tools: 999, runtime: '1.6.1' }));
+	writeFileSync(join(dir, 'fleet-format.json'), JSON.stringify({ schema: 1, tools: 999, runtime: '1.7.0' }));
 	const bytes = readFileSync(file);
 	assert.throws(() => checkStoreDefinition(dir), /unsupported/i);
 	await assert.rejects(openCompatibleConversation(dir), /unsupported/i);
 	assert.deepEqual(readFileSync(file), bytes);
+});
+
+test('a store written by Pi 1.6.1 stays readable; an unknown runtime is refused', (t) => {
+	const dir = mkdtempSync(join(tmpdir(), 'af-format-runtime-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const format = join(dir, 'fleet-format.json');
+	writeFileSync(format, JSON.stringify({ schema: 1, tools: 1, runtime: '1.6.1' }), { mode: 0o600 });
+	assert.doesNotThrow(() => checkStoreDefinition(dir));
+	writeFileSync(format, JSON.stringify({ schema: 1, tools: 1, runtime: '1.5.2' }), { mode: 0o600 });
+	assert.throws(() => checkStoreDefinition(dir), /unsupported/i);
 });
 
 test('a dangling format or database link cannot redirect initialization', async (t) => {
