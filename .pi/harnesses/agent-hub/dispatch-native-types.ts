@@ -226,6 +226,7 @@ export interface NativeDispatchDeps {
 		ctx: ExtensionContext,
 		inputArtifacts: DispatchInputArtifactPreview[],
 		scopeGlobs: string[],
+	expectedSession?: string,
 	): Promise<ComsDispatchResult | null>;
 	runDriftJudge(input: any, ctx: ExtensionContext): Promise<import("./drift-runtime.ts").DriftJudgeOutcome | { verdict: string; reason: string } | null>;
 	createDriftMonitor?(config: { scopeGlobs: string[]; allowGlobs: string[] }): import("./drift-runtime.ts").DriftMonitorLike;
@@ -268,6 +269,7 @@ export interface NativeRunBase {
 }
 
 export interface PreparedNativeRun extends NativeRunBase {
+ readonly assignedEvidenceFile?: string;
  admittedCwd: string;
  nativeAdmitted(): boolean;
  damageRegistration?: import('./damage-guard-owners.ts').DamageSpawnRegistration | null;
@@ -297,7 +299,7 @@ export interface PreparedNativeRun extends NativeRunBase {
 }
 
 export interface NativeSpawnOutcome {
-	res: SpawnPiAgentResult;
+	res: Omit<SpawnPiAgentResult, 'lifecycle'> & { lifecycle?: SpawnPiAgentResult['lifecycle'] };
 	runBilled: number;
 	runOut: number;
 	sessionRecycled: boolean;

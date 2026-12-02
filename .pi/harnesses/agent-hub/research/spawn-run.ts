@@ -43,12 +43,17 @@ export async function runResearchSpawn<TDef extends ResearchAgentDef>(
 	const startTime = Date.now();
  const launchIdentity = deps.launchIdentity?.(), sessionDir = deps.hubState.getSessionDir();
  const ownerId = state.dispatchId, sessionPath = state.sessionPath, cwd = ctx.cwd || process.cwd();
+ const durableOwner = admission?.durableOwner, recoveryAttempt = admission?.recoveryAttempt;
+ if (durableOwner) signal = signal ? AbortSignal.any([signal, durableOwner.signal]) : durableOwner.signal;
  const admittedTools = state.def.tools, toolsExplicit = state.def.toolsExplicit, toolCap = deps.researchTools;
  const readScope = Object.freeze([...(admission?.readScope ?? [])]);
  const admitted = () => {
   try {
    const currentScope = admission?.readScope ?? [];
-   return state.dispatchId === ownerId && state.sessionPath === sessionPath &&
+   const locations = durableOwner?.stateLocations();
+   return (!durableOwner || (durableOwner.cwd === cwd && locations?.evidenceSessionDir === sessionDir &&
+    locations.journalFile === ctx.sessionManager.getSessionFile())) &&
+    state.dispatchId === ownerId && state.sessionPath === sessionPath &&
     (ctx.cwd || process.cwd()) === cwd && state.def.tools === admittedTools &&
     state.def.toolsExplicit === toolsExplicit && deps.researchTools === toolCap &&
     currentScope.length === readScope.length && currentScope.every((path, i) => path === readScope[i]) &&
@@ -72,7 +77,20 @@ export async function runResearchSpawn<TDef extends ResearchAgentDef>(
 	};
 
 	try {
-	beginExecutionEvidence(dirname(dirname(state.evidenceDir)), state.dispatchId, { task: prompt, agent: state.def.name, modelRequested: state.model }, inputArtifacts);
+		const binding = durableOwner && recoveryAttempt?.taskId === durableOwner.taskId && recoveryAttempt.toolCallId === durableOwner.toolCallId
+			? { requestId: durableOwner.requestId, taskId: durableOwner.taskId, inputRevision: durableOwner.inputRevision,
+				operationId: recoveryAttempt.operationId, attemptId: recoveryAttempt.attemptId }
+			: undefined;
+		if (durableOwner && (!binding || !admitted() || !recoveryAttempt?.bindDispatch(ownerId))) {
+			return settle('error', 'error', 'Research recovery binding refused', {
+				output: 'Research recovery binding refused; no child started.', exitCode: 1, elapsed: Date.now() - startTime,
+				lifecycle: { launched: false, closeSeen: false },
+			});
+		}
+		beginExecutionEvidence(dirname(dirname(state.evidenceDir)), state.dispatchId, {
+			task: prompt, agent: state.def.name, modelRequested: state.model,
+			...(binding && { durableSubmission: binding }),
+		}, inputArtifacts);
 		if (!state.histEntry) state.histEntry = deps.executionHistory.start("research", `Research r${state.id}`);
 
   if (!admitted()) return settle('error', 'error', 'Research admission cancelled', { output: 'Research cancelled or admission changed; no child started.', exitCode: 143, elapsed: 0, lifecycle: { launched: false, closeSeen: false } });
@@ -121,9 +139,10 @@ export async function runResearchSpawn<TDef extends ResearchAgentDef>(
    try { return discoveryAdmitted() && (!damage || damage.validate() === true); } catch { return false; }
   };
   if (!launchAdmitted()) throw Error('Research admission changed after damage preparation; no child started.');
-		const res = await deps.providerSemaphore.run(state.model, () => {
+		const res = await deps.providerSemaphore.run(state.model, async () => {
    if(!launchAdmitted())throw Error('Research admission changed while queued; no child started.');
    spawnAttempted = true;
+   // A Durable researcher runs natively, as on Legacy: read, grep, find and ls under Damage Control.
    return deps.spawnPiAgentWithModelFallback({
    discoveryRegistration:discovery?.registration?{...discovery.registration,admit:launchAdmitted}:undefined,
    damageRegistration: damage ? { tools: damage.tools, validate: launchAdmitted, open: physical => damage.open(physical) } : undefined,

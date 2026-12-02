@@ -6,6 +6,7 @@
 // Everything here is data + pure functions so the policy is unit-testable
 // away from the harness.
 
+import { isAbsolute, resolve } from "node:path";
 import { checkScope } from "./scope-gate.js";
 
 export const WATCHDOG_SETTINGS = ["on", "off", "auto"];
@@ -101,7 +102,8 @@ export function createDriftMonitor(cfg = {}) {
 	const scopeGlobs = (cfg.scopeGlobs || []).filter(Boolean);
 	const allowGlobs = (cfg.allowGlobs || []).filter(Boolean);
 	// A path in EITHER the declared scope or the hub-owned allowlist is in scope.
-	const effectiveScope = [...scopeGlobs, ...allowGlobs];
+	const rooted = path => cfg.cwd && !isAbsolute(path) ? resolve(cfg.cwd, path) : path;
+	const effectiveScope = [...scopeGlobs, ...allowGlobs].map(rooted);
 	const writeTools = new Set(cfg.writeTools || DRIFT_DEFAULTS.writeTools);
 	const maxRepeats = cfg.maxRepeats ?? DRIFT_DEFAULTS.maxRepeats;
 	const maxConsecutiveFailures = cfg.maxConsecutiveFailures ?? DRIFT_DEFAULTS.maxConsecutiveFailures;
@@ -214,7 +216,7 @@ export function createDriftMonitor(cfg = {}) {
 			lastScopeViolation = null;
 			if (scopeGlobs.length > 0 && writeTools.has(toolName)) {
 				const path = pathFromArgs(argStr);
-				if (path && checkScope([path], effectiveScope).outOfScope.length > 0) {
+				if (path && checkScope([rooted(path)], effectiveScope).outOfScope.length > 0) {
 					lastScopeViolation = `${toolName} touched ${path} — outside the declared scope (${scopeGlobs.join(", ")})`;
 					return { rule: "scope", terminal: false, detail: lastScopeViolation };
 				}

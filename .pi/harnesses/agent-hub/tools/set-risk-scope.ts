@@ -13,7 +13,7 @@ export function registerSetRiskScope(pi: ExtensionAPI, toolCtx: ToolContext): vo
 			"Declare the current task's correctness risk and process scope, never inferred from prose. A risk change or a scope expansion needs a reason; expansion also reassesses risk. Lowering never clears acceptance, plan or review. Binds a pending input to this task.",
 		parameters: Type.Object({
 			risk: Type.String({ description: "unknown | low | high" }),
-			scope: Type.String({ description: "read-only | small | wide" }),
+			scope: Type.Optional(Type.String({ description: "read-only | small | wide; omit to keep the scope" })),
 			reason: Type.Optional(Type.String({ description: "Why the risk changed or the scope expanded." })),
 		}),
 		execute(toolCallId, params, signal, onUpdate, ctx) {

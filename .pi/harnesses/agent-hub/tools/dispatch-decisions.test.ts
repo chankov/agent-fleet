@@ -1047,3 +1047,81 @@ test("native and peer reviewers give the same findings list after validation; an
  assert.deepEqual([refused.valid,refused.askAgain,refused.problems[0].kind],[false,true,"invalid_finding"]);
  assert.match(invalid.r.content[0].text as string,/✗ Findings list refused: finding 1: kind must be blocking or nonblocking\. Nothing of it was applied; the open findings stay\. Ask the reviewer once more for a valid list, with the same scope\./);
 });
+
+test("a committed checkpoint registers its complete Git delta with actual independent checks",async t=>{
+ const f=await operatorStateFixture(t);
+ const {execFileSync}=await import('node:child_process');
+ const git=(...args:string[])=>execFileSync('git',['-c','user.name=fixture','-c','user.email=fixture@example.test',...args],{cwd:f.cwd,encoding:'utf8'}).trim();
+ git('add','a.ts');git('commit','-qm','base');
+ const base=git('rev-parse','HEAD');
+ writeFileSync(join(f.cwd,'a.ts'),'export const a=2;\n');
+ writeFileSync(join(f.cwd,'b.ts'),'export const b=2;\n');
+ git('add','.');git('commit','-qm','checkpoint');
+ const params={agent:'reviewer',task:'Review integrated checkpoint',review_mode:'operator-current-state' as const,backend:'native' as const,review_base:base};
+ const review=(scope:string[])=>f.run('checkpoint',{...params,scope},undefined,undefined,{cwd:f.cwd} as any);
+ assert.match((await review(['a.ts'])).content[0].text,/operator_state_commit_scope_mismatch/);
+ const outcome=await review(['a.ts','b.ts']);
+ assert.equal((outcome.details as any).operatorStateVerification.status,'accepted');
+ assert.deepEqual(f.state().changedFiles,['a.ts','b.ts']);
+ const acceptedProof=f.state().review.evidenceRef;
+ writeFileSync(join(f.cwd,'b.ts'),'uncommitted');
+ assert.match((await review(['a.ts','b.ts'])).content[0].text,/operator_state_dirty_commit_target/);
+ assert.ok(acceptedProof);
+ assert.equal(f.state().review.evidenceRef,acceptedProof);
+});
+
+test("the main Hub owns a reviewer in a linked checkout and revalidates its proof there after reload",async t=>{
+ const f=await operatorStateFixture(t);
+ const {execFileSync}=await import('node:child_process');
+ const {sessionRootsFromEnv}=await import('../../lib/workspace-context.ts');
+ const {stageRevisionCurrent,normalizeProcessState}=await import('../process-obligations.ts');
+ const git=(cwd:string,...args:string[])=>execFileSync('git',['-c','user.name=fixture','-c','user.email=fixture@example.test',...args],{cwd,encoding:'utf8'}).trim();
+ git(f.cwd,'add','a.ts');git(f.cwd,'commit','-qm','base');
+ const base=git(f.cwd,'rev-parse','HEAD');
+ const temp=mkdtempSync(join(tmpdir(),'review-worktree-'));t.after(()=>rmSync(temp,{recursive:true,force:true}));
+ const target=join(temp,'checkpoint');git(f.cwd,'worktree','add','--detach',target,'HEAD');
+ writeFileSync(join(target,'a.ts'),'checkpoint\n');git(target,'commit','-qam','checkpoint');
+ writeFileSync(join(f.cwd,'a.ts'),'unrelated draft\n');
+ const original=f.d.dispatchAgent;let launches=0;
+ f.d.dispatchAgent=async(...args:any[])=>{
+  launches++; assert.equal(args[2].cwd,target);assert.equal(sessionRootsFromEnv()?.executionRoot,target);
+  return original(...args);
+ };
+ const p={agent:'reviewer',task:'Integrated checkpoint',scope:['a.ts'],review_mode:'operator-current-state' as const,backend:'native' as const,review_base:base,review_head:git(target,'rev-parse','HEAD'),worktree:target};
+ const run=(params:any)=>f.run('target-review',params,undefined,undefined,{cwd:f.cwd} as any);
+ assert.equal((await run({...p,backend:'coms'})).details?.started,false);
+ const moved=await run({...p,review_head:base});
+ assert.match(moved.content[0].text,/operator_state_commit_head_changed/);
+ const foreign=join(temp,'foreign');
+ mkdirSync(foreign);git(foreign,'init','-q');
+ assert.equal((await run({...p,worktree:foreign})).details?.started,false);
+ assert.equal((await run({...p,agent:'editor'})).details?.started,false);
+ assert.equal(launches,0);
+ const result=await run(p);assert.equal((result.details as any).operatorStateVerification?.status,'accepted',JSON.stringify(result.content));
+ assert.equal(launches,1);assert.equal(sessionRootsFromEnv(),undefined);
+ const restored=normalizeProcessState(JSON.parse(JSON.stringify(f.state())));
+ const current=()=>revisionOf(f.cwd,[]);
+ for(const stage of [restored.acceptance,restored.review])assert.ok(stageRevisionCurrent(stage,current,restored.changedFiles));
+ writeFileSync(join(f.cwd,'a.ts'),'new parent draft');
+ assert.equal(stageRevisionCurrent(restored.review,current,restored.changedFiles),false);
+ writeFileSync(join(f.cwd,'a.ts'),'unrelated draft\n');
+ assert.notEqual(restored.review.revision,current());
+ writeFileSync(join(target,'a.ts'),'changed after approval');
+ assert.equal(stageRevisionCurrent(restored.review,current,restored.changedFiles),false);
+ assert.equal(readFileSync(join(f.cwd,'a.ts'),'utf8'),'unrelated draft\n');
+});
+
+test("wide acceptance review routes a current failed integration check back to implementation", async t => {
+ const {cwd, d} = await gitDiagnosticsFixture(t);
+ const state = applyProcessClassification(createProcessState(), {risk:"low", scope:"wide", reason:"integration"}).state;
+ const revision = revisionOf(cwd, []);
+ d.state.getProcessState = () => noteProcessStage(state, "acceptance", {revision, evidenceRef:"check", changedFiles:["src/api.ts","README.md"]});
+ d.state.getAssertions = () => [{id:"A1", tag:"test", text:"Exercise normal ingress", source:"plan", testCommand:"npm test", status:"failed", evidenceTaskId:d.noProgress.taskId(), evidenceRevision:revision}];
+ d._agents.set("reviewer", {def:{name:"reviewer",tools:"read"},runCount:0,lastBackend:"native"});
+ const run = createDispatchExecutor(d as any);
+ const review = () => run("review", {agent:"reviewer", practices:["independent-review"], task:"Inspect integration", scope:["src/api.ts"]}, undefined, undefined, {cwd} as any);
+ assert.equal((await review()).details.reason, "review_blocked_by_failed_check");
+ writeFileSync(join(cwd,"src/api.ts"),"export const value = 2;");
+ assert.equal(d._task(), 0);
+ assert.notEqual((await review()).details.reason, "review_blocked_by_failed_check");
+});

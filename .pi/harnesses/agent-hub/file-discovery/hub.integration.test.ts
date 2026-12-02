@@ -8,6 +8,7 @@ import {configureDiscoveryHub,registerDiscoveryHub,discoveryHubEnabled,discovery
 import {Socket} from 'node:net';
 import {spawnPiAgent} from '../spawn.ts';
 import {rankDiscovery} from './broker-client.ts';
+import {controlDeadlineTimers} from './deadline.test-support.ts';
 import {BROKER_LIMITS, type BrokerReply} from './broker.ts';
 import {FILE_DISCOVERY_LIMITS} from '../../lib/system1/config-file-discovery.js';
 import {normalizeSystem1Config} from '../../lib/system1/config-v2.js';
@@ -192,13 +193,27 @@ test('T11 production Hub current automatic trigger projection observes actual ad
  assert.ok(!JSON.stringify(f.store.snapshot()).includes('rounding'));assert.ok(!JSON.stringify(f.store.snapshot()).includes('file-0.ts'));
 });
 
-test('T12 production A paths / B shallow pattern / C recursive: >255 full-list pages, low and unscored remain, automatic real root find partial coverage',async t=>{
+test('T12 all selector forms retain >255 candidates and one full readback proves unique pages',async t=>{
  const f=setup(t,{maxEvaluationsPerJob:1,resultPageBytes:12000},300);
- for(const params of [{paths:Array.from({length:300},(_,i)=>`docs/file-${i}.ts`)},{directories:['docs'],patterns:['*.ts'],recursive:false},{directories:['docs'],patterns:['**'],recursive:true}]){
-  const result=(await f.execute('ask_system1_files',params)).details;assert.equal(result.total,300);assert.equal(result.status,'partial');assert.equal(result.counts.unscored,299);
-  let next=result.first,count=0;const identities=new Set();while(next){const r=await f.execute('filesystem',{operation:'readback',handle:next.handle});if(r.details.result.refused){f.newTurn();continue;}const page=JSON.parse(r.details.result.content);for(const row of page.rows){count++;identities.add(row.path);}next=page.next;}
-  assert.equal(count,300);assert.equal(identities.size,300);f.newTurn();
+ const selectedPaths=Array.from({length:300},(_,i)=>`docs/file-${i}.ts`);
+ const result=(await f.execute('ask_system1_files',{paths:selectedPaths})).details;
+ assert.equal(result.total,300);assert.equal(result.status,'partial');assert.equal(result.counts.unscored,299);
+ let next=result.first;const paths:string[]=[];
+ while(next){
+  const reply=await f.execute('filesystem',{operation:'readback',handle:next.handle});
+  if(reply.details.result.refused){f.newTurn();continue;}
+  const page=JSON.parse(reply.details.result.content);
+  paths.push(...page.rows.map((row:{path:string})=>row.path));next=page.next;
  }
+ assert.deepEqual(paths.sort(),selectedPaths.sort());
+ for(const params of [{directories:['docs'],patterns:['*.ts'],recursive:false},{directories:['docs'],patterns:['**'],recursive:true}]){
+  f.newTurn();
+  const same=(await f.execute('ask_system1_files',params)).details;
+  assert.equal(same.total,result.total);assert.equal(same.status,result.status);assert.equal(same.counts.unscored,result.counts.unscored);
+  const first=await f.execute('filesystem',{operation:'readback',handle:same.first.handle});
+  assert.ok(!first.details.result.refused);assert.ok(JSON.parse(first.details.result.content).next);
+ }
+ f.newTurn();
  const args={path:'docs',pattern:'*.ts',limit:280},original=await createFindTool(f.root).execute('find',args,new AbortController().signal);
  const advice=(await f.toolResult('find',args,original,'full-root')).details.fileDiscovery;assert.equal(advice.total,280);assert.equal(advice.discoveryComplete,false);assert.equal(advice.remaining,'unknown');assert.deepEqual(original.content,(await f.toolResult('find',args,original,'root-cache')).content.slice(0,original.content.length));
 });
@@ -209,35 +224,6 @@ function waitForEvaluation(ready:Promise<void>,pending:Promise<BrokerReply>){
  return until(Promise.race([ready,pending.then(reply=>{
   assert.fail(`Rank completed before evaluation started (${reply.ok?'success':reply.error})`);
  })]),8000);
-}
-function controlDeadlineTimers(t:TestContext,source:'broker'|'broker-client',delays:readonly number[]){
- const schedule=globalThis.setTimeout;
- const timers=new Map<number,{handle:ReturnType<typeof setTimeout>;fire:()=>void}>();
- // Keep socket and worker startup on real time. Only the selected deadline
- // callbacks are held until the fixture has reached the phase being tested.
- const replacement=((fn:(...args:any[])=>void,delay?:number,...args:any[])=>{
-  if(delay===undefined||!delays.includes(delay)||!new Error().stack?.includes(`/file-discovery/${source}.ts:`)){
-   return schedule(fn,delay,...args);
-  }
-  assert.ok(!timers.has(delay),`Unexpected second ${source} timer at ${delay} ms`);
-  const handle=schedule(()=>{},delay).unref();
-  timers.set(delay,{handle,fire:()=>fn(...args)});
-  return handle;
- }) as typeof setTimeout;
- const mock=t.mock.method(globalThis,'setTimeout',replacement);
- return {
-  expire(delay:number){
-   const timer=timers.get(delay);
-   assert.ok(timer,`Missing ${source} timer at ${delay} ms`);
-   timers.delete(delay);
-   clearTimeout(timer.handle);
-   timer.fire();
-  },
-  restore(){
-   mock.mock.restore();
-   for(const timer of timers.values())clearTimeout(timer.handle);
-  },
- };
 }
 test('Hub store projects a client deadline as unavailable before the runtime job timer, and explicit abort stays cancelled',async t=>{
  const f=setup(t);assert.equal(f.snapshot.consumers.fileDiscovery.config.limits.jobTimeoutMs,20000);

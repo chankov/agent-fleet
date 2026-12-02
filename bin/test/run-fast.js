@@ -1,4 +1,6 @@
 import { configuredConcurrency, runNodeTestWithRerun } from "./helpers/node-test-rerun.js";
+import { missingNamedTests } from "./helpers/assert-named-tests.js";
+import { selectFullSpecializedTestFiles } from "./helpers/test-phases.js";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,6 +20,7 @@ export const fastTestFiles = [
   ".pi/harnesses/agent-hub/tools/goal.test.ts",
   ".pi/harnesses/agent-hub/commands/goal.test.ts",
   ".pi/harnesses/lib/goal-view.test.ts",
+  ".pi/harnesses/lib/operator-view.test.ts",
   ".pi/harnesses/agent-hub/operator-current-state.test.ts",
   ".pi/harnesses/agent-hub/operator-review-reconciliation.test.ts",
   ".pi/harnesses/agent-hub/context/assertion-journal.test.ts",
@@ -158,8 +161,8 @@ export const fastTestFiles = [
   ".pi/harnesses/agent-hub/parallel-writers.test.ts",
   ".pi/harnesses/agent-hub/parallel-assignments.test.ts",
   ".pi/harnesses/agent-hub/review-independence.test.ts",
-  ".pi/harnesses/agent-hub/context-window.test.ts",
-  ".pi/harnesses/agent-hub/backend-policy.test.ts",
+  ".pi/harnesses/agent-hub/context-window.test.js",
+  ".pi/harnesses/agent-hub/backend-policy.test.js",
   ".pi/agent-fleet/scripts/workflows/lib/writer-lease.test.ts",
   ".pi/agent-fleet/scripts/workflows/lib/writer-lease-race.test.ts",
 ];
@@ -167,7 +170,11 @@ export const fastTestFiles = [
 // The snapshot tests exercise a production 1500ms deadline; the other files
 // launch many real Git/SDK subprocesses. Isolate these integration scenarios
 // from parallel CPU contention without changing any production time budget.
+const fullOnlyBoundedFiles = [
+  ".pi/harnesses/agent-hub/proactive-observer.test.ts",
+];
 const deadlineSensitiveFiles = new Set([
+  ...fullOnlyBoundedFiles,
   // Owned Unix/WS bootstrap fixtures retain production connection/write deadlines.
   ".pi/agent-fleet/scripts/fleet-codex-bootstrap-integration.test.ts",
   ".pi/agent-fleet/scripts/fleet-codex-bootstrap.test.ts",
@@ -180,17 +187,26 @@ const deadlineSensitiveFiles = new Set([
   // Spawns the real Pi CLI with the production Hub (custom-message prompt delivery).
   ".pi/harnesses/agent-hub/hub-system-prompt-pi.integration.test.ts",
 ]);
-const phases = [
-  {name:"bounded integrations",concurrency:1,files:fastTestFiles.filter(file=>deadlineSensitiveFiles.has(file))},
-  // AF_TEST_CONCURRENCY lowers (or raises) this phase only; CI leaves it unset.
-  {name:"parallel",concurrency:null,files:fastTestFiles.filter(file=>!deadlineSensitiveFiles.has(file))},
-];
+export function selectFastTestFiles({ full = false, phase } = {}) {
+  const candidates = full ? [...fastTestFiles, ...fullOnlyBoundedFiles] : fastTestFiles;
+  const missing = missingNamedTests(candidates.map(file => resolve(root, file)));
+  if (missing.length) throw new Error(`Missing fast-lane tests: ${missing.join(", ")}`);
+  if (phase && !["bounded", "parallel"].includes(phase)) throw new Error(`Unknown fast test phase: ${phase}`);
+  const specialized = full ? new Set(selectFullSpecializedTestFiles()) : new Set();
+  return candidates.filter(file =>
+    !specialized.has(file) && (!phase || deadlineSensitiveFiles.has(file) === (phase === "bounded")));
+}
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log(`Fast lane: ${fastTestFiles.length} focused test files; release CI uses this lane. npm run test:full remains available locally.`);
-  const parallel=configuredConcurrency();
+  const phase = process.argv.find(arg => arg.startsWith("--phase="))?.slice("--phase=".length);
+  const files = selectFastTestFiles({ full: process.argv.includes("--full"), phase });
+  console.log(`Fast lane: ${files.length} focused test files.`);
+  const phases = [
+    { name: "bounded integrations", concurrency: 1, files: files.filter(file => deadlineSensitiveFiles.has(file)) },
+    { name: "parallel", concurrency: configuredConcurrency(), files: files.filter(file => !deadlineSensitiveFiles.has(file)) },
+  ];
   for(const phase of phases){
     if(!phase.files.length)continue;
-    const concurrency=phase.concurrency??parallel;
+    const concurrency = phase.concurrency;
     console.log(`Fast lane phase: ${phase.name} (${phase.files.length} files, concurrency ${concurrency})`);
     // Under CI, failed tests get one rerun; retried passes are reported as flaky.
     const result=runNodeTestWithRerun({args:[`--test-concurrency=${concurrency}`,"--test-timeout=30000",...phase.files],cwd:root,label:`Fast lane (${phase.name})`});

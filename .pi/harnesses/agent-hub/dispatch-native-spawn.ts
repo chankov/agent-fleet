@@ -1,5 +1,5 @@
 import { BOUND_ASSERTION_IDS_ENV, validateBoundAssertionIds } from "./return-contract.js";
-import { relative } from "node:path";
+import { join, relative } from "node:path";
 import { PRIVATE_CONFIG_ENV } from './private-config-current-state.ts';
 import { RUNTIME_TEST_SCOPE_ENV } from "./runtime-test-check.ts";
 import { TRACE_OWNER_ENV } from "../lib/execution-trace.ts";
@@ -19,9 +19,12 @@ import { delegatesGone } from "./delegate-liveness.ts";
 import { safePathWithin } from "./helpers.ts";
 
 
+import {remoteReview,type ReviewContext} from "./worktree-review.ts";
+
 function startDriftRuntime(run: PreparedNativeRun): DriftRuntime {
 	const { deps, state, ctx, watchdogParam, key, scopeGlobs, task, agentKey } = run;
-	const armed = resolveWatchdogActive(
+	const linkedReview = !!(ctx as ReviewContext)[remoteReview];
+	const armed = !linkedReview && resolveWatchdogActive(
 		watchdogParam,
 		deps.getWatchdogAgentOverride(key),
 		deps.getWatchdogSetting(),
@@ -29,9 +32,9 @@ function startDriftRuntime(run: PreparedNativeRun): DriftRuntime {
 	);
 	const sessionDir = deps.getSessionDir();
 	const hubOwnedGlobs = hubOwnedScopeGlobs(sessionDir, relative(ctx.cwd || process.cwd(), sessionDir));
-	const monitorConfig = { scopeGlobs, allowGlobs: hubOwnedGlobs };
+	const monitorConfig = { cwd: ctx.cwd || process.cwd(), scopeGlobs, allowGlobs: hubOwnedGlobs };
 	const coordinator = createShadowCoordinator({
-		session: () => deps.getWatchdogSystem1?.() ?? null,
+		session: () => linkedReview ? null : deps.getWatchdogSystem1?.() ?? null,
 		trace: () => deps.getWatchdogActivity?.() ?? null,
 		task,
 		scopeGlobs,
@@ -179,6 +182,7 @@ export async function runPreparedNative(run: PreparedNativeRun): Promise<NativeS
    open:physical=>run.damageRegistration!.open(physical),
   }:undefined,
   discoveryRegistration:run.discoveryContext?.registration?{...run.discoveryContext.registration,admit:run.discoveryAdmitted}:undefined,
+        assignedEvidenceFile: run.assignedEvidenceFile,
         specialistResultTool: extensions.some(path => path.endsWith("/specialist-result.ts")),
         runtimeTestObserver: extensions.some(path => path.endsWith("/runtime-test-check.ts")),
 		model,

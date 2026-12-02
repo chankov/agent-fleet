@@ -6,13 +6,13 @@ import { join } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { extractCurrentTestPackage, getTestPackage } from './helpers/test-package.js';
 const repo=fileURLToPath(new URL('../..',import.meta.url));
 // The 12 shipped proactive runtime files (closure + manifest). Explicit so a
 // new runtime file or a dropped .mjs worker fails loudly instead of drifting.
 const expectedRuntimeFiles=['proactive-config.ts','proactive-evaluate.ts','proactive-feedback.ts','proactive-findings.ts','proactive-local.ts','proactive-observer.ts','proactive-rules.ts','proactive-runtime.ts','proactive-selection.ts','proactive-snapshot-worker.mjs','proactive-snapshot.ts','proactive-types.ts'];
-const PACK_MAX_BUFFER=64*1024*1024;
 let archiveDirectory;
-let packed;
+let release;
 test.after(()=>{if(archiveDirectory)rmSync(archiveDirectory,{recursive:true,force:true});});
 
 function sha16(bytes){return createHash('sha256').update(bytes).digest('hex').slice(0,16);}
@@ -33,14 +33,14 @@ function assertNoRemoteKeys(env,label){
 function packAndExtract(dir){
  // The repository snapshot is identical across these tests. Share only its
  // archive, since each installer and doctor must get a fresh extracted tree.
- if(!packed){
-  archiveDirectory??=mkdtempSync(join(tmpdir(),'proactive-release-'));
-  packed=JSON.parse(execFileSync('npm',['pack','--json','--pack-destination',archiveDirectory],{cwd:repo,encoding:'utf8',maxBuffer:PACK_MAX_BUFFER,timeout:120000,env:scrubbedEnv()}));
+ if(!release){
+  archiveDirectory=mkdtempSync(join(tmpdir(),'proactive-release-'));
+  release=getTestPackage({root:repo,directory:archiveDirectory,env:scrubbedEnv()});
  }
- const files=new Set(packed[0].files.map(f=>f.path));
+ const files=new Set(release.metadata.files.map(f=>f.path));
  const extracted=join(dir,'package');mkdirSync(extracted);
- execFileSync('tar',['-xzf',join(archiveDirectory,packed[0].filename),'--strip-components=1','-C',extracted]);
- return {packed,files,extracted};
+ extractCurrentTestPackage({archive:release.archive,directory:extracted});
+ return {files,extracted};
 }
 
 // Real installer path (B9): the extracted package's own bin/cli.js setup,
@@ -49,13 +49,13 @@ function realSetup(extracted,ws,args=[]){
  mkdirSync(ws,{recursive:true});
  const env=scrubbedEnv({PI_OFFLINE:'1'});
  assertNoRemoteKeys(env,'setup');
- const out=execFileSync(process.execPath,[join(extracted,'bin/cli.js'),'setup','--workspace',ws,'--preset','default','--features','none','--yes',...args],{encoding:'utf8',timeout:120000,env});
+ const out=execFileSync(process.execPath,[join(extracted,'bin/cli.js'),'setup','--workspace',ws,'--preset','default','--features','none','--json','--yes',...args],{encoding:'utf8',timeout:120000,env});
  return out;
 }
 
 test('P13b real installer setup installs all12 proactive runtime files, creates no auto config, preserves human fixture',{timeout:180000},t=>{
  const dir=mkdtempSync(join(tmpdir(),'proactive-installed-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
- const {packed,files,extracted}=packAndExtract(dir);
+ const {files,extracted}=packAndExtract(dir);
  for(const name of expectedRuntimeFiles)assert.ok(files.has('.pi/harnesses/agent-hub/'+name),'tarball ships '+name);
  assert.equal(files.has('.pi/harnesses/agent-hub/proactive-snapshot-worker.mjs'),true,'shipped .mjs worker');
  assert.ok(![...files].some(p=>p.includes('proactive-')&&p.includes('.test.')));

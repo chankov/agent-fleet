@@ -25,7 +25,7 @@ export function configuredRetries(env = process.env) {
   return env.CI && env.CI !== "false" ? 1 : 0;
 }
 
-// The fast and full runners run their parallel phases at 4 files at a time,
+// The runners default to 4 parallel files at a time,
 // which is what release CI uses. Many files spawn real Pi, npm pack, tar or tsc
 // children, so a desktop can lower it (AF_TEST_CONCURRENCY=1 runs one file at a
 // time). Phases pinned to a single file stay serial whatever the override.
@@ -36,6 +36,16 @@ export function configuredConcurrency(env = process.env, fallback = DEFAULT_TEST
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 1 || value > 64) throw new Error(`AF_TEST_CONCURRENCY must be an integer 1-64; got ${raw}`);
   return value;
+}
+
+export function withTestConcurrency(args, env = process.env) {
+  const flag = /^--test-concurrency=(\d+)$/;
+  const explicitLimits = args.flatMap(arg => {
+    const match = flag.exec(arg);
+    return match ? [Number(match[1])] : [];
+  });
+  const concurrency = Math.min(configuredConcurrency(env), ...explicitLimits);
+  return [`--test-concurrency=${concurrency}`, ...args.filter(arg => !flag.test(arg))];
 }
 
 // Tests whose last recorded attempt passed after the first one.

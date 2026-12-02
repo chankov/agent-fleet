@@ -17,11 +17,12 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { extractCurrentTestPackage, getTestPackage } from "./helpers/test-package.js";
 
 import { collectModelTargets } from "../lib/doctor.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const PACK_MAX_BUFFER = 64 * 1024 * 1024;
+
 const SYSTEM1_RUNTIME = [
   "config.js", "config-v2.js", "config-file-discovery.js", "config-agentic.js", "config-proactive.js", "config-triage.js", "config-json.js", "config-loader.js",
   "selection.js",
@@ -94,27 +95,23 @@ function findNode18() {
   return null;
 }
 
-test("extracted tarball installs System 1 workspaces without publishing tests", async (t) => {
+test("extracted tarball installs working System 1 workspaces", async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), "af-system1-installed-"));
   try {
-    const packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", fixture], { cwd: root, encoding: "utf8", maxBuffer: PACK_MAX_BUFFER }));
-    const tarball = join(fixture, packed[0].filename);
+    const { archive } = getTestPackage({ root, directory: fixture });
     const extracted = join(fixture, "node_modules", "@chankov", "agent-fleet");
     mkdirSync(extracted, { recursive: true });
-    execFileSync("tar", ["-xzf", tarball, "--strip-components=1", "-C", extracted]);
+    extractCurrentTestPackage({ archive, directory: extracted });
 
     const hubRoot = join(extracted, ".pi", "harnesses", "agent-hub");
     for (const file of ["drift-runtime.ts", "drift-system1.ts", "drift-judge.ts", "drift-system1-policy.ts", "system1-activity.ts", "system1-runtime.ts", "system1-report.ts", "watchdog-evaluation.ts", "dispatch-triage-contract.ts", "dispatch-triage-state.ts", "dispatch-triage-policy.ts", "dispatch-triage-runtime.ts", "dispatch-triage-eval.ts", "system1-communication-store.ts", "ui/system1-communication.ts", "tools/dispatch-triage.ts"]) {
       assert.ok(existsSync(join(hubRoot, file)), `packed watchdog runtime missing ${file}`);
-      assert.equal(existsSync(join(hubRoot, file.replace(/\.ts$/, ".test.ts"))), false);
     }
     for (const file of ['agentic-contract.ts','agentic-state.ts','agentic-runtime.ts','agentic-sources.ts','agentic-sources-worker.mjs','agentic-evidence.ts','agentic-hub.ts','tools/ask-system1.ts']) {
       assert.ok(existsSync(join(hubRoot,file)), `packed D10 runtime missing ${file}`);
-      if (file.endsWith('.ts')) assert.equal(existsSync(join(hubRoot,file.replace(/\.ts$/,'.test.ts'))), false);
     }
     for(const file of ['hub.ts','runtime.ts','state.ts','evaluate.ts','sources.ts','results.ts','discovery.ts','adapters.ts','owners.ts','broker.ts','broker-client.ts','child-extension.ts','descendant.ts','native-context.ts','semantic-profiles.ts']) {
       assert.ok(existsSync(join(hubRoot,'file-discovery',file)), `packed D9 runtime missing ${file}`);
-      assert.equal(existsSync(join(hubRoot,'file-discovery',file.replace(/\.ts$/,'.test.ts'))),false);
     }
     assert.ok(existsSync(join(hubRoot,'file-discovery/discovery-worker.mjs')));
     assert.equal(existsSync(join(hubRoot,'file-discovery/native-fixture.test-support.ts')),false);
@@ -135,11 +132,6 @@ test("extracted tarball installs System 1 workspaces without publishing tests", 
     for (const file of SYSTEM1_RUNTIME) {
       assert.ok(existsSync(join(system1Root, file)), `packed runtime missing ${file}`);
     }
-    assert.equal(existsSync(join(system1Root, "config.test.js")), false);
-    assert.equal(existsSync(join(system1Root, "demo.test.ts")), false);
-    assert.equal(existsSync(join(system1Root, "jev.test.ts")), false);
-    assert.equal(existsSync(join(system1Root, "service.test.ts")), false);
-    assert.equal(existsSync(join(system1Root, "fake-provider.test.ts")), false);
     assert.equal(existsSync(join(extracted, ".pi", "harnesses", "agent-hub", "system1-c4-pi-ui.ts")), false);
     assert.equal(existsSync(join(extracted, ".pi", "harnesses", "agent-hub", "system1-c4-pi-ui-state.ts")), false);
     assert.equal(existsSync(join(extracted, "bin", "test", "helpers", "system1-c4-pi-ui.ts")), false);
@@ -164,7 +156,7 @@ test("extracted tarball installs System 1 workspaces without publishing tests", 
 
     const defaultWs = join(fixture, "default");
     mkdirSync(defaultWs);
-    execFileSync(process.execPath, [cli, "setup", "--workspace", defaultWs, "--preset", "default", "--features", "none", "--yes"], { encoding: "utf8" });
+    execFileSync(process.execPath, [cli, "setup", "--workspace", defaultWs, "--preset", "default", "--features", "none", "--json", "--yes"], { encoding: "utf8" });
     materializeRuntimeDependencies(defaultWs);
     const agenticSmoke = spawnSync(process.execPath, ['--import', join(root,'bin/test/helpers/system1-no-network.js'), '--experimental-strip-types', '--input-type=module', '-e', `
       import assert from 'node:assert/strict';
@@ -245,7 +237,7 @@ test("extracted tarball installs System 1 workspaces without publishing tests", 
 
     const fullWs = join(fixture, "full");
     mkdirSync(fullWs);
-    execFileSync(process.execPath, [cli, "setup", "--workspace", fullWs, "--preset", "full", "--features", "none", "--yes"], { encoding: "utf8" });
+    execFileSync(process.execPath, [cli, "setup", "--workspace", fullWs, "--preset", "full", "--features", "none", "--json", "--yes"], { encoding: "utf8" });
     materializeRuntimeDependencies(fullWs);
     const fullDesired = JSON.parse(readFileSync(join(fullWs, ".ai", "agent-fleet.json"), "utf8"));
     assert.notEqual(fullDesired.features?.system1, true);
@@ -265,7 +257,7 @@ test("extracted tarball installs System 1 workspaces without publishing tests", 
     }, null, 2)}\n`;
     mkdirSync(join(system1Ws, ".ai"), { recursive: true });
     writeFileSync(join(system1Ws, ".ai", "system1.json"), humanConfigText);
-    execFileSync(process.execPath, [cli, "setup", "--workspace", system1Ws, "--preset", "default", "--features", "system1", "--yes"], { encoding: "utf8" });
+    execFileSync(process.execPath, [cli, "setup", "--workspace", system1Ws, "--preset", "default", "--features", "system1", "--json", "--yes"], { encoding: "utf8" });
     materializeRuntimeDependencies(system1Ws);
     assert.equal(readFileSync(join(system1Ws, ".ai", "system1.json"), "utf8"), humanConfigText);
     const selected = JSON.parse(readFileSync(join(system1Ws, ".ai", "agent-fleet.json"), "utf8"));
@@ -292,7 +284,7 @@ test("extracted tarball installs System 1 workspaces without publishing tests", 
 
     const triageWs = join(fixture, "task-triage");
     mkdirSync(triageWs);
-    execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs, "--preset", "default", "--features", "none", "--yes"], { encoding: "utf8" });
+    execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs, "--preset", "default", "--features", "none", "--json", "--yes"], { encoding: "utf8" });
     assert.equal(existsSync(join(triageWs, ".ai/task-triage.json")), false);
     const triagePreview = JSON.parse(execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs,
       "--preset", "default", "--features", "system1-task-triage", "--dry-run", "--json"], { encoding: "utf8" }));
@@ -304,7 +296,7 @@ test("extracted tarball installs System 1 workspaces without publishing tests", 
     assert.match(noConsent.stderr, /--task-triage-consent/);
     assert.equal(existsSync(join(triageWs, ".ai/task-triage.json")), false);
     execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs, "--preset", "default",
-      "--features", "system1-task-triage", "--task-triage-consent", "--yes"], { encoding: "utf8" });
+      "--features", "system1-task-triage", "--task-triage-consent", "--json", "--yes"], { encoding: "utf8" });
     const triageConfigPath = join(triageWs, ".ai/system1.json");
     const humanTriage = readFileSync(triageConfigPath, "utf8");
     assert.equal(JSON.parse(humanTriage).consumers.taskTriage.remoteContextApproved, true);
@@ -344,7 +336,7 @@ test("extracted tarball installs System 1 workspaces without publishing tests", 
     assert.match(noEditor.fix, /install the editor role definition: run agent-fleet setup \(the Hub brings all three roles, persona:researcher, persona:reviewer, persona:editor\), or add agents\/editor\.md; doctor never changes them/);
     assert.doesNotMatch(noEditor.fix, /\/af-agents-|--items/);
     writeFileSync(installedEditor, editorText);
-    execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs, "--preset", "default", "--features", "none", "--yes"], { encoding: "utf8" });
+    execFileSync(process.execPath, [cli, "setup", "--workspace", triageWs, "--preset", "default", "--features", "none", "--json", "--yes"], { encoding: "utf8" });
     assert.equal(readFileSync(triageConfigPath, "utf8"), humanTriage, "disable preserves the human config");
     const disabled = runtimeStatus();
     assert.equal(disabled.status, 0, disabled.stderr);

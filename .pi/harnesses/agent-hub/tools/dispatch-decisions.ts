@@ -1,11 +1,16 @@
+import { receiptDeclarationHash, staticReviewChecks } from '../runtime-receipts.ts';
+import { digest, groupReviewReasons, integratedMembers, integratedReportHash, GroupReviewError, verifyGroupDiff } from '../integrated-review.ts';
+import { readDurableAssignments, type DurableAssignment } from '../durable-assignment-ledger.ts';
+import { currentDurableLocalRole, type DurableLocalRoleCall } from '../durable-local-role-context.ts';
+import {worktreeParentRefusal} from "../worktree-review.ts";
 import { randomUUID } from "node:crypto";
-import { buildRuntimeResult, type AcceptanceRequirement } from "../acceptance.ts";
+import { buildRuntimeResult, evaluateRuntimeChecks, minimalChangeRequirement, type AcceptanceRequirement } from "../acceptance.ts";
 import { canonicalExecutor } from "../no-progress.ts";
 import { operatorReviewState, operatorStateChecksDiagnostic, operatorStateNextStep, persistOperatorStateProof, type OperatorStateCandidate } from "../operator-current-state.ts";
 import { reviewMayClose, scopedRegressionCoverage, retainedRegressionCoverage, wideRegressionRequired } from "../orchestration-activation.ts";
 import { authorizePlanStatusUpdate } from "../orchestration-route.ts";
 import { finishPrivateConfigReview, privateClassification, privateDeclarationHash, type PrivateProofUse } from "../private-config-review.ts";
-import { evaluateProcessObligations, noteProcessStage, recordChangeAuthors, type ProcessVerdict } from "../process-obligations.ts";
+import { evaluateProcessObligations, noteProcessStage, recordChangeAuthors, type ProcessVerdict, type ProcessObligationState } from "../process-obligations.ts";
 import { comsAuthor, nativeAuthor, OPERATOR_AUTHOR, selfAuthoredPaths } from "../review-closure.ts";
 import { comsRouteIdentity } from "../dispatch-coms.ts";
 import { ledgerVersion, retainReviewHistory, type ReviewRound } from "../review-continuity.ts";
@@ -29,6 +34,8 @@ interface OperatorStateVerification {
 	status: "unproven" | "accepted";
 	origin: OperatorStateCandidate["origin"];
 	historicalAttribution: OperatorStateCandidate["historicalAttribution"];
+	worktree?: string;
+	commitRange?: OperatorStateCandidate["commitRange"];
 	scope: string[];
 	revision: string;
 	reason?: string;
@@ -84,7 +91,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
  // Who ran this assignment (plan task 5): a native instance bound to its workspace,
  // or the coms peer address and registry session; an unknown coms identity fails closed.
  const executor = backendUsed === "coms" ? comsAuthor(comsRouteIdentity(state)) : nativeAuthor(canonicalExecutor(cwd, p.agent));
- let operatorStateVerification: OperatorStateVerification | undefined = p.operatorCandidate ? {status:'unproven',origin:p.operatorCandidate.origin,historicalAttribution:'not_claimed',scope:p.operatorCandidate.paths,revision:afterRevision} : undefined;
+ let operatorStateVerification: OperatorStateVerification | undefined = p.operatorCandidate ? {status:'unproven',origin:p.operatorCandidate.origin,historicalAttribution:'not_claimed',scope:p.operatorCandidate.paths,revision:afterRevision,...(p.operatorCandidate.worktree?{worktree:p.operatorCandidate.worktree.checkout,commitRange:p.operatorCandidate.commitRange}:{})} : undefined;
 	if (s.getProcessState) {
 		let processState = s.getProcessState();
 		// Keep earlier task changes in the final review scope, including observed edits from runs that failed verification.
@@ -140,8 +147,10 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
             : scopedRegressionCoverage(runtimeResult.verification);
         const canClose = (scope: string[]) => reviewMayClose({revision:afterRevision, scope, output:result.output,
             evidenceRef:runPath ?? undefined, declared:!!parsedReturn, wide, coverage});
+        const parentRefusal = p.operatorCandidate?.worktree ? worktreeParentRefusal(p.operatorCandidate.worktree) : null;
         const candidateQualifiers: Array<[string, boolean]> = p.operatorCandidate ? [
             ...reviewQualifiers,
+            [parentRefusal ?? "parent_revision", parentRefusal === null],
             ["not_review_stage", stage==='review'],
             ["not_same_task", sameTaskNow()],
             ["not_delivered", disposition.delivered&&result.exitCode===0],
@@ -157,7 +166,7 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
         if(candidateReady&&p.operatorCandidate){
           try {
             const evidenceRef=persistOperatorStateProof({writer:d.artifacts.writeRunArtifact,sessionDir:p.sessionDir,runCount:state?.runCount??0,dispatchId:result.dispatchId||randomUUID(),record:{schema:'agent-fleet.operator-state-verification/v1',...p.operatorCandidate,taskId:p.taskId,checks:runtimeResult.verification.checks,manualAssertions:'not_automatically_proven'}});
-            processState=recordChangeAuthors(noteProcessStage(processState,'acceptance',{evidenceRef,revision:afterRevision,revisionScopes:p.revisionScopes,changedFiles:p.operatorCandidate.paths,workOrigin:'operator-current-state'}),p.operatorCandidate.paths,OPERATOR_AUTHOR);
+            processState=recordChangeAuthors(noteProcessStage(processState,'acceptance',{worktree:p.operatorCandidate.worktree,evidenceRef,revision:afterRevision,revisionScopes:p.revisionScopes,changedFiles:p.operatorCandidate.paths,workOrigin:'operator-current-state'}),p.operatorCandidate.paths,OPERATOR_AUTHOR);
             operatorStateVerification={...operatorStateVerification!,status:'accepted',evidenceRef};
           } catch { operatorStateVerification={...operatorStateVerification!,reason:'evidence_readback_failed',failedQualifiers:['evidence_readback_failed'],nextStep:operatorStateNextStep('evidence_readback_failed')}; }
         }
@@ -201,6 +210,26 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
                 }, null, 2), "evidence", randomUUID(), p.sessionDir);
                 if (!evidenceRef) reasons.push("independent_runtime_unverified");
             }
+			if (processState.integratedReview) {
+				const owner = currentDurableLocalRole();
+				if (!owner?.admit() || !p.integratedDigest || !result.specialistResultTool || submission?.status !== 'completed' ||
+					p.parallel || backendUsed !== 'native' || submission.assertions_unproven.length || result.exitCode !== 0) {
+					reasons.push('group_independent_result_missing');
+				} else {
+					try {
+						const members = integratedMembers(readDurableAssignments(owner));
+						const groupDigest = digest(JSON.stringify(members));
+						if (groupDigest !== p.integratedDigest) reasons.push('group_assignments_changed');
+						reasons.push(...groupReviewReasons(members, submission.evidence, processState.changedFiles, p.agent));
+						if (!reasons.length) {
+							({processState, evidenceRef} = verifyIntegratedResult(d, p, evidence, {
+								owner, members, groupDigest, processState, priorEvidence: evidenceRef,
+								executor, reads: submission.evidence, runtimeResult, cwd, sameTaskNow,
+							}));
+						}
+					} catch (error) { reasons.push(error instanceof GroupReviewError ? error.message : 'group_verification_failed'); }
+				}
+			}
 			reviewEvidence = { status: reasons.length ? "preliminary" : "final", scope: p.scopeGlobs, ...(wide ? {regressionCoverage: coverage} : {}), beforeRevision: p.beforeRevision, afterRevision, revisionScopes: p.revisionScopes, evidenceRef, reasons, ...(scopeDiagnostic ? { scopeDiagnostic } : {}), ...(selfAuthored.length ? { selfAuthored: { reviewer: executor, paths: selfAuthored } } : {}) };
 		}
 		// A declared plan must read back successfully; a refusal or unresolved
@@ -211,8 +240,8 @@ export function decideDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, res
 			&& !(parsedReturn?.requires_user_decision ?? []).some((entry: unknown) => String(entry).trim().toLowerCase() !== "none")
 			&& d.extractNeedsResearch(result.output).length === 0 && d.extractAskUserQuestions(result.output).length === 0);
 		if (stage && planProduced && (stage !== "review" || reviewEvidence?.status === "final") && disposition.delivered && result.exitCode === 0 && sameTask && runPath) {
-			processState = noteProcessStage(processState, stage, { evidenceRef: stage === "review" ? reviewEvidence!.evidenceRef : runPath, revision: afterRevision, revisionScopes: p.revisionScopes });
-            if(stage === "review" && !tracking.writable) processState=retainReview(processState,candidateReviewInput,runPath,cwd,executor);
+			processState = noteProcessStage(processState, stage, { worktree:p.operatorCandidate?.worktree, evidenceRef: stage === "review" ? reviewEvidence!.evidenceRef : runPath, revision: afterRevision, revisionScopes: p.revisionScopes });
+            if(stage === "review" && !tracking.writable) processState=retainReview(processState,candidateReviewInput,processState.integratedReview ? reviewEvidence!.evidenceRef : runPath,cwd,executor);
 		}
         // An ineligible (self-authored) review is not review history either.
         if(stage === "review" && reviewPracticeAssigned && disposition.delivered && sameTask && runPath && p.reviewInput
@@ -304,9 +333,10 @@ export function recordDispatchRecoveryEvidence(d: DispatchExecutorDeps, p: Prepa
 export function summarizeDispatchOutcome(d: DispatchExecutorDeps, p: PreparedDispatch, result: DispatchResult, evidence: DispatchEvidence, decision: DispatchDecision) {
 	const { runtimeResult, reviewEvidence, processVerdict } = decision;
 	const { submission, parsedReturn, protocolDiagnostic, executionStatus, disposition } = evidence;
-	const checkpointAccepted = p.access.reviewMode === "run-checks" && reviewEvidence?.status === "final" && processVerdict?.accepted === true;
-	const accepted = p.access.reviewMode === "run-checks" ? checkpointAccepted : !p.operatorCandidate && runtimeResult.acceptance.accepted;
-	const acceptanceStatus = checkpointAccepted ? "accepted" : runtimeResult.compatibility.hubAcceptanceStatus;
+	const checkpoint = p.access.reviewMode === "run-checks" || !!p.integratedDigest;
+	const checkpointAccepted = checkpoint && reviewEvidence?.status === "final" && processVerdict?.accepted === true;
+	const accepted = checkpoint ? checkpointAccepted : !p.operatorCandidate && runtimeResult.acceptance.accepted;
+	const acceptanceStatus = checkpointAccepted ? "accepted" : checkpoint && runtimeResult.acceptance.accepted ? "needs_verification" : runtimeResult.compatibility.hubAcceptanceStatus;
 	const questions = [...new Set([...d.extractAskUserQuestions(result.output), ...(submission?.requires_user_decision ?? []).filter(question => question.trim().toLowerCase() !== "none")])];
 	const contractGap = acceptanceStatus === "deliverable_failed" ? "missing_deliverable" : !parsedReturn && questions.length ? "missing_structured_return" : null;
 	const blockedOnUser = questions.length > 0 && !protocolDiagnostic && executionStatus === "completed";
@@ -315,3 +345,52 @@ export function summarizeDispatchOutcome(d: DispatchExecutorDeps, p: PreparedDis
 }
 
 export type DispatchOutcome = ReturnType<typeof summarizeDispatchOutcome>;
+
+interface IntegratedReviewInput {
+	owner: DurableLocalRoleCall;
+	members: DurableAssignment[];
+	groupDigest: string;
+	processState: ProcessObligationState;
+	priorEvidence: string;
+	executor: string;
+	reads: NonNullable<DispatchEvidence['submission']>['evidence'];
+	runtimeResult: RuntimeResult;
+	cwd: string;
+	sameTaskNow(): boolean;
+}
+
+function verifyIntegratedResult(d: DispatchExecutorDeps, p: PreparedDispatch, evidence: DispatchEvidence, input: IntegratedReviewInput) {
+	const {owner, members, groupDigest, processState, priorEvidence, executor, reads, runtimeResult, cwd, sameTaskNow} = input;
+	const {checks,afterRevision,readback,key} = evidence;
+	const runCount = evidence.state?.runCount ?? 0;
+	const paths = processState.changedFiles;
+	const defaultContract = !d.state.getAssertions().length;
+	const requirements = p.staticReviewRequirements ?? p.requirements;
+	const checked = defaultContract ? [minimalChangeRequirement()] : requirements;
+	let verification = checks;
+	let command: string[] | undefined;
+	if (defaultContract) {
+		command = verifyGroupDiff(cwd,paths,members);
+	} else {
+		const declarationHash = receiptDeclarationHash(checked, p.scopeGlobs, d.state.getAcceptedUserInput?.(), p.inputArtifacts);
+		verification = [...checks, ...staticReviewChecks(processState.runtimeReceipts, {taskId:p.taskId, sessionDir:p.sessionDir, scope:p.scopeGlobs, declarationHash}, afterRevision)];
+		const validated = evaluateRuntimeChecks({task: {id:p.taskId,current:sameTaskNow(),beforeRevision:p.beforeRevision,afterRevision}, requirements:checked, checks:verification});
+		if (!checked.length || d.state.getAssertions().some(a => !checked.some(r => r.id === a.id)) || validated.requirements.some(r => r.status !== 'passed')) throw new GroupReviewError('group_declared_checks_missing');
+	}
+	if (!sameTaskNow() || !owner.admit() || afterRevision !== revisionOf(cwd,p.revisionScopes)) throw new GroupReviewError('group_revision_changed');
+	const serialized = JSON.stringify({schema:'agent-fleet.integrated-review/v1',taskId:p.taskId,revision:afterRevision,executor,groupDigest,members,reviewReport:priorEvidence,
+		reads, verification:defaultContract ? {command:command!,exitCode:0,inspectedRevision:afterRevision} : verification});
+	const reportPath = d.artifacts.writeRunArtifact(key+'-integrated-review',runCount,serialized,'evidence',randomUUID(),p.sessionDir);
+	const reportHash = integratedReportHash(p.sessionDir, reportPath);
+	if (reportHash !== digest(serialized)) throw new GroupReviewError('group_report_readback_failed');
+	if (defaultContract) verification = [...verification, {producer:'runtime', command:command!,exitCode:0,inspectedRevision:afterRevision,evidenceRef:reportPath,taskId:p.taskId,requirementIds:['AF-MIN-CHANGE']}];
+	const aggregate = buildRuntimeResult({task:{id:p.taskId,current:sameTaskNow(),beforeRevision:p.beforeRevision,afterRevision},
+		execution:runtimeResult.execution, changes:{status:'changed',paths,attribution:'certain'},requirements:checked,deliverables:readback,checks:verification,evidenceRefs:[reportPath]});
+	if (!aggregate.acceptance.accepted) throw new GroupReviewError('group_runtime_verification_failed');
+	Object.assign(runtimeResult, aggregate);
+	const {agentDirectory,project,hubSession,taskId,cwd:worktree} = owner;
+	const integratedReview = {proof:{owner:{agentDirectory,project,hubSession,taskId,cwd:worktree},
+		groupDigest,revision:afterRevision,sessionDir:p.sessionDir,reportPath,reportHash}};
+
+	return {processState:noteProcessStage({...processState,integratedReview},'acceptance',{revision:afterRevision,evidenceRef:reportPath,revisionScopes:p.revisionScopes}), evidenceRef:reportPath};
+}

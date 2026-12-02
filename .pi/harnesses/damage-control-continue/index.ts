@@ -1,3 +1,4 @@
+import {decisionScope} from '../lib/durable-decision-scope.ts';
 /**
  * Damage-Control (continue) — fail-closed guardrails without aborting the agent turn
  *
@@ -625,6 +626,8 @@ export default function (pi: ExtensionAPI, dependencies: {assignment?:unknown} =
 					// the relay or the turn aborted it. That outcome is reported the same
 					// way with or without a permission relay.
 					let dialogUnanswered=false;
+					const guardWait = decisionScope.getStore();
+					const endWait = guardWait?.begin(requestId);
 					const selected = await raceBaseline(permissionSignal=>sharedApprovalWait.run(async signal=>{
 					 finishQueue({status:'completed'});
 					 const finish=beginRuntimeTrace(pi.events,{kind:'approval',id:`baseline:${event.toolCallId}`,parentId:event.toolCallId,source:'damage-control',rule:matchedPattern!});
@@ -635,7 +638,8 @@ export default function (pi: ExtensionAPI, dependencies: {assignment?:unknown} =
 						{ timeout: PROMPT_TIMEOUT_MS, signal:dialogSignal },
 					 );finish({status:selected===KEEP?'denied':selected?'allowed':'cancelled'});if(!selected&&!dialogSignal.aborted)dialogUnanswered=true;return selected;
 					 }catch(error){finish({status:'failed'});throw error;}
-					}).finally(()=>finishQueue({status:'cancelled'})),choice=>choice===KEEP?'deny':choice?'allow_once':null,ONCE,PROMPT_TIMEOUT_MS);
+					}).finally(()=>finishQueue({status:'cancelled'})),choice=>choice===KEEP?'deny':choice?'allow_once':null,ONCE,PROMPT_TIMEOUT_MS).finally(()=>endWait?.());
+     if(guardWait && !guardWait.valid()) return {block:true,reason:"Durable decision no longer current"};
      const choice=selected.value;
      const unanswered=!choice&&dialogUnanswered&&(selected.source==='local_human'||selected.failure==='cancelled');
      if(!choice&&selected.source!=='local_human'&&!unanswered)return {block:true,reason:`Damage-Control ${requestId}: ${selected.source==='codex_machine'?'machine denied the exact action':`permission ${selected.failure??'stale'}; rule: ${matchedPattern}; request fresh authorization for this exact action`}; no human denial is inferred.`};

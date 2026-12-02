@@ -16,12 +16,26 @@ export const MAX_OPEN_ASSERTIONS = 8;
 const str = (v) => String(v ?? "").trim();
 
 /**
+ * @param {any} input
+ * @param {number} [planStep]
  * Validate + normalize one `set_assertions` batch.
  * Returns { ok, refusal?, warning, assertions } — `assertions` is empty on a
  * refusal so a rejected batch can never half-replace the live ledger.
  */
-export function validateAssertionBatch(input) {
+export function validateAssertionBatch(input, planStep = undefined) {
 	const batch = Array.isArray(input) ? input : [];
+
+    if (planStep !== undefined) {
+        if (!Number.isSafeInteger(planStep) || planStep < 1)
+            return {ok:false, reason:"invalid_plan_step", refusal:"plan_step must be a positive integer.", warning:null, assertions:[]};
+        // Only exact numbered plan references have an ordering. Common controls
+        // and unfamiliar references remain the responsibility of this checkpoint.
+        const future = batch.filter(assertion => {
+            const match = /^(?:tasks?|steps?|стъпк[аи]|задач[аи])\s+(\d+)(?:\s*[-–—]\s*(\d+))?$/iu.exec(str(assertion?.reference));
+            return match && Number(match[1]) > planStep && (!match[2] || Number(match[2]) >= Number(match[1]));
+        });
+        if (future.length) return {ok:false, reason:"future_plan_criteria", refusal:`Ledger unchanged. Step ${planStep} includes future plan criteria: ${future.map(a=>str(a.id)).join(", ")}. Keep those in the plan for their own steps and submit this step's criteria and common controls.`, warning:null, assertions:[]};
+    }
 
 	const sourceless = batch
 		.map((a, i) => (str(a?.source) === "" ? str(a?.id) || `#${i + 1}` : null))

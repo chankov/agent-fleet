@@ -10,13 +10,14 @@ export function registerSpawnResearch(pi: ExtensionAPI, toolCtx: ToolContext): v
 		description: "Run a read-only (read/grep/find/ls) helper and return findings.",
 		parameters: Type.Object({
 			task: Type.String(),
-			practices: Type.Optional(Type.Array(Type.String(), { description: "As in dispatch_agent; default research." })),
-			persona: Type.Optional(Type.String({ description: "Research persona; omit for ad-hoc." })),
-			model: Type.Optional(Type.String({ description: "Anonymous-helper model; ignored with persona." })),
-			artifacts: Type.Optional(Type.Array(Type.String({ description: "Input artifact path." }))),
+			practices: Type.Optional(Type.Array(Type.String(), { description: "Default: research." })),
+			persona: Type.Optional(Type.String({ description: "Omit for ad-hoc." })),
+			model: Type.Optional(Type.String({ description: "Ad-hoc model." })),
+			artifacts: Type.Optional(Type.Array(Type.String({ description: "Artifact path." }))),
 			// Path restrictions are enforced by normalizeResearchContract at runtime;
 			// Azure tool schemas do not support regex lookaround.
-			read_scope: Type.Optional(Type.Array(Type.String({ description: "Advisory repository-relative scope; no absolute paths or .. segments; not isolation.", minLength: 1 }))),
+			parallel: Type.Optional(Type.Boolean({ description: "Join the task group." })),
+			read_scope: Type.Optional(Type.Array(Type.String({ description: "Advisory relative paths; no .. or absolute paths.", minLength: 1 }))),
 			goal: Type.Optional(Type.String()),
 			expected_result: Type.Optional(Type.String()),
 		}),

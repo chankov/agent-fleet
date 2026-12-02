@@ -6,6 +6,7 @@ import {spawnPiAgentWithModelFallback} from '../spawn.ts';
 import {sourceHash} from '../agentic-sources.ts';
 import {createCommunicationStore} from '../system1-communication-store.ts';
 import {rankDiscovery} from './broker-client.ts';
+import {controlDeadlineTimers} from './deadline.test-support.ts';
 import {BROKER_LIMITS} from './broker.ts';
 import {FILE_DISCOVERY_LIMITS} from '../../lib/system1/config-file-discovery.js';
 import {createChildHookHarness,nativeFixture} from './native-fixture.test-support.ts';
@@ -42,9 +43,14 @@ function until<T>(promise:Promise<T>,ms=8000):Promise<T>{
  return new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('barrier timeout')),ms);promise.then(value=>{clearTimeout(timer);resolve(value);},error=>{clearTimeout(timer);reject(error);});});
 }
 test('production child hook projects broker deadline as unavailable and session switch or shutdown as cancelled',async t=>{
- const deadline=await createChildHookHarness(t,{requestMs:4000});
+ const deadlineMs=4000;
+ const deadline=await createChildHookHarness(t,{requestMs:deadlineMs});
+ const clock=controlDeadlineTimers(t,'broker',[deadlineMs]);
  const pending=deadline.runHook('deadline');
- assert.equal(await Promise.race([deadline.entered().then(()=>'entered'),pending.then(()=>'early')]),'entered');
+ try{
+  assert.equal(await until(Promise.race([deadline.entered().then(()=>'entered'),pending.then(()=>'early')])),'entered');
+  clock.expire(deadlineMs);
+ }finally{clock.restore();}
  const result=await until(pending,15000);assert.equal(result.code,0,result.err);assert.equal(result.advice.status,'unavailable');assert.equal(result.advice.reason,'deadline');
  assert.deepEqual(result.advice.original,{type:'text',text:'a.ts\nb.ts'});assert.match(result.advice.extra,/File discovery advice/);
  const ranked=await until(deadline.nextRank());assert.equal(ranked.status,'unavailable');assert.ok(ranked.rows.every((row:any)=>row.reason==='deadline'));
@@ -63,8 +69,13 @@ test('native fixture store observes client deadline before the runtime job timer
  const channel=f.channel()!;const broker=await channel.ready;assert.ok(broker);
  const lease=channel.owners.register({taskId:'task',ownerId:'fixture-worker',attemptId:'fixture-attempt',cwd:f.root,task:'rounding',query:'docs',effectiveTools:['find','read'],readRoots:['docs'],exportRoots:['docs'],canRead:()=>true,canDisplay:()=>true,permissionIdentity:()=>'v1'});
  const assignment=channel.owners.assignment(lease,broker.endpoint);
- const pending=rankDiscovery(assignment,{paths:['docs/file-0.ts','docs/file-1.ts'],discovery:{complete:true}},undefined,4000);
- assert.equal(await Promise.race([ready.then(()=>'entered'),pending.then(()=>'early')]),'entered');
+ const deadlineMs=4000;
+ const clock=controlDeadlineTimers(t,'broker-client',[deadlineMs]);
+ const pending=rankDiscovery(assignment,{paths:['docs/file-0.ts','docs/file-1.ts'],discovery:{complete:true}},undefined,deadlineMs);
+ try{
+  assert.equal(await until(Promise.race([ready.then(()=>'entered'),pending.then(()=>'early')])),'entered');
+  clock.expire(deadlineMs);
+ }finally{clock.restore();}
  const client=await until(pending) as any;assert.equal(client.error,'deadline');
  for(let i=0;i<40&&store.snapshot().at(-1)?.status==='pending';i++)await new Promise(r=>setTimeout(r,50));
  assert.equal(store.snapshot().at(-1)!.status,'unavailable');
@@ -115,9 +126,22 @@ test('late provider success cannot overwrite a failed child-hook terminal delive
  assert.equal(JSON.stringify(harness.store.snapshot()),before);assert.equal(ranked.status,'cancelled');assert.ok(ranked.rows.every((row:any)=>row.reason==='cancelled'&&row.status!=='scored'));
  assert.equal(result.advice.reason,'channel_unavailable');assert.equal(harness.ranks(),1);assert.equal(harness.lease.signal.aborted,false);assert.equal(harness.lease.attemptSignal.aborted,false);
 });
-test('D8 native single-file worker receives orientation before its first model step across primary/fallback attempts',async t=>{
- const f=nativeFixture(t,1,32768,{},{semantic:true}),w=worker(f);
- const result=await w.native.dispatchAgent('editor','edit rounding with runtime proof',f.ctx,[],f.paths,false,'native');assert.equal(result.exitCode,0);
- const rows=f.rows();assert.equal(rows.length,2);for(const row of rows){assert.ok(row.modelStepAfterAdvice&&row.keyAbsent);assert.equal(row.advice.rows[0].answers.length,5);assert.match(row.prompt,/d8_orientation_exact_v1/);assert.match(row.systemPrompt,/Read the persona source/);}
- assert.notEqual(rows[0].attempt,rows[1].attempt);assert.equal(f.channel().owners.size,0);
+test('D8 native single-file worker receives orientation before its first model step across primary/fallback attempts', async t => {
+ const f = nativeFixture(t, 1, 32768, {}, {semantic:true}), w = worker(f);
+ const channel = f.channel();
+ assert.ok(channel);
+ assert.ok(await channel.ready, 'fixture broker is ready before the timed dispatch');
+ const result = await w.native.dispatchAgent('editor', 'edit rounding with runtime proof', f.ctx, [], f.paths, false, 'native');
+ assert.equal(result.exitCode, 0);
+ const rows = f.rows();
+ assert.equal(rows.length, 2);
+ for (const row of rows) {
+  assert.ok(row.modelStepAfterAdvice && row.keyAbsent);
+  assert.ok(row.advice.rows?.length, JSON.stringify(row.advice));
+  assert.equal(row.advice.rows[0].answers.length, 5);
+  assert.match(row.prompt, /d8_orientation_exact_v1/);
+  assert.match(row.systemPrompt, /Read the persona source/);
+ }
+ assert.notEqual(rows[0].attempt, rows[1].attempt);
+ assert.equal(f.channel()?.owners.size, 0);
 });

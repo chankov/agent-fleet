@@ -29,7 +29,10 @@ test('empty and failed final text stay distinct from task success',()=>{
  const f=responseFixture('tool-only','toolUse');f.capture();assert.throws(()=>f.read(),/SOURCE_UNAVAILABLE/);
 });
 test('one MiB accepted; over-limit and malformed UTF16 are explicit failures',()=>{
- const f=responseFixture('a'.repeat(RESPONSE_MAX_BYTES));f.capture();assert.equal(f.read().totalBytes,RESPONSE_MAX_BYTES);
+ const original='a'.repeat(RESPONSE_MAX_BYTES);
+ const f=responseFixture(original);f.capture();
+ const first=f.read();assert.equal(first.totalBytes,RESPONSE_MAX_BYTES);
+ assert.equal(first.sourceSha256,responseHash(original));assert.equal(first.eof,false);
  const big=responseFixture('a'.repeat(RESPONSE_MAX_BYTES+1));big.capture();assert.throws(()=>big.read(),/RESPONSE_TOO_LARGE/);
  const invalid=responseFixture('\ud800');invalid.capture();assert.throws(()=>invalid.read(),/SOURCE_UNAVAILABLE/);
 });

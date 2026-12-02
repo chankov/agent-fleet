@@ -1,3 +1,5 @@
+import { proofCurrent, type IntegratedProof } from './integrated-review.ts';
+import {checkedWorktreeReview,worktreeReviewRevision,type WorktreeReview} from "./worktree-review.ts";
 import { basePersonaName, isReviewPersona } from "./run-budget.js";
 import { privateProcessProofCurrent, type PrivateProcessProof, type PrivateProofUse } from './private-config-review.ts';
 import { normalizeRuntimeReceipts, type RuntimeReceiptState } from "./runtime-receipts.ts";
@@ -11,7 +13,7 @@ export type TaskScope = "unknown" | "read-only" | "small" | "wide";
 export type ObligationStatus = "satisfied" | "unverified" | "open" | "unsupported" | "waived";
 export type ProcessStage = "classify-risk" | "plan" | "execute" | "acceptance" | "review" | "confirm-action" | "complete";
 
-export interface ProcessStageState { required: boolean; evidenceRef: string | null; revision: string | null; revisionScopes?: string[]; }
+export interface ProcessStageState { worktree?: WorktreeReview; required: boolean; evidenceRef: string | null; revision: string | null; revisionScopes?: string[]; }
 /** The current revision: one value, or the revision over a stage's own basis
  * (revisionScopes; [] is the root repository, whole). */
 export type CurrentRevision = string | ((scopes: readonly string[]) => string);
@@ -30,6 +32,10 @@ function revisionStatus(stage: ProcessStageState, current: CurrentRevision | und
  if (!current || !stage.revision || stage.revision === "unavailable") return "unverified";
  const observed = typeof current === "function" ? current(scopes) : current;
  if (!observed || observed === "unavailable") return "unverified";
+ if(stage.worktree){
+  if(observed!==stage.revision && observed!==stage.worktree.parentRevision)return "open";
+  return worktreeReviewRevision(stage.worktree)===stage.revision ? "satisfied" : "open";
+ }
  return observed === stage.revision ? "satisfied" : "open";
 }
 export interface ProcessAddition { id: string; source: "system1"; taskId: string; evaluationId: string; inputRevision: string; policyVersion: string; questionVersion: string; provider: string; model: string; reason: "security_change" | "wide_change" | "irreversible_execution"; status: "active" | "waived"; waiverReason: string | null; }
@@ -38,6 +44,7 @@ export interface ProcessObligationState {
  acceptance: ProcessStageState; review: ProcessStageState; plan: ProcessStageState;
  reassessments: number; lastReason: string | null; appliedRuleIds: string[]; changedFiles: string[];
  workOrigin?: "operator-current-state";
+ integratedReview?: {proof?: IntegratedProof};
  privateVerification?: PrivateProcessProof;
  privateVerificationRequired?: true;
  independentRuntimeRequired?: true;
@@ -60,8 +67,19 @@ const scopeRank: Record<TaskScope, number> = { unknown: 0, "read-only": 0, small
 const cleanReason = (value: unknown) => typeof value === "string" && value.trim() ? value.trim().slice(0, 512) : null;
 const strings = (value: unknown) => Array.isArray(value) ? [...new Set(value.filter(v => typeof v === "string" && v.trim()).map(v => v.trim()))].sort() : [];
 export function createProcessState(): ProcessObligationState { return { schema: PROCESS_OBLIGATIONS_SCHEMA, risk: "unknown", scope: "unknown", acceptance: { required: true, evidenceRef: null, revision: null }, review: { required: false, evidenceRef: null, revision: null }, plan: { required: false, evidenceRef: null, revision: null }, reassessments: 0, lastReason: null, appliedRuleIds: ["risk-unknown-fail-closed"], changedFiles: [] }; }
+export function requireIntegratedReview(state: ProcessObligationState): ProcessObligationState {
+ return {...state, integratedReview:{}, review:{required:true,revision:null,evidenceRef:null}};
+}
+function integratedCurrent(state: ProcessObligationState, revision: CurrentRevision | undefined) {
+ return !state.integratedReview || stageRevisionCurrent(state.review, revision, state.changedFiles)
+  && proofCurrent(state.integratedReview.proof, state.review.revision, state.review.evidenceRef);
+}
 export function normalizeProcessState(value: unknown): ProcessObligationState {
  const row = value && typeof value === "object" ? value as any : {}, state = createProcessState();
+ if (row.integratedReview !== undefined) {
+  if (!row.integratedReview || Array.isArray(row.integratedReview) || typeof row.integratedReview !== "object") throw Error("Invalid integrated review");
+  state.integratedReview = structuredClone(row.integratedReview);
+ }
  state.runtimeReceipts = normalizeRuntimeReceipts(row.runtimeReceipts);
  if (row.independentRuntimeRequired !== undefined && row.independentRuntimeRequired !== true) throw Error("Invalid independent runtime review requirement");
  if (row.independentRuntimeRequired) {
@@ -76,7 +94,7 @@ export function normalizeProcessState(value: unknown): ProcessObligationState {
  }
  if(row.workOrigin!==undefined){if(row.workOrigin!=="operator-current-state")throw new Error("Invalid work origin; dependent effects are blocked.");state.workOrigin=row.workOrigin;}
  if (RISKS.has(row.risk)) state.risk = row.risk; if (SCOPES.has(row.scope)) state.scope = row.scope;
- for (const key of ["acceptance", "review", "plan"] as const) { const stage = row[key] && typeof row[key] === "object" ? row[key] : {}; state[key] = { required: key !== "plan" && (key === "acceptance" || stage.required === true || key === "review" && (state.independentRuntimeRequired || state.risk === "high" || state.scope === "wide")), evidenceRef: typeof stage.evidenceRef === "string" && stage.evidenceRef ? stage.evidenceRef : null, revision: typeof stage.revision === "string" && stage.revision ? stage.revision : null, ...(Array.isArray(stage.revisionScopes) && stage.revisionScopes.length && stage.revisionScopes.every((scope: unknown) => typeof scope === "string" && scope) ? { revisionScopes: [...stage.revisionScopes].sort() } : {}) }; }
+ for (const key of ["acceptance", "review", "plan"] as const) { const stage = row[key] && typeof row[key] === "object" ? row[key] : {}; state[key] = { ...(stage.worktree!==undefined?{worktree:checkedWorktreeReview(stage.worktree)}:{}), required: key !== "plan" && (key === "acceptance" || stage.required === true || key === "review" && (!!state.integratedReview || state.independentRuntimeRequired || state.risk === "high" || state.scope === "wide")), evidenceRef: typeof stage.evidenceRef === "string" && stage.evidenceRef ? stage.evidenceRef : null, revision: typeof stage.revision === "string" && stage.revision ? stage.revision : null, ...(Array.isArray(stage.revisionScopes) && stage.revisionScopes.length && stage.revisionScopes.every((scope: unknown) => typeof scope === "string" && scope) ? { revisionScopes: [...stage.revisionScopes].sort() } : {}) }; }
  // Review/acceptance remain independent of S1. Planning is optional under the current policy; retain old evidence and source additions.
  if (Array.isArray(row.additions) && (row.additions.length > 300 || Buffer.byteLength(JSON.stringify(row.additions)) > 64 * 1024)) throw new Error("Process additions exceed the persistence limit; dependent effects are blocked.");
  if(Array.isArray(row.reviews))state.reviews=normalizeReviewEvidence(row.reviews);
@@ -121,8 +139,8 @@ export function applyProcessClassification(current: ProcessObligationState, inpu
  return { ok: true, state: next, message: `Process classified: risk ${next.risk}, scope ${next.scope}.` };
 }
 export function effectiveProcessStage(state: ProcessObligationState, stage: "plan" | "review" | "confirmation"): boolean { if (stage === "plan") return false; const s = normalizeProcessState(state); return (stage !== "confirmation" && s[stage].required) || !!s.additions?.some(a => a.status === "active" && (stage === "confirmation" ? a.reason === "irreversible_execution" : a.reason === "wide_change" || a.reason === "security_change")); }
-export function noteProcessStage(state: ProcessObligationState, stage: "acceptance" | "plan" | "review", evidence: { evidenceRef: string; revision: string; revisionScopes?: readonly string[]; changedFiles?: string[]; workOrigin?: "operator-current-state" }): ProcessObligationState { const next = normalizeProcessState(state); if ((stage === "plan" || stage === "acceptance" || effectiveProcessStage(next, stage)) && evidence.evidenceRef && evidence.revision) { const { revisionScopes: _previous, ...rest } = next[stage]; next[stage] = { ...rest, evidenceRef: evidence.evidenceRef, revision: evidence.revision, ...(evidence.revisionScopes?.length ? { revisionScopes: [...new Set(evidence.revisionScopes)].sort() } : {}) }; } if (stage === "acceptance" && evidence.changedFiles) { delete next.privateVerification; delete next.privateVerificationRequired; next.changedFiles = strings(evidence.changedFiles); if(evidence.workOrigin)next.workOrigin=evidence.workOrigin;else delete next.workOrigin; } return next; }
-export function processOpenObligations(state: ProcessObligationState, revision?: CurrentRevision, privateUse?: PrivateProofUse): string[] { const s = normalizeProcessState(state); const privateRequired = s.privateVerificationRequired || !!s.privateVerification; if (privateProcessProofCurrent(s, privateUse)) return [s.risk === 'unknown' ? 'risk' : '', effectiveProcessStage(s, 'confirmation') ? 'action_confirmation' : ''].filter(Boolean); return [s.risk === "unknown" ? "risk" : "", privateRequired || s.acceptance.required && (!s.acceptance.evidenceRef || !stageRevisionCurrent(s.acceptance, revision, s.changedFiles)) ? "acceptance" : "", privateRequired || effectiveProcessStage(s, "review") && (!s.review.evidenceRef || !stageRevisionCurrent(s.review, revision, s.changedFiles)) ? "review" : "", effectiveProcessStage(s, "confirmation") ? "action_confirmation" : ""].filter(Boolean); }
+export function noteProcessStage(state: ProcessObligationState, stage: "acceptance" | "plan" | "review", evidence: { worktree?:WorktreeReview; evidenceRef: string; revision: string; revisionScopes?: readonly string[]; changedFiles?: string[]; workOrigin?: "operator-current-state" }): ProcessObligationState { const next = normalizeProcessState(state); if ((stage === "plan" || stage === "acceptance" || effectiveProcessStage(next, stage)) && evidence.evidenceRef && evidence.revision) { const { revisionScopes: _previous, worktree: _previousTarget, ...rest } = next[stage]; next[stage] = { ...rest, ...(evidence.worktree?{worktree:checkedWorktreeReview(evidence.worktree)}:{}), evidenceRef: evidence.evidenceRef, revision: evidence.revision, ...(evidence.revisionScopes?.length ? { revisionScopes: [...new Set(evidence.revisionScopes)].sort() } : {}) }; } if (stage === "acceptance" && evidence.changedFiles) { delete next.privateVerification; delete next.privateVerificationRequired; next.changedFiles = strings(evidence.changedFiles); if(evidence.workOrigin)next.workOrigin=evidence.workOrigin;else delete next.workOrigin; } return next; }
+export function processOpenObligations(state: ProcessObligationState, revision?: CurrentRevision, privateUse?: PrivateProofUse): string[] { const s = normalizeProcessState(state); const privateRequired = s.privateVerificationRequired || !!s.privateVerification; if (privateProcessProofCurrent(s, privateUse)) return [integratedCurrent(s, revision) ? '' : 'review',s.risk === 'unknown' ? 'risk' : '', effectiveProcessStage(s, 'confirmation') ? 'action_confirmation' : ''].filter(Boolean); return [s.risk === "unknown" ? "risk" : "", privateRequired || s.acceptance.required && (!s.acceptance.evidenceRef || !stageRevisionCurrent(s.acceptance, revision, s.changedFiles)) ? "acceptance" : "", privateRequired || !integratedCurrent(s, revision) || effectiveProcessStage(s, "review") && (!s.review.evidenceRef || !stageRevisionCurrent(s.review, revision, s.changedFiles)) ? "review" : "", effectiveProcessStage(s, "confirmation") ? "action_confirmation" : ""].filter(Boolean); }
 // Recovery guidance is derived from effective obligations, not roster size or model advice.
 export function missingProcessRoleRecoveryHints(state: ProcessObligationState, roster: ReadonlySet<string>, currentRevision?: CurrentRevision): string {
  const open = processOpenObligations(state, currentRevision);
@@ -236,6 +254,7 @@ export function evaluateProcessObligations(state: ProcessObligationState, input:
  const waivedOnly = (stage: "plan" | "review" | "confirmation") => stage !== "plan" && !effectiveProcessStage(s, stage) && !(stage === "review" && s.review.required) && s.additions!.some(a => a.status === "waived" && (stage === "confirmation" ? a.reason === "irreversible_execution" : a.reason === "wide_change" || a.reason === "security_change"));
  for (const stage of ["plan", "review"] as const) if (waivedOnly(stage)) obligations[stage] = { status: "waived" };
  if (effectiveProcessStage(s, "confirmation") || waivedOnly("confirmation")) obligations.confirmation = { status: effectiveProcessStage(s, "confirmation") ? "open" : "waived" };
+ if (!integratedCurrent(s, input.currentRevision)) obligations.review = {status:"open"};
  // Confirmation is checked for each exact effect before execution, not a task-level acceptance stage.
  const open = Object.entries(obligations).filter(([name, x]) => name !== "confirmation" && (x.status !== "satisfied" && x.status !== "waived")).map(([x]) => x), accepted = open.length === 0; const currentStage: ProcessStage = open.includes("risk") ? "classify-risk" : open.includes("acceptance") ? "acceptance" : open.includes("review") ? "review" : "complete";
  const next = currentStage === "classify-risk" ? "set_risk_scope with explicit risk and reason" : currentStage === "acceptance" ? "execute and verify the changed task" : currentStage === "review" ? "dispatch an independent reviewer over the current changed scope" : "report completion";

@@ -11,7 +11,9 @@ export interface SessionRoots {
 export interface WorktreeSelection { worktree: string; repository?: string }
 export const resolveSessionRoots = runtime.resolveSessionRoots as (workspace: string, selection?: WorktreeSelection, execution?: string) => SessionRoots;
 export const validateSessionRoots = runtime.validateSessionRoots as (binding: SessionRoots) => SessionRoots;
+export const validateSessionRootsAsync = runtime.validateSessionRootsAsync as (binding: SessionRoots, signal?: AbortSignal) => Promise<SessionRoots>;
 export const sessionRootsFromEnv = runtime.sessionRootsFromEnv as (env?: NodeJS.ProcessEnv) => SessionRoots | undefined;
+export const sessionRootsFromEnvAsync = runtime.sessionRootsFromEnvAsync as (signal?: AbortSignal) => Promise<SessionRoots | undefined>;
 export const workspaceRoot = runtime.workspaceRoot as (cwd: string, env?: NodeJS.ProcessEnv) => string;
 export const executionRoot = runtime.executionRoot as (cwd: string, env?: NodeJS.ProcessEnv) => string;
 export const sessionGitEnv = runtime.sessionGitEnv as (env?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;

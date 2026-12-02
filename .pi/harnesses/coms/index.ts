@@ -174,7 +174,7 @@ export default function (pi: ExtensionAPI) {
 					const status = agent.status ?? (agent.alive ? "unknown" : "unreachable");
 					const state = ` [${status}${agent.pane_id ? ` pane ${agent.pane_id}` : ""}]`;
 					const marker = status === "booting" ? "◌" : agent.alive ? "●" : "✗";
-					return `${marker} ${agent.name} (${agent.model})${context}${state}${agent.purpose ? ` — ${agent.purpose}` : ""}`;
+					return `${marker} ${agent.name} (${agent.model}, ${agent.delivery})${context}${state}${agent.purpose ? ` — ${agent.purpose}` : ""}`;
 				}).join("\n");
 			return { content: [{ type: "text" as const, text: `${result.agents.length} peer(s) in pool (project ${result.project}):\n${lines}${notice}` }], details: result };
 		},
@@ -214,7 +214,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_callId, params) {
 			const sent = await peer.send(params);
-			return { content: [{ type: "text" as const, text: `coms_send → ${sent.target}\nmsg_id ${sent.msg_id}\nhops ${sent.hops}` }], details: { msg_id: sent.msg_id, target: sent.target, target_session: sent.target_session, hops: sent.hops } };
+			return { content: [{ type: "text" as const, text: `coms_send → ${sent.target}\nmsg_id ${sent.msg_id}\nhops ${sent.hops}` }], details: { delivery: sent.delivery, msg_id: sent.msg_id, target: sent.target, target_session: sent.target_session, hops: sent.hops } };
 		},
 		renderCall(args, theme) {
 			const target = (args as any).target ?? "?";
@@ -283,7 +283,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.registerShortcut("alt+,", { description: "Open Fleet config screen (read-only)", handler: ctx => { currentCtx = ctx; void fleetConfigUi.open(ctx); } });
 	pi.registerCommand("af-coms", {
-		description: "Force-refresh the coms pool widget (or filter with --all / --project <name>)",
+		description: "Refresh/filter peers, or control a journaled message with --resume <msg_id> or --cancel <msg_id>",
 		handler: async (args, ctx) => { await peer.updateScope((args ?? "").trim(), ctx); },
 	});
 

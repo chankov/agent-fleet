@@ -3,7 +3,7 @@ import {isAbsolute} from 'node:path';
 import type {DamageOperation} from '../lib/exact-permission-port.ts';
 export type {DamageOperation} from '../lib/exact-permission-port.ts';
 // The semantic (D6) guard and its denial records still cover only bash/write/edit.
-export interface DamageAction {taskId:string;inputRevision:string;operation:DamageOperation;target:string;cwd:string;actionId:string;owner:string;attempt:string;legacyTargets?:readonly string[];requestContext?:Readonly<{source:'child_access'|'baseline_path'|'baseline_bash'|'triage_action';category:string;pattern:string;digest:string;epoch:string}>;}
+export interface DamageAction {taskId:string;inputRevision:string;operation:DamageOperation;target:string;cwd:string;actionId:string;owner:string;attempt:string;targetEncoding?:'canonical-json';legacyTargets?:readonly string[];requestContext?:Readonly<{source:'child_access'|'baseline_path'|'baseline_bash'|'triage_action';category:string;pattern:string;digest:string;epoch:string}>;}
 export interface DamageDecisionRecord {schema:'damage-denial/v1';taskId:string;inputRevision:string;operation:'bash'|'write'|'edit';target:string;cwd:string;decision:'deny'|'allow'|'hold'|'consumed'|'recovery';}
 export function damageDenyKey(action:Pick<DamageAction,'taskId'|'inputRevision'|'operation'|'target'|'cwd'>){return createHash('sha256').update(JSON.stringify([action.taskId,action.inputRevision,action.operation,action.target,action.cwd])).digest('hex');}
 export function validDamageDecision(row:unknown):row is DamageDecisionRecord{

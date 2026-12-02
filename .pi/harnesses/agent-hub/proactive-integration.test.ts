@@ -1,3 +1,4 @@
+import { createPiFixtureWorkspace } from "../../../bin/test/helpers/pi-fixture-workspace.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -10,11 +11,11 @@ const hub=join(repo,'.pi/harnesses/agent-hub');
 const pi=join(repo,'node_modules/.bin/pi');
 // The repository-local CLI must be the pinned devDependency these fixtures were verified against.
 const pinnedPi=new RegExp('^'+JSON.parse(readFileSync(join(repo,'package.json'),'utf8')).devDependencies['@earendil-works/pi-coding-agent'].replace(/\./g,'\\.'));
+test.before(() => assert.match(spawnSync(pi, ['--version'], { encoding: 'utf8' }).stdout, pinnedPi));
 
 test('P13 real local Pi code/text -> production capture/runtime/assessment/feedback; off and local-only isolation', {timeout:90000}, async t=>{
- assert.match(spawnSync(pi,['--version'],{encoding:'utf8'}).stdout,pinnedPi);
  for(const variant of ['off','local','advisory','text'] as const){
-  const dir=mkdtempSync(join(repo,'.tmp-p13-proactive-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const dir=createPiFixtureWorkspace(t, '.tmp-p13-proactive-');
   mkdirSync(join(dir,'rules'));mkdirSync(join(dir,'agent'));
   writeFileSync(join(dir,'rules','README.md'),'# Required writing rule\nDo not write FORBIDDEN.\n');
   writeFileSync(join(dir,'sample.md'),'baseline\n');
@@ -68,24 +69,20 @@ export default function(pi){
 // B4/B6/B7 proofs live as dedicated real-Pi cases below, so the exact A16 two-file
 // command still executes them without running sibling suites twice under npm test.
 
-const pauseMs = (ms: number) => new Promise(r => setTimeout(r, ms));
-
 interface P13aFixtureSpec {
   mode: 'advisory' | 'shadow';
   maxEvaluationsPerSession?: number;
   include?: string[];
   tools: ReadonlyArray<{ name: string; body: string }>;
   // Controlled provider: two natural tool turns then a final natural text turn.
-  // The text turn waits (bounded) for the review queue to drain, so the B4
-  // advisory — when published — deterministically reaches a later natural call
-  // without any feedback-triggered extra turn (modelCalls stays exactly 3).
+  // Saved review results are ready before the next natural context event.
+  // Feedback never triggers another model call (modelCalls stays exactly 3).
   plan: 'two-tools-then-text';
   ruleEditMarker?: string;
 }
 
 async function runP13aFixture(t: any, spec: P13aFixtureSpec) {
-  assert.match(spawnSync(pi, ['--version'], { encoding: 'utf8' }).stdout, pinnedPi);
-  const dir = mkdtempSync(join(repo, '.tmp-p13a-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = createPiFixtureWorkspace(t, '.tmp-p13a-');
   mkdirSync(join(dir, 'rules')); mkdirSync(join(dir, 'agent'));
   writeFileSync(join(dir, 'rules', 'README.md'), '# Required writing rule\nDo not write FORBIDDEN.\n');
   writeFileSync(join(dir, 'sample.md'), 'baseline\n');
@@ -105,6 +102,11 @@ import {parseProactiveConfig} from ${JSON.stringify(join(hub, 'proactive-config.
 const spec=${JSON.stringify({ mode: spec.mode, maxEvaluationsPerSession: spec.maxEvaluationsPerSession ?? 10, include: spec.include ?? ['sample.md', 'second.md'], plan: spec.plan, ruleEditMarker: spec.ruleEditMarker ?? null })};
 let modelCalls=0,serviceCalls=0;const contexts=[];const deliveries=[];let rt,capture,preEditRules='',preEditRefs=[];const unsentChecks=[];
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
+async function waitForReviews(){
+ await capture.capture;
+ for(let i=0;i<500&&(rt.activeCount||rt.pendingCount);i++)await pause(10);
+ if(rt.activeCount||rt.pendingCount)throw Error('fixture review queue did not drain');
+}
 const toolFor=n=>n===1?${JSON.stringify(spec.tools[0].name)}:n===2?${JSON.stringify(spec.tools[1].name)}:'none';
 export default function(pi){
  const task='Write the synthetic sample';
@@ -113,12 +115,30 @@ export default function(pi){
  pi.on('session_start',()=>{try{preEditRules=readFileSync('rules/README.md','utf8');}catch{} capture=createHubCapture({root:()=>process.cwd(),task:()=>task});rt=composeHubProactive({config,root:process.cwd(),sessionDir:process.cwd(),rulesRoots:['rules'],service,capture});preEditRefs=capture.hubContext()?.rules??[];});
  pi.on('turn_start',e=>capture.start(e.turnIndex));
  pi.on('turn_end',e=>{capture.end(e.turnIndex,e.message.content.filter(c=>c.type==='text').map(c=>c.text).join(''));});
- pi.on('context',e=>{const ctx=capture.hubContext();if(ctx&&spec.ruleEditMarker){const wrongTask={...ctx,task:{...ctx.task,hash:'f'.repeat(64)}};const wrongRules={...ctx,rules:ctx.rules.map(r=>({...r,hash:'e'.repeat(64)}))};unsentChecks.push({task:rt.feedback.take('hub','direct',wrongTask),rules:rt.feedback.take('hub','direct',wrongRules)});}const text=ctx&&rt?.feedback?.take('hub','direct',ctx);if(text){deliveries.push(text);return {messages:[...e.messages,{role:'custom',customType:'agent-fleet.proactive-advisory',content:text,display:false,timestamp:Date.now()}]};}});
- pi.on('agent_end',async()=>{await capture.capture;for(let i=0;i<500&&rt?.activeCount;i++)await pause(10);let postEditRules='';try{postEditRules=readFileSync('rules/README.md','utf8');}catch{} writeFileSync('result.json',JSON.stringify({modelCalls,serviceCalls,contexts,deliveries,records:rt?.records??[],history:rt?.findings.history??[],activity:rt?.activity.live()??[],used:rt?.used??0,preEditRules,postEditRules,preEditRefs,unsentChecks}));});
+ pi.on('context',async e=>{
+  if(modelCalls>0)await waitForReviews();
+  const ctx=capture.hubContext();
+  if(ctx&&spec.ruleEditMarker){
+   const wrongTask={...ctx,task:{...ctx.task,hash:'f'.repeat(64)}};
+   const wrongRules={...ctx,rules:ctx.rules.map(r=>({...r,hash:'e'.repeat(64)}))};
+   unsentChecks.push({task:rt.feedback.take('hub','direct',wrongTask),rules:rt.feedback.take('hub','direct',wrongRules)});
+  }
+  const text=ctx&&rt?.feedback?.take('hub','direct',ctx);
+  if(text){
+   deliveries.push(text);
+   return {messages:[...e.messages,{role:'custom',customType:'agent-fleet.proactive-advisory',content:text,display:false,timestamp:Date.now()}]};
+  }
+ });
+ pi.on('agent_end',async()=>{
+  await waitForReviews();
+  let postEditRules='';
+  try{postEditRules=readFileSync('rules/README.md','utf8');}catch{}
+  writeFileSync('result.json',JSON.stringify({modelCalls,serviceCalls,contexts,deliveries,records:rt?.records??[],history:rt?.findings.history??[],activity:rt?.activity.live()??[],used:rt?.used??0,preEditRules,postEditRules,preEditRefs,unsentChecks}));
+ });
  pi.on('session_shutdown',()=>rt?.abort());
  ${toolsCode}
  pi.registerProvider('proactive-e2e',{name:'offline',baseUrl:'http://127.0.0.1',apiKey:'fixture',api:'proactive-e2e-api',models:[{id:'m',name:'m',reasoning:false,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:10000,maxTokens:100}],streamSimple(model,ctx){
-  const stream=createAssistantMessageEventStream();queueMicrotask(async()=>{modelCalls++;const n=modelCalls;if(n>=2){for(let i=0;i<500&&rt&&(rt.records.length<n-1||rt.activeCount);i++)await pause(10);}
+  const stream=createAssistantMessageEventStream();queueMicrotask(()=>{modelCalls++;const n=modelCalls;
   contexts.push(JSON.stringify(ctx.messages));const msg={role:'assistant',content:[],api:model.api,provider:model.provider,model:model.id,usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:'stop',timestamp:Date.now()};stream.push({type:'start',partial:msg});
   const tool=toolFor(n);if(tool!=='none'){const toolCall={type:'toolCall',id:'t'+n,name:tool,arguments:{}};msg.content.push(toolCall);stream.push({type:'toolcall_start',contentIndex:0,partial:msg});stream.push({type:'toolcall_end',contentIndex:0,toolCall,partial:msg});msg.stopReason='toolUse';}
   else{const text='done';msg.content.push({type:'text',text});stream.push({type:'text_start',contentIndex:0,partial:msg});stream.push({type:'text_delta',contentIndex:0,delta:text,partial:msg});stream.push({type:'text_end',contentIndex:0,content:text,partial:msg});}

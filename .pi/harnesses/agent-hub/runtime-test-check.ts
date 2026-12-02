@@ -100,7 +100,11 @@ export function instrumentBash(createTool: any, operations: any, cwd: string, re
    return result;
   } } });
   try {
-   const result = await tool.execute(id, params, signal, update, ctx);
+   // A full scoped regression routinely exceeds twenty minutes. The outer
+   // reviewer deadline and cancellation signal still bound the whole dispatch.
+   const invocation = params.command === "npm run test:full" && options.declaredChecks?.includes(params.command)
+    ? { ...params, timeout: 7200 } : params;
+   const result = await tool.execute(id, invocation, signal, update, ctx);
    return { ...result, details: { ...result.details, runtimeTest: record } };
   } catch (error) {
    if (!record) throw error;

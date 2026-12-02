@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import { globSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fastTestFiles } from "./run-fast.js";
+import { selectFastTestFiles } from "./run-fast.js";
+import { selectFullSpecializedTestFiles } from "./helpers/test-phases.js";
 import { configuredConcurrency } from "./helpers/node-test-rerun.js";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -17,6 +18,9 @@ const fullTestPatterns = [
   ".pi/harnesses/lib/herdr-presence.test.ts",
   ".pi/harnesses/lib/coms-registry-entry.test.ts",
   ".pi/harnesses/lib/coms-core.test.ts",
+  ".pi/harnesses/lib/coms-delivery.test.ts",
+  ".pi/harnesses/lib/coms-delivery-lifecycle.test.ts",
+  ".pi/harnesses/lib/coms-delivery.integration.test.ts",
   ".pi/harnesses/lib/fleet-overlay.test.ts",
   ".pi/harnesses/lib/fleet-selection.test.ts",
   ".pi/harnesses/lib/fleet-panel.test.ts",
@@ -24,6 +28,19 @@ const fullTestPatterns = [
   ".pi/harnesses/lib/context-budget-view.test.ts",
   ".pi/harnesses/lib/context-budget-hub-prompt.test.ts",
   ".pi/harnesses/lib/context-budget-child-prompt.test.ts",
+  ".pi/harnesses/agent-hub/durable-group.integration.test.ts",
+  ".pi/harnesses/agent-hub/durable-format.test.ts",
+  ".pi/harnesses/agent-hub/durable-live.test.ts",
+  ".pi/harnesses/agent-hub/clipboard-images.test.ts",
+  ".pi/harnesses/agent-hub/durable-entry.integration.test.ts",
+  ".pi/harnesses/agent-hub/durable-lifecycle.integration.test.ts",
+  ".pi/harnesses/agent-hub/durable-coms.integration.test.ts",
+  ".pi/harnesses/agent-hub/durable-assignment-ledger.test.ts",
+  ".pi/harnesses/agent-hub/integrated-review.test.ts",
+  ".pi/harnesses/agent-hub/durable-read-authority.test.ts",
+  ".pi/harnesses/agent-hub/durable-workers.test.ts",
+  ".pi/harnesses/agent-hub/durable-workers.integration.test.ts",
+  ".pi/harnesses/agent-hub/durable-recovery.integration.test.ts",
   ".pi/harnesses/agent-hub/prompts/system-prompt.test.ts",
   ".pi/harnesses/agent-hub/prompts/session-start.test.ts",
   ".pi/harnesses/agent-hub/session-start.test.ts",
@@ -43,6 +60,7 @@ const fullTestPatterns = [
   ".pi/agent-fleet/scripts/coms-cli.test.ts",
   ".pi/agent-fleet/scripts/fleet-codex*.test.ts",
   ".pi/agent-fleet/scripts/lib/fleet-command.test.ts",
+  ".pi/agent-fleet/scripts/lib/hub-backend.test.ts",
   ".pi/agent-fleet/scripts/lib/flow-command.test.ts",
   ".pi/agent-fleet/scripts/lib/flow-maintenance.test.ts",
   ".pi/agent-fleet/scripts/workflows/lib/env.test.ts",
@@ -66,8 +84,7 @@ const fullTestPatterns = [
   ".pi/agent-fleet/scripts/workflows/wf-scout.test.ts",
   ".pi/agent-fleet/scripts/workflows/wf-build-test.test.ts",
   ".pi/agent-fleet/scripts/workflows/wf-document.test.ts",
-  ".pi/agent-fleet/scripts/workflows/wf-poll.test.ts",
-  ".pi/agent-fleet/scripts/workflows/wf-debate.test.ts",
+  ".pi/agent-fleet/scripts/workflows/wf-panel.test.ts",
   "skills/drafting-workflows/scripts/make-workflow.test.ts",
   ".pi/agent-fleet/scripts/lib/team-project.test.ts",
   ".pi/agent-fleet/scripts/lib/herdr-layout.test.ts",
@@ -244,30 +261,45 @@ const fullTestPatterns = [
   ".pi/harnesses/agent-hub/proactive-*.test.ts",
 ];
 
-export function selectFullTestFiles() {
-  // The fast lane and the standalone TTY phase already cover these files in
-  // the default environment. The guarded lanes and CLI smoke tests run separately.
-  const covered = new Set([...fastTestFiles, "bin/test/setup-tty.test.js"]);
+// These fixtures have nested Pi processes and deadline-sensitive tar extraction.
+const boundedTarballTests = new Set([
+  "bin/test/context-continuity-installed.test.js",
+  "bin/test/proactive-installed.test.js",
+]);
+
+// These longer installer scenarios use private workspaces and the checkout
+// CLI, so they can run while the distribution archive is being built.
+const earlySetupTests = new Set([
+  "bin/test/setup-cli.test.js",
+  "bin/test/setup-tty.test.js",
+]);
+
+export function selectFullTestFiles({ phase } = {}) {
+  if (phase && !["tarball", "setup", "remaining"].includes(phase)) throw new Error(`Unknown full test phase: ${phase}`);
+  // Specialised phases own their tests, including overlaps with fast.
+  const covered = new Set([...selectFastTestFiles({ full: true }), ...selectFullSpecializedTestFiles()]);
   const files = new Set(fullTestPatterns.flatMap(pattern => {
     const matches = globSync(pattern, { cwd: root }).sort();
     if (matches.length === 0) throw new Error(`No full-lane tests match ${pattern}`);
     return matches;
   }));
-  return [...files].filter(file => !covered.has(file));
+  return [...files].filter(file => {
+    if (covered.has(file)) return false;
+    if (phase === "tarball") return boundedTarballTests.has(file);
+    if (phase === "setup") return earlySetupTests.has(file);
+    if (phase === "remaining") return !boundedTarballTests.has(file) && !earlySetupTests.has(file);
+    return true;
+  });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const files = selectFullTestFiles();
-  // These fixtures give npm pack a fixed subprocess budget. Keep them away
-  // from the other tarball builders so they do not compete for disk bandwidth.
-  const boundedTarballTests = new Set([
-    "bin/test/context-continuity-installed.test.js",
-    "bin/test/proactive-installed.test.js",
-  ]);
+  const phase = process.argv.find(arg => arg.startsWith("--phase="))?.slice("--phase=".length);
+  const files = selectFullTestFiles({ phase });
   const phases = [
     { name: "bounded tarball integrations", concurrency: 1, files: files.filter(file => boundedTarballTests.has(file)) },
     // AF_TEST_CONCURRENCY lowers (or raises) this phase only; the default is 4.
-    { name: "remaining default-environment tests", concurrency: configuredConcurrency(), files: files.filter(file => !boundedTarballTests.has(file)) },
+    { name: phase === "setup" ? "checkout setup tests" : "remaining default-environment tests",
+      concurrency: configuredConcurrency(), files: files.filter(file => !boundedTarballTests.has(file)) },
   ];
   for (const phase of phases) {
     if (phase.files.length === 0) continue;

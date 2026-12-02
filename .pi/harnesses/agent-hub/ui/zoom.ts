@@ -80,7 +80,7 @@ export class ZoomUI {
 		const isSelected = absoluteIndex === this.selectedIndex;
 		const isExpanded = isSelected && absoluteIndex === this.expandedIndex;
 
-		const cardBox = new Box(1, 0, (s: string) => isSelected ? theme.bg("selectedBg", s) : s);
+		const cardBox = new Box(1, 0, (s: string) => theme.bg(isSelected ? "selectedBg" : "customMessageBg", s));
 
 		let icon = "○", color = "dim";
 		if (item.title === "System 1") { icon = "S1"; color = "warning"; }
@@ -102,7 +102,7 @@ export class ZoomUI {
 		const block = new Container();
 		block.addChild(cardBox);
 		block.addChild(new Spacer(1));
-		return block.render(width);
+		return [...block.render(width)];
 	}
 
 	// Height-aware scroll: scroll the viewport so the selected entry's FULL height

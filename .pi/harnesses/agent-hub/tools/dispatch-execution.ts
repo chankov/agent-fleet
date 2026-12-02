@@ -1,3 +1,4 @@
+import {groupDigest, plannedReviewGroup, proofCurrent} from '../integrated-review.ts';
 import { decideDispatch, recordDispatchRecoveryEvidence, summarizeDispatchOutcome } from "./dispatch-decisions.ts";
 import { decisionQuestionNotice, extractDecisionQuestions } from "../decision-questions.ts";
 import { extractSystem1Questions, system1QuestionNotice } from "../system1-questions.ts";
@@ -13,7 +14,9 @@ import { reviewInput, reusableReview } from "../review-reuse.ts";
 import { captureOperatorState, OperatorScopeObservationError, operatorReviewState, operatorScopeSyntax, unknownOperatorScope, type OperatorStateCandidate } from "../operator-current-state.ts";
 import { earlyOperatorScopeDiagnostic, formatScopeDiagnostic, type ScopeDiagnostic } from "../scope-diagnostic.ts";
 import { minimalChangeRequirement, preflightDeliverables, type AcceptanceRequirement, type DeliverableContract } from "../acceptance.ts";
-import { normalizeResearchContract, withNoProgress } from "../no-progress.ts";
+import { currentRecoveryAttempt, normalizeResearchContract, withNoProgress } from "../no-progress.ts";
+import { beginDurableAssignment, latestDurableDependency, readDurableAssignments, type AssignmentContract } from '../durable-assignment-ledger.ts';
+import { currentDurableLocalRole, durableLocalRoleForToolCall, type DurableLocalRoleCall } from '../durable-local-role-context.ts';
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
@@ -29,11 +32,12 @@ import { MAX_AUTO_RESEARCH_QUESTIONS, MAX_AUTO_RESEARCH_ROUNDS } from "../resear
 import { carryRetryAdmission } from "../goal-retry.ts";
 import type { InputArtifactPreview } from "../context/assertions-artifacts.ts";
 import type { DispatchAgentParams, SpawnResearchParams, ToolExecutionResult, ToolExecutor, ToolUpdate } from "./context.ts";
-import { evaluateProcessObligations, processAllowsPersona, processPreEffectGate } from "../process-obligations.ts";
+import { evaluateProcessObligations, requireIntegratedReview, processAllowsPersona, processPreEffectGate } from "../process-obligations.ts";
 import { dispatchAccess, isInspectionAccess, isTrackedAccess, type DispatchAccess } from "../dispatch-access.ts";
-import { assignmentPracticeIds, formatAssignmentBlock, isResearcherRole, isReviewerRole, isRoleName, resolveAssignment, ROLE_NAMES, type ResolvedAssignment } from "../config/roles.ts";
+import { assignmentPracticeIds, formatAssignmentBlock, isEditorRole, isResearcherRole, isReviewerRole, isRoleName, resolveAssignment, ROLE_NAMES, type ResolvedAssignment } from "../config/roles.ts";
 import { PRACTICE_IDS } from "../config/practices.ts";
-import { sessionRootsFromEnv, workspaceRoot } from "../../lib/workspace-context.ts";
+import {bindWorktreeReview,remoteReview,type ReviewContext} from "../worktree-review.ts";
+import { withSessionRoots, sessionRootsFromEnv, workspaceRoot } from "../../lib/workspace-context.ts";
 
 type Gate = { reason: string; message: string } | null;
 export type { DispatchExecutionState, DispatchExecutorDeps, WriterEntry } from "./dispatch-execution-types.ts";
@@ -199,10 +203,19 @@ export function parallelWriterGate(d: DispatchExecutorDeps, agent: string, param
 	return null;
 }
 
-export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentParams, ctx: ExtensionContext): PreparedDispatch | ToolExecutionResult {
+
+export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentParams, ctx: ExtensionContext, owner?: DurableLocalRoleCall, plannedGroup?: ReturnType<typeof plannedReviewGroup>): PreparedDispatch | ToolExecutionResult {
 	const s = d.state; const { task, artifacts, scope, review_reason } = params; const agent = normalizeAgentInput(params.agent);
+ const reviewTarget=(ctx as ReviewContext)[remoteReview];
+ const registeredTarget=s.getProcessState?.()?.acceptance.worktree;
+ if(isReviewPersona(agent) && registeredTarget && registeredTarget.targetId!==reviewTarget?.targetId)
+  return refusal(d,agent,task,"worktree_review_refused","This checkpoint belongs to "+registeredTarget.checkout+". Dispatch its review with that worktree.");
+ if(reviewTarget && s.getProcessState?.()?.changedFiles.length && registeredTarget?.targetId!==reviewTarget.targetId)
+  return refusal(d,agent,task,"worktree_review_refused","Registered task changes belong to another checkout. Open a separate checkpoint task in this Hub.");
  const privateMode = params.review_mode === 'private-config-current-state';
  const operatorMode = params.review_mode === 'operator-current-state';
+ if(params.review_head!==undefined && (!params.review_base || !operatorMode))return refusal(d,agent,task,"operator_state_preflight_failed","review_head requires a committed current-state review.");
+ if(params.review_base!==undefined && !operatorMode)return refusal(d,agent,task,"operator_state_preflight_failed","review_base requires operator-current-state mode.");
  const runChecks = params.review_mode === "run-checks";
  if (!privateMode && (params.private_config_files !== undefined || params.verifier_sources !== undefined)) return refusal(d,agent,task,'private_config_preflight_failed','Private declarations require explicit private-config-current-state mode.');
  if (privateMode) {
@@ -252,10 +265,12 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
  if(operatorMode){
   try {
    const state=s.getAgentStates().get(agent),tools=String(state?.def.tools??'').split(',').map(t=>t.trim());
-   if(!state||tools.some(t=>['edit','write'].includes(t)))throw Error('operator_state_writable_tools');
+   if(!state || (reviewTarget && (access.writable || !access.activeCheck)) || tools.some(t=>['edit','write'].includes(t)))throw Error('operator_state_writable_tools');
    if(!tools.includes('bash'))throw Error('operator_state_tests_unavailable');
    operatorSnapshot=takeSnapshot();
-   operatorCandidate=captureOperatorState({scope,cwd:ctx.cwd||process.cwd(),snapshot:operatorSnapshot,revision:revisionFor(operatorSnapshot,basisFor(operatorSnapshot))});
+   if(params.review_head!==undefined && params.review_head!==operatorSnapshot.head)throw Error("operator_state_commit_head_changed");
+   operatorCandidate=captureOperatorState({scope,reviewBase:params.review_base,cwd:ctx.cwd||process.cwd(),snapshot:operatorSnapshot,revision:revisionFor(operatorSnapshot,basisFor(operatorSnapshot))});
+   operatorCandidate.worktree=(ctx as ReviewContext)[remoteReview];
    const registered = s.getProcessState!().changedFiles;
    const omitted = checkScope(registered, operatorCandidate.paths).outOfScope;
    if (omitted.length) {
@@ -275,9 +290,11 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
 	const beforeSnapshot = operatorSnapshot ?? takeSnapshot();
 	const revisionBasis = basisFor(beforeSnapshot);
 	const beforeRevision = revisionFor(beforeSnapshot, revisionBasis);
-	const reviewConditions = [review_reason ?? "", scope ?? [], params.review_mode ?? "changes", beforeRevision,
+	const reviewConditions = [review_reason ?? "", scope ?? [], params.review_mode ?? "changes", beforeRevision, ...(params.review_base ? [params.review_base] : []),
 		s.getWriterGeneration?.(), s.getActiveWritableDispatches() > 0 || !!s.getActiveWriters?.().length];
-	const fingerprint = taskFingerprint(agent, isReviewPersona(agent) ? `${task}\n${JSON.stringify(reviewConditions)}` : task);
+	const modelFingerprint = taskFingerprint(agent, isReviewPersona(agent) ? `${task}\n${JSON.stringify(reviewConditions)}` : task);
+	// The explicit slash request is a separate submission, not another call in the model turn.
+	const fingerprint = owner?.ingress === 'inspection-restart' ? JSON.stringify([owner.requestId, modelFingerprint]) : modelFingerprint;
 	// A consumed continuation permit is the explicit, human-confirmed repeat of an
 	// interrupted attempt (e.g. a watchdog stop this turn), not a model re-dispatch.
 	if (s.getTurnDispatchFingerprints().has(fingerprint) && !d.noProgress.continuing?.()) return refusal(d, agent, task, "duplicate_refused", `⚠ Duplicate dispatch refused: you already dispatched ${agent} with this task (or a trivial rewording of it) THIS turn. Use the earlier result — re-read its digest/returnPath — or change the task materially (new instructions, corrected inputs) before re-dispatching.`);
@@ -291,6 +308,18 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
  const wideReview = assignmentPracticeIds(assignment).includes("independent-review") && wideRegressionRequired(processState);
  const automated = (staticReviewRequirements ?? requirements).filter(r => ["test","code-grep"].includes(r.tag) && r.id !== "AF-MIN-CHANGE");
  if (wideReview) {
+  const registered=processState?.changedFiles ?? [];
+  if(staticReviewRequirements && registered.length && !scopeGlobs.length)return refusal(d,agent,task,"review_scope_incomplete","Wide acceptance review needs the registered task files in the structured scope before launch. For a separate plan step use a dedicated task ledger and its complete Git delta. Read the registered paths in the task state.");
+  if (staticReviewRequirements && !operatorCandidate) {
+   const failures = staticReviewRequirements.filter(r => r.status === "failed" && r.evidenceTaskId === d.noProgress.taskId());
+   if (failures.length) {
+    const cwd = ctx.cwd || process.cwd();
+    const revision = revisionOf(cwd, revisionScopes(cwd, registered));
+    const current = failures.filter(r => revision !== "unavailable" && r.evidenceRevision === revision);
+    if (current.length) return refusal(d, agent, task, "review_blocked_by_failed_check",
+     "Repair the observed failure through its normal entry point, then verify the affected criterion before static acceptance review: " + current.map(r => r.id).join(", "));
+   }
+  }
   const unbound = automated.filter(r => !r.source || !(r.testCommand || r.compilerCommand));
   if (!automated.length || unbound.length) return refusal(d, agent, task, "regression_contract_missing",
    "Declare sourced automated regression checks before acceptance review. Missing declarations: " + (unbound.map(r => r.id).join(", ") || "all scoped checks"));
@@ -315,11 +344,17 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
   const outstanding = [...new Set(coverage.missing.flatMap(r => r.commands))];
   coverageBrief += "\nThe runtime revalidated existing receipts for this candidate. For the automated checks, execute only the outstanding commands: " + JSON.stringify(outstanding) + ". Complete the independent source review and report any open findings.";
  }
+ if (operatorCandidate?.commitRange) {
+  const {base,head}=operatorCandidate.commitRange;
+  if(operatorCandidate.worktree)coverageBrief += `\nLinked checkout: ${operatorCandidate.worktree.checkout} (target ${operatorCandidate.worktree.targetId}).`;
+  coverageBrief += `\nInspect the complete committed delta from ${base} to ${head} in the declared files. Record a verdict for the integrated checkpoint.`;
+ }
  const declaredTask = contract.files.length ? `${acceptedTask}${coverageBrief}\n\n## Expected deliverables (explicit contract)\nProduce these exact files and report their paths. The hub will read them back; a prose claim is not delivery.\n${contract.files.map(file => `- ${file.path}`).join("\n")}` : acceptedTask + coverageBrief;
 	const agentState = s.getAgentStates().get(agent.toLowerCase());
 	const resumeContract = {
   declaredChecks: Object.freeze([...new Set(requirements.flatMap(r => [r.testCommand, r.compilerCommand].filter((c): c is string => !!c)))]),
   ...(privateConfig ? {privateConfig} : {}),
+  ...(reviewTarget ? {worktreeId:reviewTarget.targetId} : {}),
 		taskId: d.noProgress.taskId(), instructions: declaredTask, scope: scopeGlobs,
   // No parent ledger is the supported legacy task-text contract, not a bound minimal-only contract.
   boundAssertionIds: s.getAssertions().length ? Object.freeze(validateBoundAssertionIds(requirements.map(requirement => requirement.id))) : undefined,
@@ -329,7 +364,9 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
 		model: agentState ? (d.resolvedAgentModel?.(agentState.def, ctx, assignmentPracticeIds(assignment)) ?? agentState.def.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null)) : null,
 		permissions: access.tools,
 	};
- return { assignment, access, privateConfig, operatorCandidate, staticReviewRequirements, beforeSnapshot, reviewInput: !privateMode && s.getProcessState ? reviewInput(ctx.cwd || process.cwd(), d.noProgress.taskId(), agent, scopeGlobs, operatorReviewState(s.getProcessState(),operatorCandidate), s.getAssertions(), inputArtifacts, s.getAcceptedUserInput?.(), assignmentPracticeIds(assignment)) : null, taskToken: d.noProgress.taskToken(), taskId: resumeContract.taskId, beforeRevision, revisionScopes: revisionBasis, requirements, contract, resumeContract, sessionDir: s.getSessionDir(), agent, task: declaredTask, inputArtifacts, scopeGlobs, fingerprint, parallel: params.parallel === true };
+ const integratedDigest = owner && isReviewerRole(agent) && (s.getProcessState?.().integratedReview || plannedGroup?.hasEditor)
+	 ? plannedGroup?.digest ?? groupDigest(owner) : undefined;
+ return { integratedDigest, assignment, access, privateConfig, operatorCandidate, staticReviewRequirements, beforeSnapshot, reviewInput: !privateMode && s.getProcessState ? reviewInput(ctx.cwd || process.cwd(), d.noProgress.taskId(), agent, scopeGlobs, operatorReviewState(s.getProcessState(),operatorCandidate), s.getAssertions(), inputArtifacts, s.getAcceptedUserInput?.(), assignmentPracticeIds(assignment)) : null, taskToken: d.noProgress.taskToken(), taskId: resumeContract.taskId, beforeRevision, revisionScopes: revisionBasis, requirements, contract, resumeContract, sessionDir: s.getSessionDir(), agent, task: declaredTask, inputArtifacts, scopeGlobs, fingerprint, parallel: params.parallel === true };
 }
 
 function startTracking(d: DispatchExecutorDeps, prepared: PreparedDispatch, ctx: ExtensionContext): Tracking {
@@ -367,9 +404,15 @@ function startTracking(d: DispatchExecutorDeps, prepared: PreparedDispatch, ctx:
 }
 
 async function runWithAutoResearch(d: DispatchExecutorDeps, p: PreparedDispatch, params: DispatchAgentParams, ctx: ExtensionContext, onUpdate: ToolUpdate, signal?: AbortSignal): Promise<RunData> {
-	let result = await d.dispatchAgent(p.agent, p.task, ctx, p.inputArtifacts, p.scopeGlobs, params.watchdog, params.backend ?? "auto", false, p.resumeContract, p.revisionScopes, p.access);
+	const owner = currentDurableLocalRole();
+	// Recovery verified a native Durable predecessor. Keep an original auto
+	// request on that backend even if the peer roster changed since the crash.
+	const backend = owner?.ingress === 'recovery' ? 'native' : params.backend ?? 'auto';
+	let result = await d.dispatchAgent(p.agent, p.task, ctx, p.inputArtifacts, p.scopeGlobs, params.watchdog, backend, false, p.resumeContract, p.revisionScopes, p.access);
 	let billed = result.billed ?? 0; let out = result.out ?? 0; const researchRounds: RunData["researchRounds"] = [];
-	while (result.exitCode === 0 && !signal?.aborted && researchRounds.length < MAX_AUTO_RESEARCH_ROUNDS && p.taskToken === d.noProgress.taskToken() && p.sessionDir === d.state.getSessionDir()) {
+	// The Durable operator can explicitly dispatch a follow-up through its
+	// guarded catalog. An implicit helper here has no separate attempt owner.
+	while (!owner && !p.operatorCandidate?.worktree && result.exitCode === 0 && !signal?.aborted && researchRounds.length < MAX_AUTO_RESEARCH_ROUNDS && p.taskToken === d.noProgress.taskToken() && p.sessionDir === d.state.getSessionDir()) {
 		const questions = d.extractNeedsResearch(result.output).slice(0, MAX_AUTO_RESEARCH_QUESTIONS); if (!questions.length) break;
 		d.state.setTaskResearchCount(d.state.getTaskResearchCount() + questions.length);
 		onUpdate?.({ content: [{ type: "text", text: `${p.agent} paused for research (${questions.length} question(s)) — spawning read-only helpers...` }], details: { agent: p.agent, task: p.task, status: "researching" } });
@@ -382,7 +425,7 @@ async function runWithAutoResearch(d: DispatchExecutorDeps, p: PreparedDispatch,
 		researchRounds.push({ questions, files: answered.map(a => a.file) });
 		const resume = "Research findings for your NEEDS_RESEARCH questions are ready. Read each file with your read tool, then continue from where you paused:\n" + answered.map((a, i) => `${i + 1}. ${a.question}\n   → ${a.file}`).join("\n");
 		if (signal?.aborted || p.taskToken !== d.noProgress.taskToken() || p.sessionDir !== d.state.getSessionDir()) break;
-		result = await d.dispatchAgent(p.agent, resume, ctx, p.inputArtifacts, p.scopeGlobs, params.watchdog, params.backend ?? "auto", true, p.resumeContract, p.revisionScopes, p.access); billed += result.billed ?? 0; out += result.out ?? 0;
+		result = await d.dispatchAgent(p.agent, resume, ctx, p.inputArtifacts, p.scopeGlobs, params.watchdog, backend, true, p.resumeContract, p.revisionScopes, p.access); billed += result.billed ?? 0; out += result.out ?? 0;
 	}
 	return { result, billed, out, researchRounds };
 }
@@ -463,6 +506,8 @@ function dispatchExecutionConditions(d: DispatchExecutorDeps, params: DispatchAg
 		model: (state ? d.resolvedAgentModel?.(state.def, ctx) : undefined) ?? state?.def.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null),
 		backend: params.backend ?? "auto",
 		...(params.review_mode === "operator-current-state" && process.platform === "linux" ? { operatorReviewSandbox: "isolated-cargo-memlock-v3" } : {}),
+		...(params.backend !== "coms" && d.fleetInstructionActive?.() ? { fleetInstructionContext: true } : {}),
+		...(params.backend !== "coms" && d.damageGuardNativeRegistrationReady?.() ? { damageGuardNativeRegistrationReady: true } : {}),
         externalBlockerAcknowledged: d.state.getExternalBlockerAcknowledged(),
 	};
 }
@@ -586,8 +631,10 @@ function createAssignmentTracker(d: DispatchExecutorDeps, reserved: Map<string, 
 	const queued: Array<{ agent: string; after: string[] }> = [];
 	const waiters = new Set<() => void>();
 	const notify = () => { for (const wake of [...waiters]) wake(); };
+	const runningResearch = (name: string) => !!currentDurableLocalRole() && /^r[0-9]+$/.test(name) &&
+		d.research.states?.().get(Number(name.slice(1)))?.status === 'running';
 	const isRunning = (name: string, self?: { agent: string; after: string[] }) => (reserved.get(name) ?? 0) > 0 || d.state.getAgentStates().get(name)?.status === "running"
-		|| queued.some(entry => entry !== self && entry.agent === name && (!self || entry.agent !== self.agent || queued.indexOf(entry) < queued.indexOf(self)));
+		|| runningResearch(name) || queued.some(entry => entry !== self && entry.agent === name && (!self || entry.agent !== self.agent || queued.indexOf(entry) < queued.indexOf(self)));
 	const waitsOn = (from: string, target: string, seen = new Set<string>()): boolean => {
 		if (from === target) return true;
 		if (seen.has(from)) return false;
@@ -610,9 +657,11 @@ function createAssignmentTracker(d: DispatchExecutorDeps, reserved: Map<string, 
 		}
 		const names = [...new Set(after.map(entry => normalizeAgentInput(entry as string)))];
 		const states = d.state.getAgentStates();
+		const owner = currentDurableLocalRole();
+		const recorded = owner ? readDurableAssignments(owner) : [];
 		for (const name of names) {
 			if (isResearcherRole(name)) return afterRefusal(d, agent, params, "invalid_input", "after_unknown", `after names ${name}: research runs through spawn_research handles, not dispatch_agent instances.`, "invalid_input");
-			if (!states.has(name) && !isRoleName(name)) {
+			if (!states.has(name) && !isRoleName(name) && !latestDurableDependency(recorded, name)) {
 				const known = [...states.keys()].filter(key => !isResearcherRole(key)).sort().join(", ") || "(none)";
 				return afterRefusal(d, agent, params, "invalid_input", "after_unknown", `after names unknown instance ${name}. Known instances: ${known}.`, "invalid_input");
 			}
@@ -646,10 +695,13 @@ function createAssignmentTracker(d: DispatchExecutorDeps, reserved: Map<string, 
 				await nextChange(signal);
 			}
 			const taskToken = d.noProgress.taskToken();
+			const owner = currentDurableLocalRole();
+			const records = owner ? readDurableAssignments(owner) : [];
 			for (const name of names) {
-				const outcome = outcomes.get(name);
+				const row = latestDurableDependency(records, name);
+				const outcome = owner ? row && { ...row, taskToken, state: row.state === "running" ? "pending" : row.state } : outcomes.get(name);
 				if (!outcome || outcome.taskToken !== taskToken) { leave(); return afterRefusal(d, agent, params, "dependency_unsettled", "dependency_no_result", `No settled result for ${name} in this task; dispatch it first, or drop it from after.`, "not_started", { dependency: name }); }
-				if (outcome.state === "pending") { leave(); return afterRefusal(d, agent, params, "dependency_unsettled", "dependency_pending", `Dependency ${name} has not settled: ${outcome.reason}${outcome.dispatchId ? ` (dispatch ${outcome.dispatchId})` : ""}. Wait for its result, or drop it from after.`, "not_started", { dependency: name }); }
+				if (outcome.state === "pending") { leave(); return afterRefusal(d, agent, params, "dependency_unsettled", "dependency_pending", `Dependency ${name} has not settled: ${outcome.reason ?? "no terminal result is recorded"}${outcome.dispatchId ? ` (dispatch ${outcome.dispatchId})` : ""}. Wait for its result, or drop it from after.`, "not_started", { dependency: name }); }
 				if (outcome.state === "failed") { leave(); return afterRefusal(d, agent, params, "dependency_failed", "dependency_failed", `Dependency ${name} failed: ${outcome.reason}${outcome.dispatchId ? ` (dispatch ${outcome.dispatchId})` : ""}; re-dispatch it or drop it from after.`, "not_started", { dependency: name }); }
 			}
 			return { leave };
@@ -680,8 +732,12 @@ export function createDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 	const reserved = new Map<string, number>();
 	const assignments = createAssignmentTracker(d, reserved);
 	const guarded = createGuardedDispatchExecutor(d);
-	return async (id, params, signal, onUpdate, ctx) => {
+ const execute:ToolExecutor<DispatchAgentParams> = async (id, params, signal, onUpdate, ctx) => {
 		const requested = normalizeAgentInput(params.agent);
+		let durableOwner: DurableLocalRoleCall | undefined;
+		try { durableOwner = durableLocalRoleForToolCall(id); }
+		catch { return refusal(d, requested, params.task, 'not_started', 'Durable role admission changed; no dispatch started.', 'not_started'); }
+		if (durableOwner && params.backend === 'coms' && (!isReviewerRole(requested) || params.parallel || params.after?.length || durableOwner.ingress)) return refusal(d, requested, params.task, 'durable_bridge_unsupported', 'durable_bridge_unsupported: peer execution has no local Durable tool lease. Nothing started.', 'durable_bridge_unsupported');
 		let queue: { leave: () => void } | null = null;
 		if (params.after !== undefined) {
 			const names = assignments.dependencies(requested, params);
@@ -692,6 +748,10 @@ export function createDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 				queue = waited;
 			}
 		}
+		if (durableOwner && !durableOwner.admit()) {
+			queue?.leave();
+			return refusal(d, requested, params.task, 'not_started', 'Durable role admission changed while queued; nothing started.', 'not_started');
+		}
 		// Routing claims the instance synchronously before the queue entry is released,
 		// so another consumer never observes this assignment as neither queued nor running.
 		const taskToken = d.noProgress.taskToken();
@@ -701,10 +761,37 @@ export function createDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		try { result = await guarded(id, routed.params, signal, onUpdate, ctx); return attributeInstance(result, requested, routed.params.agent); }
 		finally { assignments.settle(routed.params.agent, taskToken, result); routed.release(); assignments.notify(); }
 	};
+ return (id,params,signal,onUpdate,ctx)=>{
+  if(params.worktree===undefined)return execute(id,params,signal,onUpdate,ctx);
+  const reject=(message:string)=>refusal(d,params.agent,params.task,"worktree_review_refused",message);
+  if(!isReviewerRole(normalizeAgentInput(params.agent)) || params.backend!=="native" ||
+    params.review_mode!=="operator-current-state" || !params.review_base || !params.review_head || typeof params.worktree!=="string" || !params.worktree.trim() ||
+    (params.practices?.length && !params.practices.includes("independent-review")))
+   return Promise.resolve(reject("A linked checkout requires native independent operator-current-state review with review_base and review_head."));
+  let target:ReturnType<typeof bindWorktreeReview>;
+  try{target=bindWorktreeReview(ctx.cwd,params.worktree);}
+  catch(error){return Promise.resolve(reject(String(error)));}
+  const child=Object.create(ctx,{cwd:{value:target.roots.executionRoot},[remoteReview]:{value:target.proof}}) as ReviewContext;
+  return withSessionRoots(target.roots,()=>execute(id,{...params,worktree:target.roots.executionRoot},signal,onUpdate,child));
+ };
+}
+
+/** Admit through the trusted Hub owner and invalidate any proof of the preceding group before effects. */
+function reserveAssignment(d: DispatchExecutorDeps, owner: DurableLocalRoleCall, contract: AssignmentContract, closingGroup = false) {
+	const participant = closingGroup || contract.parallel || (contract.after.length > 0 && !contract.practices.includes('independent-review'));
+	return beginDurableAssignment(owner, contract, participant ? () => {
+		const state = d.state.getProcessState?.();
+		if (!state || !d.state.setProcessState || !d.state.persistProcessVerdict) throw Error('Missing process persistence for integrated review');
+		const next = requireIntegratedReview(state);
+		d.state.setProcessState(next);
+		d.state.persistProcessVerdict(next, evaluateProcessObligations(next, {writable: true,
+			currentRevision: scopes => revisionOf(owner.cwd, [...scopes])}));
+		if (d.state.processBlock?.()) throw Error('Integrated review obligation could not be persisted');
+	} : undefined);
 }
 
 function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<DispatchAgentParams> {
-	return withNoProgress(d, "dispatch", async (_id, params, signal, onUpdate, ctx) => {
+	return withNoProgress(d, "dispatch", async (id, params, signal, onUpdate, ctx) => {
 		const capability = d.provisionalCapabilityRefusal("fleet"); if (capability) return capability;
 		const agent = normalizeAgentInput(params.agent);
 		const invalid = validateDispatchAgent(d, agent, params.task, ctx, params.practices); if (invalid) return invalid;
@@ -720,7 +807,27 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		try { preflightDeliverables(params, { cwd: ctx.cwd || process.cwd(), sessionDir: d.state.getSessionDir() }); }
 		catch (error) { return refusal(d, agent, params.task, "scope_preflight_failed", String(error)); }
 		if (signal?.aborted) return refusal(d, agent, params.task, "cancelled", "Operation cancelled before dispatch.");
-        if (independentReview && isReviewPersona(agent) && (!params.review_mode || params.review_mode === "changes") && !needsComsWriter(d, agent, params) && !params.review_reason && !params.deliverables?.length && !/(?:USER|ORCHESTRATOR)_ANSWER:/.test(params.task) && !d.state.getActiveWritableDispatches() && !d.state.getActiveWriters?.().length && d.state.getProcessState && !d.state.getProcessState().independentRuntimeRequired) {
+		let durableOwner: DurableLocalRoleCall | undefined;
+		try { durableOwner = durableLocalRoleForToolCall(id); }
+		catch { return refusal(d, agent, params.task, 'not_started', 'Durable role admission changed; no dispatch started.', 'not_started'); }
+		const durablePersona = d.state.getAgentStates().get(agent)?.def;
+		if (durableOwner) {
+			// Every Durable role runs natively, as on Legacy. Research uses spawn_research.
+			const access = durablePersona && dispatchAccess(durablePersona, params.review_mode);
+			const editor = isEditorRole(agent) && access?.writable;
+			if (!editor && !isReviewerRole(agent)) {
+				return refusal(d, agent, params.task, 'durable_reviewer_mode_unsupported', 'Durable dispatch supports an editor or a reviewer. Use spawn_research for research. Nothing started.', 'durable_reviewer_mode_unsupported');
+			}
+			if (editor && !params.scope?.length) {
+				return refusal(d, agent, params.task, 'scope_required', 'A Durable editor writes only inside its scope. Give scope as project-relative files or directories; put new files inside a scoped directory. Nothing started.', 'scope_required');
+			}
+		}
+		let plannedGroup: ReturnType<typeof plannedReviewGroup> | undefined;
+		if (durableOwner && independentReview && !params.parallel && params.after?.length) {
+			try { plannedGroup = plannedReviewGroup(durableOwner, params.after.map(normalizeAgentInput)); }
+			catch (error) { return refusal(d, agent, params.task, 'dependency_unsettled', String(error)); }
+		}
+        if (independentReview && params.review_base === undefined && params.review_head === undefined && isReviewPersona(agent) && (!params.review_mode || params.review_mode === "changes") && !needsComsWriter(d, agent, params) && !params.review_reason && !params.deliverables?.length && !/(?:USER|ORCHESTRATOR)_ANSWER:/.test(params.task) && !d.state.getActiveWritableDispatches() && !d.state.getActiveWriters?.().length && d.state.getProcessState && !d.state.getProcessState().independentRuntimeRequired) {
             const state=d.state.getProcessState();
             let cached=null;
             try {
@@ -729,6 +836,8 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
                 const taskId = d.noProgress.taskId(), userInput = d.state.getAcceptedUserInput?.();
                 const input = reviewInput(ctx.cwd, taskId, agent, scope, state, d.state.getAssertions(), artifacts, userInput, guardedPractices);
                 cached = reusableReview(state, input, ctx.cwd);
+                if (plannedGroup?.hasEditor && plannedGroup.digest !== state.integratedReview?.proof?.groupDigest) cached = null;
+                if (state.integratedReview && !proofCurrent(state.integratedReview.proof, state.review.revision, state.review.evidenceRef)) cached = null;
                 if (cached && wideRegressionRequired(state)) {
                     const requirements = privateRequirements(d.state.getAssertions() as AcceptanceRequirement[]);
                     if (!retainedRegressionCoverage(state.runtimeReceipts, requirements, taskId, state.review.revision!,
@@ -742,6 +851,7 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
                 return {content:[{type:"text",text:`Independent ${agent} review already covers this unchanged scope and requirements. Reused evidence: ${cached.evidenceRef}. No child launched. New review focus requires review_reason.`}],details:{status:"review_reused",reused:true,started:false,notStarted:true,exitCode:0,elapsed:0,returnPath:cached.evidenceRef,processVerdict:verdict,accepted:verdict.accepted}};
             }
         }
+		const prepared = prepareDispatch(d, params, ctx, durableOwner, plannedGroup); if (!("agent" in prepared)) return prepared;
         if(independentReview && params.review_mode !== 'private-config-current-state' && isReviewPersona(agent) && d.state.getProcessState){
             const state=d.state.getProcessState();
             if(state.review.evidenceRef){
@@ -750,7 +860,6 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
                 if(d.state.processBlock?.())return refusal(d,agent,params.task,"process_state_corrupt","Fresh review invalidation could not be persisted.");
             }
         }
-		const prepared = prepareDispatch(d, params, ctx); if (!("agent" in prepared)) return prepared;
         if (independentReview && prepared.access.reviewMode === "run-checks" && d.state.getProcessState) {
             const state = d.state.getProcessState();
             const next = { ...state, independentRuntimeRequired: true as const, review: { ...state.review, required: true, evidenceRef: null, revision: null } };
@@ -782,8 +891,44 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		// Esc aborts the tool call; without this the child kept running and the hub stayed "streaming" until it finished on its own.
 		const stopOnAbort = () => { try { d.cancelRunningDispatch?.(prepared.agent); } catch { /* the run still settles through its own path */ } };
 		signal?.addEventListener("abort", stopOnAbort, { once: true });
-		try { onUpdate?.({ content: [{ type: "text", text: `Dispatching to ${prepared.agent}...` }], details: { agent: prepared.agent, task: prepared.task, status: "dispatching" } }); return await finishDispatch(d, prepared, params, await runWithAutoResearch(d, prepared, params, ctx, onUpdate, signal), tracking, ctx, onUpdate); }
-		catch (err: any) { return { content: [{ type: "text", text: `Error dispatching to ${prepared.agent}: ${err?.message || err}` }], details: { agent: prepared.agent, task: prepared.task, status: "error", elapsed: 0, exitCode: 1, fullOutput: "" } }; }
+		let settle: ReturnType<typeof beginDurableAssignment> | undefined;
+		try {
+			if (durableOwner && params.backend !== "coms") {
+				try {
+					settle = reserveAssignment(d, durableOwner, {
+						agent, role: isEditorRole(agent) ? 'editor' : 'reviewer', task: params.task,
+						scope: prepared.scopeGlobs, deliverables: prepared.contract.files.map(file => file.path), after: [...new Set((params.after ?? []).map(normalizeAgentInput))],
+						parallel: params.parallel === true, practices: guardedPractices, baseRevision: prepared.beforeRevision,
+						head: (prepared.beforeSnapshot as {head?: string} | undefined)?.head || null,
+					}, plannedGroup?.hasEditor);
+				} catch (error) { return refusal(d, agent, params.task, 'assignment_not_admitted', String(error)); }
+			}
+			onUpdate?.({ content: [{ type: "text", text: `Dispatching to ${prepared.agent}...` }], details: { agent, task: prepared.task, status: "dispatching" } });
+			const run = await runWithAutoResearch(d, prepared, params, ctx, onUpdate, signal);
+			const result = await finishDispatch(d, prepared, params, run, tracking, ctx, onUpdate);
+			if (settle) {
+				const details = result.details as {backendUsed?: string; taskIdentity?: {current?: boolean; revision?: {after?: string}};
+					changeResult?: {attribution?: string; paths?: string[]}};
+				let outcome = assignmentOutcome(result) ?? {state: 'refused' as const, reason: 'dispatch did not start'};
+				const submitted = run.result.specialistResultTool === true ? run.result.specialistResult : undefined;
+				if (outcome.state === 'succeeded' && (details.backendUsed !== 'native' || !run.result.dispatchId || details.taskIdentity?.current !== true || submitted?.status !== 'completed')) {
+					outcome = {state: 'failed', reason: 'missing current, runtime-bound specialist return'};
+				}
+				const basis = prepared.beforeSnapshot as {head?: string; nested?: boolean} | undefined;
+				const observed = details.changeResult;
+				const changedWritePaths = submitted && basis?.head && !basis.nested && observed?.attribution === 'certain'
+					? submitted.changed_files.filter(path => observed.paths?.includes(path)) : undefined;
+				settle({...outcome, dispatchId: run.result.dispatchId, resultRevision: details.taskIdentity?.revision?.after,
+					...(submitted ? {changedFiles: submitted.changed_files, evidence: submitted.evidence, changedWritePaths} : {})});
+				settle = undefined;
+			}
+			return result;
+		}
+		catch (err: any) {
+			// A lost attachment leaves the assignment pending for the reconnecting Hub.
+			if (settle && durableOwner?.admit()) settle({state: 'failed', reason: 'dispatch execution or result recording failed'});
+			return { content: [{ type: "text", text: `Error dispatching to ${prepared.agent}: ${err?.message || err}` }], details: { agent, task: prepared.task, status: "error", elapsed: 0, exitCode: 1, fullOutput: "" } };
+		}
 		finally { signal?.removeEventListener("abort", stopOnAbort); tracking.release?.(); if (tracking.writable) d.state.setActiveWritableDispatches(Math.max(0, d.state.getActiveWritableDispatches() - 1)); }
 	}, (params, ctx) => dispatchExecutionConditions(d, params, ctx));
 }
@@ -805,7 +950,14 @@ export function createRecoveryResearchExecutor(d: DispatchExecutorDeps): ToolExe
 }
 
 function researchExecution(d: DispatchExecutorDeps): ToolExecutor<SpawnResearchParams> {
-	return async (_id, params, signal, onUpdate, ctx) => {
+	return async (id, params, signal, onUpdate, ctx) => {
+		let durableOwner: DurableLocalRoleCall | undefined;
+		try { durableOwner = durableLocalRoleForToolCall(id); }
+		catch { return refusal(d, '', params.task, 'not_started', 'Durable role admission changed; no research started.'); }
+		const recoveryAttempt = durableOwner ? currentRecoveryAttempt() : undefined;
+		if (durableOwner && (!recoveryAttempt || recoveryAttempt.taskId !== durableOwner.taskId || recoveryAttempt.toolCallId !== id)) {
+			return refusal(d, '', params.task, 'not_started', 'Durable role has no current recovery attempt; no research started.');
+		}
 		const capability = d.provisionalCapabilityRefusal("fleet"); if (capability) return capability; const s = d.state;
 		const researchAssignment = resolveDispatchAssignment("researcher", params.practices, ctx.cwd || process.cwd());
 		if (!researchAssignment.ok) return refusal(d, "researcher", params.task, researchAssignment.reason, researchAssignment.message, researchAssignment.reason);
@@ -822,13 +974,36 @@ function researchExecution(d: DispatchExecutorDeps): ToolExecutor<SpawnResearchP
 		const explicitModel = persona ? undefined : params.model;
 		const model = d.research.resolveModel(def, explicitModel, ctx, researchPractices); const thinking = d.research.resolveThinking?.(def, explicitModel, researchPractices); let artifacts: InputArtifactPreview[];
 		try { artifacts = d.artifacts.loadInputArtifacts(params.artifacts, ctx); } catch (err: any) { return { content: [{ type: "text", text: `⚠ Research NOT spawned and NOT counted — input artifact could not be resolved:\n${err?.message || err}\n\nFix the path and try again.` }], details: { status: "artifact_preflight_failed", reason: "artifact_preflight_failed", recoveryCategory: "not_started" as const, started: false, notStarted: true, effects: "none", exitCode: 1 } }; }
-		s.setTurnResearchCount(s.getTurnResearchCount() + 1); s.setTaskResearchCount(s.getTaskResearchCount() + 1); s.getTurnReport().research++; s.getSessionTotals().research++;
 		const taskToken=d.noProgress.taskToken(),sessionDir=s.getSessionDir();
   const admit=()=>taskToken===d.noProgress.taskToken()&&sessionDir===s.getSessionDir()&&!signal?.aborted&&!d.provisionalCapabilityRefusal('fleet')&&!preflightGate(d,"researcher",researchPractices);
   const state = d.research.createState(def, persona, model, thinking);
+		let settle: ReturnType<typeof beginDurableAssignment> | undefined;
+		if (durableOwner) {
+			try {
+				const {readScope: scope, goal, expectedResult} = normalizeResearchContract(params);
+				const snapshot = snapshotWorktree(ctx.cwd, scope);
+				settle = reserveAssignment(d, durableOwner, {agent: `r${state.id}`, role: 'researcher', task: params.task,
+					scope, goal, expectedResult, after: [], parallel: params.parallel === true, practices: researchPractices,
+					baseRevision: snapshotRevision(snapshot), head: snapshot.head || null});
+			} catch (error) {
+				d.research.finalize(state, {status: 'error', historyStatus: 'error', lastWork: String(error)});
+				return refusal(d, 'researcher', params.task, 'assignment_not_admitted', String(error));
+			}
+		}
+		s.setTurnResearchCount(s.getTurnResearchCount() + 1); s.setTaskResearchCount(s.getTaskResearchCount() + 1); s.getTurnReport().research++; s.getSessionTotals().research++;
   try { s.recordDelegation?.({ agent: persona ? def.name : "research", kind: "research", task: params.task, scope: params.read_scope ?? [], researchId: state.id }); } catch { /* the brief is a record, never a gate */ }
   onUpdate?.({ content: [{ type: "text", text: `Spawning research helper r${state.id}...` }], details: { handle: `r${state.id}`, persona: persona ? def.name : null, status: "spawning" } });
-		try { const result = await d.research.spawn(state, withAssignment(structuredResearchPrompt(params), researchAssignment), ctx, artifacts, signal, {readScope:normalizeResearchContract(params).readScope,admit}); const status = result.termination ? result.termination.reason : result.exitCode === 0 ? "done" : "error"; const output = result.output.length > 8000 ? `${result.output.slice(0, 8000)}\n\n... [truncated]` : result.output; const decisionQuestions = extractDecisionQuestions(result.output); const decisionNotice = decisionQuestionNotice(`research r${state.id}`, decisionQuestions); const system1Questions = extractSystem1Questions(result.output); const system1Notice = system1QuestionNotice(`research r${state.id}`, system1Questions, d.isAskSystem1Active?.() === true); return { content: [{ type: "text", text: `[research r${state.id} · ${persona ? d.displayName(def.name) : "ad-hoc"} · read-only] ${status} in ${Math.round(result.elapsed / 1000)}s\n\n${output}${decisionNotice ? `\n\n${decisionNotice}` : ""}${system1Notice ? `\n\n${system1Notice}` : ""}${result.evidencePath ? `\n\nFull execution evidence: ${result.evidencePath}` : ""}` }], details: { handle: `r${state.id}`, persona: persona ? def.name : null, model, status, decisionQuestions, system1Questions, elapsed: result.elapsed, exitCode: result.exitCode, fullOutput: result.output, dispatchId: result.dispatchId, evidencePath: result.evidencePath, transcriptPath: result.transcriptPath, termination: result.termination, lifecycle: (result as any).lifecycle ?? null, researchContract: normalizeResearchContract(params), artifacts: artifacts.map(a => ({ path: a.path, displayPath: a.displayPath, preview: a.preview, resolvedFromKind: a.resolvedFromKind ?? null })) } }; }
-		catch (err: any) { return { content: [{ type: "text", text: `Error spawning research helper: ${err?.message || err}` }], details: { handle: `r${state.id}`, model, status: "error", elapsed: 0, exitCode: 1, fullOutput: "" } }; }
+		try { const result = await d.research.spawn(state, withAssignment(structuredResearchPrompt(params), researchAssignment), ctx, artifacts, signal, {readScope:normalizeResearchContract(params).readScope,admit,durableOwner,recoveryAttempt});
+			if (settle) {
+				const completed = result.exitCode === 0 && !result.termination && result.dispatchId === state.dispatchId &&
+					result.lifecycle?.launched === true && result.lifecycle.closeSeen;
+				settle({state: completed ? 'succeeded' : 'failed', dispatchId: result.dispatchId,
+					resultRevision: revisionOf(ctx.cwd, revisionScopes(ctx.cwd, normalizeResearchContract(params).readScope))});
+				settle = undefined;
+			}
+			const status = result.termination ? result.termination.reason : result.exitCode === 0 ? "done" : "error"; const output = result.output.length > 8000 ? `${result.output.slice(0, 8000)}\n\n... [truncated]` : result.output; const decisionQuestions = extractDecisionQuestions(result.output); const decisionNotice = decisionQuestionNotice(`research r${state.id}`, decisionQuestions); const system1Questions = extractSystem1Questions(result.output); const system1Notice = system1QuestionNotice(`research r${state.id}`, system1Questions, d.isAskSystem1Active?.() === true); return { content: [{ type: "text", text: `[research r${state.id} · ${persona ? d.displayName(def.name) : "ad-hoc"} · read-only] ${status} in ${Math.round(result.elapsed / 1000)}s\n\n${output}${decisionNotice ? `\n\n${decisionNotice}` : ""}${system1Notice ? `\n\n${system1Notice}` : ""}${result.evidencePath ? `\n\nFull execution evidence: ${result.evidencePath}` : ""}` }], details: { handle: `r${state.id}`, persona: persona ? def.name : null, model, status, decisionQuestions, system1Questions, elapsed: result.elapsed, exitCode: result.exitCode, fullOutput: result.output, dispatchId: result.dispatchId, evidencePath: result.evidencePath, transcriptPath: result.transcriptPath, termination: result.termination, lifecycle: (result as any).lifecycle ?? null, researchContract: normalizeResearchContract(params), artifacts: artifacts.map(a => ({ path: a.path, displayPath: a.displayPath, preview: a.preview, resolvedFromKind: a.resolvedFromKind ?? null })) } }; }
+		catch (err: any) {
+			if (settle && durableOwner?.admit()) settle({state:'failed', reason:'research execution failed'});
+			return { content: [{ type: "text", text: `Error spawning research helper: ${err?.message || err}` }], details: { handle: `r${state.id}`, model, status: "error", elapsed: 0, exitCode: 1, fullOutput: "" } }; }
 	};
 }

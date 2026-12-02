@@ -13,6 +13,25 @@ function failed(id: string, category: any, reason = category) {
 	return { dispatchId: id, reason, category };
 }
 
+test('a live reservation binds one dispatch before effects and keeps it through failure and restore', () => {
+	const entries: any[] = [];
+	const guard = createNoProgressGuard((type, data) => entries.push({ customType: type, data }));
+	const ticket = guard.begin('durable-contract', 'current', 'researcher');
+	assert.equal(guard.bindLiveDispatch(ticket, 'fleet-dispatch'), true);
+	assert.equal(guard.bindLiveDispatch(ticket, 'fleet-dispatch'), true, 'same binding is idempotent');
+	assert.equal(guard.bindLiveDispatch(ticket, 'other-dispatch'), false);
+	guard.finish(ticket, 'current', failed('late-exception-id', 'indeterminate'));
+	assert.equal(guard.bindLiveDispatch(ticket, 'fleet-dispatch'), false, 'a settled reservation owns no launch rights');
+	const links = entries.filter(row => row.data.kind === 'ledger' && row.data.event.type === 'dispatch');
+	assert.deepEqual(links.map(row => row.data.event.dispatchId), ['fleet-dispatch']);
+	const restored = createNoProgressGuard();
+	assert.doesNotThrow(() => restored.restore(entries));
+	const attempt = restored.inspect(ticket.operationId!)?.attempts[0];
+	assert.equal(attempt?.dispatchId, 'fleet-dispatch');
+	assert.equal(attempt?.category, 'indeterminate');
+	assert.equal(restored.begin('durable-contract', 'new', 'researcher').failure?.dispatchId, 'fleet-dispatch');
+});
+
 test("restoring an orphaned start releases the executor but fences the original contract with its real dispatch", () => {
 	const entries: any[] = [];
 	const persist = (type: string, data: unknown) => entries.push({ customType: type, data });
@@ -851,7 +870,7 @@ test('registered tool schemas retain runtime optional fields and provider compat
  const { registerSpawnResearch } = await import('./tools/spawn-research.ts');
  const tools: any[] = []; const pi: any = { registerTool: (tool: any) => tools.push(tool) };
  registerDispatchAgent(pi, {} as any); registerSpawnResearch(pi, {} as any);
- assert.deepEqual(Object.keys(tools[0].parameters.properties).sort(), ['agent','practices','task','artifacts','scope','scope_mode','deliverables','watchdog','review_reason','review_mode','backend','parallel','after','triage_id','triage_reason','private_config_files','verifier_sources'].sort());
+ assert.deepEqual(Object.keys(tools[0].parameters.properties).sort(), ['agent','practices','task','artifacts','scope','scope_mode','deliverables','watchdog','review_reason','worktree','review_head','review_base','review_mode','backend','parallel','after','triage_id','triage_reason','private_config_files','verifier_sources'].sort());
  assert.equal(tools[0].parameters.properties.parallel.type, 'boolean', 'the parallel writer flag is an optional boolean');
  const schema = tools[0].parameters, fields = schema.properties;
  assert.deepEqual(schema.required, ['agent', 'task'], 'new private declarations remain opt-in');
@@ -864,7 +883,7 @@ test('registered tool schemas retain runtime optional fields and provider compat
  }
  assert.equal(fields.watchdog.type, 'boolean');
  for (const name of ['agent','task','review_reason','triage_id']) assert.equal(fields[name].type, 'string');
- assert.deepEqual(Object.keys(tools[1].parameters.properties).sort(), ['task','practices','persona','model','artifacts','read_scope','goal','expected_result'].sort());
+ assert.deepEqual(Object.keys(tools[1].parameters.properties).sort(), ['task','practices','persona','model','artifacts','parallel','read_scope','goal','expected_result'].sort());
  assert.doesNotMatch(JSON.stringify(tools.map(t => t.parameters)), /\(\?[=!<]/);
  for (const tool of tools) {
   const kind = tool.name === 'dispatch_agent' ? 'dispatch' : 'research';

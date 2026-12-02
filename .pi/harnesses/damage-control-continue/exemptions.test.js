@@ -1,3 +1,4 @@
+import { createPiFixtureWorkspace } from "../../../bin/test/helpers/pi-fixture-workspace.js";
 // Behavioral tests for the damage-control exemption layer: the harness is
 // loaded against a fake ExtensionAPI, with "@mariozechner/pi-coding-agent"
 // (provided by pi at runtime) stubbed via a module resolve hook.
@@ -120,8 +121,8 @@ test.beforeEach(() => {
 	delete process.env.AGENT_HUB_AGENT_ID;
 });
 
-test("continue: loads with shared-lib companions and no agent-hub", async () => {
-	const fixture = mkdtempSync(join(process.cwd(), ".damage-control-load-"));
+test("continue: loads with shared-lib companions and no agent-hub", async t => {
+	const fixture = createPiFixtureWorkspace(t, "damage-control-load-");
 	try {
 		const harnesses = join(fixture, ".pi", "harnesses");
 		const here = dirname(fileURLToPath(import.meta.url));

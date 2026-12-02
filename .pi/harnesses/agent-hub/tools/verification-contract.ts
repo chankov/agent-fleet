@@ -10,6 +10,7 @@ export function registerVerificationContract(pi: ExtensionAPI, toolCtx: ToolCont
 		label: "Set Assertions",
 		description: `Replace this task's checkable assertion ledger (max ${MAX_OPEN_ASSERTIONS}); dispatch only evidence-gated work.`,
 		parameters: Type.Object({
+			plan_step: Type.Optional(Type.Integer({minimum:1,description:"Active numbered plan step."})),
 			assertions: Type.Array(
 				Type.Object({
 					id: Type.String({ description: "Stable id (A1, A2)." }),

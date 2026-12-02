@@ -3,6 +3,7 @@ import {randomBytes,createHash,createHmac,timingSafeEqual} from 'node:crypto';
 import {mkdtemp,chmod,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,isAbsolute} from 'node:path';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {createServer,type Socket} from 'node:net';
 import type {DamageOwnerIdentity,DamageOwnerSpec} from './damage-guard-owners.ts';
 import type {DamageCallEvent} from '../lib/damage-guard-port.ts';
@@ -15,10 +16,12 @@ export type DamageOutcome='no_hold'|'unavailable'|'blocked'|'granted'|'cancelled
  * not permission to execute. The caller still owes current local baseline validation.
  * Assessment owns consent, outbound screening (16 KiB), denial state and backoff.
  */
+type DamageRequestBudget = {remainingMs:number;optionalDeadline:number;signal:AbortSignal};
+export type DamageAssessmentContext = DamageRequestBudget & {held():boolean;beforeReply(check:()=>boolean):void};
 export interface DamageBrokerDependencies {
- authority:{register(spec:DamageOwnerSpec,parent?:DamageOwnerIdentity):DamageOwnerIdentity;validate(identity:DamageOwnerIdentity,tool:string,cwd:string):DamageOwnerIdentity|undefined;revoke(identity:DamageOwnerIdentity):void};
- assess(identity:DamageOwnerIdentity,event:DamageCallEvent,context:{remainingMs:number;signal:AbortSignal;held():boolean}):Promise<DamageOutcome>;
- result?(identity:DamageOwnerIdentity,event:DamageResultEvent,context:{remainingMs:number;signal:AbortSignal}):Promise<DamageResultMetadata>;
+ authority:{register(spec:DamageOwnerSpec,parent?:DamageOwnerIdentity):DamageOwnerIdentity;validate(identity:DamageOwnerIdentity,tool:string,cwd:string):DamageOwnerIdentity|undefined;validateAsync?(identity:DamageOwnerIdentity,tool:string,cwd:string,signal:AbortSignal):Promise<DamageOwnerIdentity|undefined>;validateMutable?(identity:DamageOwnerIdentity,tool:string,cwd:string):DamageOwnerIdentity|undefined;revoke(identity:DamageOwnerIdentity):void};
+ assess(identity:DamageOwnerIdentity,event:DamageCallEvent,context:DamageAssessmentContext):Promise<DamageOutcome>;
+ result?(identity:DamageOwnerIdentity,event:DamageResultEvent,context:DamageRequestBudget):Promise<DamageResultMetadata>;
  diagnostic?(row:{event:'protocol_refused'|'assessment_failed'}):void;
  technicalMs?:number;humanMs?:number;maxConnections?:number;maxPending?:number;maxReplay?:number;maxOwners?:number;
 }
@@ -59,6 +62,8 @@ export async function createDamageBroker(deps:DamageBrokerDependencies){
   if(closed||records.size>=maxOwners)throw Error('damage_broker_unavailable');
   const identity=deps.authority.register(spec,parent),capability=randomBytes(32).toString('hex');records.set(capabilityId(capability),{identity,secret:capability,seen:new Set()});return Object.freeze({path,capability});
  }
+ // Socket data events need the trusted broker creator context, not the peer context.
+ const inBrokerContext=AsyncLocalStorage.snapshot();
  const server=createServer(socket=>{
   if(closed||sockets.size>=maxConnections){socket.destroy();return;}
   sockets.add(socket);const started=performance.now(),controller=new AbortController();let buffer=Buffer.alloc(DAMAGE_FRAME_BYTES),used=0,humanExpires=0,received=false,settled=false,held=false,resultRequest=false,id='',secret='',identity:DamageOwnerIdentity|undefined,abortOwner:(()=>void)|undefined;
@@ -69,7 +74,7 @@ export async function createDamageBroker(deps:DamageBrokerDependencies){
   function refuse(){diagnostic('protocol_refused');finish(held?'blocked':'indeterminate');socket.destroy();}
   socket.on('error',()=>{});
   socket.once('close',()=>{clearTimeout(timer);controller.abort();if(identity&&abortOwner)identity.signal.removeEventListener('abort',abortOwner);sockets.delete(socket);});
-  socket.on('data',(chunk:Buffer|string)=>{
+  socket.on('data',(chunk:Buffer|string)=>inBrokerContext(()=>{
    const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
    if(received||settled){refuse();return;}
    if(used+bytes.length>DAMAGE_FRAME_BYTES){refuse();return;}bytes.copy(buffer,used);used+=bytes.length;const newline=buffer.subarray(0,used).indexOf(10);if(newline<0)return;
@@ -81,44 +86,64 @@ export async function createDamageBroker(deps:DamageBrokerDependencies){
    const schema=row.op==='screen_result'?exactKeys(row,['v','id','capability','op','evidence','deadline','auth'])&&typeof row.deadline==='number'&&Number.isFinite(row.deadline)&&row.deadline>0&&validDamageResultEvidence(row.evidence):row.op==='assess_damage'?exactKeys(row,['v','id','capability','op','tool','input','deadline','auth'])&&typeof row.deadline==='number'&&Number.isFinite(row.deadline)&&row.deadline>0&&validDamageInput(row.tool,row.input):row.op==='register_descendant'?exactKeys(row,['v','id','capability','op','tools','auth'])&&Array.isArray(row.tools)&&row.tools.length>0&&row.tools.length<=5&&new Set(row.tools).size===row.tools.length&&row.tools.every(t=>['bash','write','edit','read','filesystem'].includes(t)):row.op==='revoke_self'&&exactKeys(row,['v','id','capability','op','auth']);
    if(!schema||!record||!verifyDamageFrame(row,record.secret)||record.seen.has(id)||record.seen.size>=maxReplay||['assess_damage','screen_result'].includes(row.op as string)&&pending>=maxPending){refuse();return;}
    identity=record.identity;secret=record.secret;resultRequest=row.op==='screen_result';
-   try{if(!deps.authority.validate(identity,resultRequest?(row.evidence as any).toolName:row.op==='assess_damage'?row.tool as string:identity.tools[0],identity.cwd)){finish('revoked');return;}}catch{finish('revoked');return;}
-   record.seen.add(id); // Never evict while capability remains valid.
-   abortOwner=()=>finish('revoked');identity.signal.addEventListener('abort',abortOwner,{once:true});
-   if(row.op==='revoke_self'){deps.authority.revoke(identity);finish('revoked');return;}
-   if(row.op==='register_descendant'){
-    try{const assignment=issue({owner:'descendant',tools:row.tools as string[],cwd:identity.cwd},identity);settled=true;clearTimeout(timer);send({v:1,id,outcome:'registered',assignment});socket.end(()=>socket.destroy());}catch{refuse();}return;
+   const owner=identity;
+   if(row.op==='revoke_self'||row.op==='register_descendant'){
+    try{if(!deps.authority.validate(owner,owner.tools[0],owner.cwd)){finish('revoked');return;}}catch{finish('revoked');return;}
+    record.seen.add(id);
+    if(row.op==='revoke_self'){deps.authority.revoke(owner);finish('revoked');return;}
+    try{const assignment=issue({owner:'descendant',tools:row.tools as string[],cwd:owner.cwd},owner);settled=true;clearTimeout(timer);send({v:1,id,outcome:'registered',assignment});socket.end(()=>socket.destroy());}catch{refuse();}return;
    }
+   // Reserve replay and pending capacity before the first asynchronous check.
+   record.seen.add(id); // Never evict while capability remains valid.
+   abortOwner=()=>finish('revoked');owner.signal.addEventListener('abort',abortOwner,{once:true});
+   if(owner.signal.aborted){finish('revoked');return;}
    // The authenticated caller deadline can shorten, never extend, parent authority.
    deadline=Math.min(deadline,(row.deadline as number)-performance.timeOrigin);
    const remainingMs=deadline-performance.now();if(remainingMs<=0){finish('indeterminate');return;}
    clearTimeout(timer);timer=setTimeout(()=>finish(held?'blocked':'indeterminate'),remainingMs);
-   if(resultRequest){
-    const owner=identity,event={...structuredClone(row.evidence as Omit<DamageResultEvent,'toolCallId'>),toolCallId:id};pending++;
-    Promise.resolve().then(()=>controller.signal.aborted?damageResultGap('cancelled'):deps.result?.(owner,event,{remainingMs:Math.max(0,deadline-performance.now()),signal:controller.signal})??damageResultGap('service_unavailable')).then(metadata=>{
-     if(settled||controller.signal.aborted)return;
-     if(performance.now()>=deadline||!deps.authority.validate(owner,event.toolName,owner.cwd)){finish('revoked');return;}
-     if(!validDamageResultMetadata(metadata)){finish('indeterminate');return;}
-     settled=true;clearTimeout(timer);send({v:1,id,result:metadata});controller.abort();socket.end(()=>socket.destroy());
-    },()=>{diagnostic('assessment_failed');finish('indeterminate');}).catch(()=>finish('indeterminate')).finally(()=>{pending--;});return;
+   const tool=resultRequest?(row.evidence as DamageResultEvent).toolName:row.tool as string;
+   const signal=controller.signal;
+   async function current(){
+    if(signal.aborted)return false;
+    try{return !!(deps.authority.validateAsync?await deps.authority.validateAsync(owner,tool,owner.cwd,signal):deps.authority.validate(owner,tool,owner.cwd))&&!signal.aborted&&!owner.signal.aborted;}
+    catch{return false;}
    }
-   const owner=identity,event={toolName:row.tool as string,toolCallId:id,input:structuredClone(row.input)};pending++;
-   Promise.resolve().then(()=>{
-    if(controller.signal.aborted)return 'cancelled' as const;
-    const remainingMs=deadline-performance.now();if(remainingMs<=0){finish('indeterminate');return 'indeterminate' as const;}
-    return deps.assess(owner,event,{remainingMs,signal:controller.signal,held:()=>{
-     if(settled||controller.signal.aborted||held||performance.now()>=deadline)return false;
+   function stillAdmitted(){
+    try{return !signal.aborted&&!owner.signal.aborted&&(!deps.authority.validateMutable||!!deps.authority.validateMutable(owner,tool,owner.cwd));}
+    catch{return false;}
+   }
+   pending++;
+   (async()=>{
+    const validationStart=performance.now();
+    if(!await current()||!stillAdmitted()){finish('revoked');return;}
+    const now=performance.now(),remainingMs=deadline-now;if(remainingMs<=0){finish('indeterminate');return;}
+    // Leave one observed root-validation round plus slack for the final reply.
+    // A greater subsequent delay still fails closed at the authenticated deadline.
+    const optionalDeadline=deadline-Math.ceil(now-validationStart)-100;
+    if(resultRequest){
+     const event={...structuredClone(row.evidence as Omit<DamageResultEvent,'toolCallId'>),toolCallId:id};
+     const metadata=await (deps.result?.(owner,event,{remainingMs,optionalDeadline,signal})??damageResultGap('service_unavailable'));
+     if(!await current()||!stillAdmitted()||performance.now()>=deadline){finish('revoked');return;}
+     if(!validDamageResultMetadata(metadata)){finish('indeterminate');return;}
+     settled=true;clearTimeout(timer);send({v:1,id,result:metadata});controller.abort();socket.end(()=>socket.destroy());return;
+    }
+    const event={toolName:tool,toolCallId:id,input:structuredClone(row.input)};
+    let beforeReply:(()=>boolean)|undefined;
+    const outcome=await deps.assess(owner,event,{remainingMs,optionalDeadline,signal,beforeReply:check=>{beforeReply=check;},held:()=>{
+     if(settled||signal.aborted||held||performance.now()>=deadline)return false;
      held=true;humanExpires=performance.now()+human;clearTimeout(timer);send({v:1,id,outcome:'held'});timer=setTimeout(()=>finish('blocked'),human);return true;
     }});
-   }).then(outcome=>{
-    if(settled||controller.signal.aborted)return;
-    let current=false;try{current=!!deps.authority.validate(owner,event.toolName,owner.cwd);}catch{/* fail closed */}
-    if(!current){finish('revoked');return;}
+    if(!await current()||!stillAdmitted()){finish('revoked');return;}
     if(held&&performance.now()>=humanExpires){finish('blocked');return;}
     if(!held&&performance.now()>=deadline){finish('indeterminate');return;}
     if(!['no_hold','unavailable','blocked','granted','cancelled','revoked','indeterminate'].includes(outcome)||outcome==='granted'&&!held){finish('indeterminate');return;}
+    if (outcome==='no_hold'||outcome==='unavailable'||outcome==='granted') {
+     if (beforeReply && !beforeReply()) {finish('blocked');return;}
+     if (performance.now()>=(held?humanExpires:deadline)) {finish(held?'blocked':'indeterminate');return;}
+    }
     finish(held&&['no_hold','unavailable','indeterminate'].includes(outcome)?'blocked':outcome);
-   },()=>{diagnostic('assessment_failed');finish(held?'blocked':'indeterminate');}).finally(()=>{pending--;});
-  });
+   })().catch(()=>{diagnostic('assessment_failed');finish(held?'blocked':'indeterminate');}).finally(()=>{pending--;});
+  }));
  });
  try{await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(path,()=>{server.removeListener('error',reject);resolve();});});await chmod(path,0o600);}catch(error){server.close();await rm(directory,{recursive:true,force:true});throw error;}
  return {register:issue,close(){return closePromise??= (async()=>{closed=true;for(const {identity} of records.values())deps.authority.revoke(identity);for(const socket of sockets)socket.destroy();await new Promise<void>(resolve=>server.close(()=>resolve()));records.clear();await rm(directory,{recursive:true,force:true});})();}};

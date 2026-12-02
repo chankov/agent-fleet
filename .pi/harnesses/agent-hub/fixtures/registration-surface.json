@@ -46,6 +46,7 @@
     "af-goal",
     "af-handoff",
     "af-hub-report",
+    "af-hub-timing",
     "af-models",
     "af-poll",
     "af-recover",
@@ -58,6 +59,7 @@
   "flags": [
     "color",
     "explicit",
+    "fleet-session",
     "name",
     "project",
     "purpose",

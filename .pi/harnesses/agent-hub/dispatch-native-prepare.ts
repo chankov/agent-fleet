@@ -1,3 +1,4 @@
+import { withHubSyncTiming } from './sync-timing.ts';
 import { REVIEW_TEST_IMAGE_ENV, REVIEW_TEST_TEMP_ENV } from "./isolated-review-test.ts";
 import { RUNTIME_TEST_COMMANDS_ENV, RUNTIME_TEST_ISOLATED_ENV } from "./runtime-test-check.ts";
 import { SPECIALIST_RESULT_INSTRUCTION } from "./specialist-result.ts";
@@ -31,11 +32,13 @@ import { contextOverflowDiagnostic, shouldRecycleSession } from "./run-budget.js
 import { estimatePromptTokens, resolveContextWindow, shouldRecycleBeforeSpawn } from "./context-window.js";
 import { quarantineIfUnusable } from "./session-health.js";
 import { requireSafetyHarness } from "./safety-routing.ts";
+import { currentDurableLocalRole } from "./durable-local-role-context.ts";
+import { currentRecoveryAttempt } from "./no-progress.ts";
 import { buildSpecialistContextManifest, nativeSpecialistSystemPrompt } from "../lib/context-budget-child-prompt.ts";
 import { extractAssertionIds } from "./return-contract.js";
 import type { NativeDispatchResult, NativeRunBase, PreparedNativeRun } from "./dispatch-native-types.ts";
 import { bindResume, type TaskResumeInput } from "./task-resume-contract.ts";
-import { OPERATOR_REVIEW_TEMP, confineNativeChild, type WriteIsolationRequest } from "./write-isolation.ts";
+import { OPERATOR_REVIEW_BUILD_TEMP, OPERATOR_REVIEW_TEMP, confineNativeChild, type WriteIsolationRequest } from "./write-isolation.ts";
 import { effectiveProcessStage } from "./process-obligations.ts";
 import { stageProducerTools } from "./task-triage-stage-guard.ts";
 import { ACTIVE_CHECK_SANDBOX_REFUSAL, dispatchAccess, isInspectionAccess } from "./dispatch-access.ts";
@@ -44,6 +47,8 @@ import { retryAdmitted } from "./goal-retry.ts";
 export function sessionObserverAssignment(config: ProactiveConfig | null | undefined, personaKey: string, assignment: Omit<ObserverAssignment, "config">): ObserverAssignment | undefined {
 	return isProactiveSpecialist(personaKey) && config && isCaptureEnabled(config) ? { ...assignment, config } : undefined;
 }
+
+import {remoteReview,type ReviewContext} from "./worktree-review.ts";
 
 export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: boolean, requestedContract?: Omit<TaskResumeInput, "previous">): Promise<PreparedNativeRun | NativeDispatchResult> {
 	const { deps, state, ctx, task, inputArtifacts, scopeGlobs, personaKey, agentKey, runNumber } = base;
@@ -61,7 +66,8 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
  const isolatedReview = activeCheck && base.access?.reviewMode === "run-checks";
  const operatorReview = activeCheck && base.access?.reviewMode === "operator-current-state";
  const operatorCargoIsolation = operatorReview && process.platform === "linux" && !!process.env[REVIEW_TEST_IMAGE_ENV]?.trim();
- const declaredToolList = base.access?.tools ?? state.def.tools;
+ const allowedTools = base.access?.tools ?? state.def.tools;
+ const declaredToolList = allowedTools;
  const permissions = inspection ? declaredToolList : requestedContract?.permissions ?? declaredToolList;
  const admittedCwd=ctx.cwd||process.cwd();
  const payloadSnapshot=JSON.stringify([task,scopeGlobs,inputArtifacts]);
@@ -75,6 +81,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 	const agentWindow = resolveContextWindow(model, { lookup: deps.modelWindowLookup(ctx), fallbackWindow: deps.getContextWindow() });
 	const agentSessionFile = safePathWithin(base.evidenceDir, "session.json");
 	const resumeContract = bindResume({
+  worktreeId: requestedContract?.worktreeId,
   privateConfig: requestedContract?.privateConfig,
 		taskId: requestedContract?.taskId ?? task,
 		instructions: requestedContract?.instructions ?? task,
@@ -89,6 +96,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
   previous: state.resumeContract,
 	});
  const contractOf=(value: typeof resumeContract)=>Object.freeze({
+  ...(value.worktreeId?{worktreeId:value.worktreeId}:{}),
   taskId:value.taskId,instructions:value.instructions,
   ...(value.privateConfig ? {privateConfig:structuredClone(value.privateConfig)} : {}),
   boundAssertionIds:value.boundAssertionIds === undefined ? undefined : Object.freeze([...value.boundAssertionIds]),
@@ -98,6 +106,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
  const admittedContract=contractOf(resumeContract);
  const contractSnapshot=JSON.stringify(admittedContract);
  const currentContract=()=>contractOf(bindResume({
+  worktreeId:requestedContract?.worktreeId,
   privateConfig:requestedContract?.privateConfig,
   taskId:requestedContract?.taskId??task,instructions:requestedContract?.instructions??task,
   boundAssertionIds:requestedContract?.boundAssertionIds,
@@ -170,7 +179,8 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 	const extensions = [...safety.extensions];
 	// Only the Hub's session-start config can authorize child observation. Missing/off stays off
 	// even if the on-disk config changes before a later native attempt.
-	const config = deps.getProactiveConfig?.();
+	const linkedReview = !!(ctx as ReviewContext)[remoteReview];
+	const config = linkedReview ? undefined : deps.getProactiveConfig?.();
 	let proactiveAssignment: ObserverAssignment | undefined;
 	if (config && isProactiveSpecialist(personaKey) && isCaptureEnabled(config)) {
 		const root = ctx.cwd || process.cwd();
@@ -241,7 +251,8 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 			delegateRoles: delegationActive ? Object.keys(subagentRoles!) : [],
 		});
 	state.specialistManifest = manifest;
-	const replacementSystemPrompt = nativeSpecialistSystemPrompt({ manifest, userLanguage: deps.getUserLanguage(), agentKey, runNumber, artifactRoot: safePathWithin(base.sessionDir, "artifacts"), dispatchId: base.dispatchId })
+	const assignedEvidenceFile = activeCheck ? safePathWithin(base.sessionDir, "artifacts", "evidence", `${agentKey}-${base.dispatchId}.md`) : undefined;
+	const replacementSystemPrompt = nativeSpecialistSystemPrompt({ manifest, userLanguage: deps.getUserLanguage(), agentKey, runNumber, artifactRoot: safePathWithin(base.sessionDir, "artifacts"), dispatchId: base.dispatchId, assignedEvidenceFile })
 		+ (stageConfirmation ? "\n\nActive exact-action confirmation: this stage run has inspection tools only. Return the full plan/review in your final response; the Hub saves that response as the stage artifact. Do not use bash, write, edit, delegate or remote execution. No stage result authorizes a later effect."
 			: inspection ? "\n\nRead-only dispatch. Inspect the supplied scope and evidence with the available tools. Return your findings through submit_result. Report checks you could not run as unverified."
 			: isolatedReview ? "\n\nRead-only independent runtime review. Run every exact declared verification command sequentially using bash. Fleet starts each one in a separate offline container. Use read, grep, find and ls to inspect files. Report any check that did not run. Return your verdict and findings through submit_result."
@@ -250,6 +261,16 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 	const wantThinking = thinkingLevel !== "off";
 	extensions.push(fileURLToPath(new URL("./specialist-result.ts", import.meta.url)));
  effectiveTools = [...new Set([...effectiveTools.split(",").filter(Boolean), "submit_result"])].join(",");
+	const durableOwner = currentDurableLocalRole();
+	if (durableOwner) {
+		const recovery = currentRecoveryAttempt();
+		const bound = recovery?.taskId === durableOwner.taskId && recovery.toolCallId === durableOwner.toolCallId && recovery.bindDispatch(base.dispatchId);
+		if (!bound) return { ...await base.finishRun('durable_reviewer_binding_unavailable: physical dispatch id was not bound to the reserved operation before effects. Nothing started.', 1), lifecycle: { launched: false, closeSeen: false } };
+		// Every Durable role runs on the native runtime, exactly as on Legacy: its full
+		// catalog, Damage Control and (for an editor) the OS write sandbox. Durable keeps the
+		// assignment ledger and the bound operation, so an interrupted run is reported with
+		// an unknown effect and never replayed.
+	}
  let runPrompt = deps.appendDeclaredScope(deps.appendInputArtifacts(task, inputArtifacts), scopeGlobs) + "\n\n" + SPECIALIST_RESULT_INSTRUCTION;
 	let writeIsolation: WriteIsolationRequest | undefined;
 	let writeIsolationPolicy;
@@ -267,6 +288,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 			runtimePaths: [base.evidenceDir],
 			artifactPaths: [artifactRoot],
 			tempPaths: [tempRoot],
+			privateProjectLocks: inspection || activeCheck,
 			privateSharedMemory: operatorReview && process.platform === "linux",
 			...piStateGrants(ctx.cwd || process.cwd()),
 		};
@@ -275,25 +297,28 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 		writeIsolation.backend = writeIsolationPolicy.mechanism;
 		writeIsolation.backendPath = writeIsolationPolicy.command;
 		const childTemp = writeIsolation.privateSharedMemory ? OPERATOR_REVIEW_TEMP : tempRoot;
+		if (writeIsolation.privateSharedMemory) delegateEnv = { ...delegateEnv, AGENT_FLEET_TEST_BUILD_TEMP: OPERATOR_REVIEW_BUILD_TEMP };
 		delegateEnv = { ...delegateEnv, TMPDIR: childTemp, TMP: childTemp, TEMP: childTemp, ...(isolatedReview || operatorCargoIsolation ? { [REVIEW_TEST_TEMP_ENV]: tempRoot } : {}), ...(cargoTarget ? { CARGO_TARGET_DIR: cargoTarget } : {}) };
 	}
 	if (base.activeProfileSnapshot) delegateEnv = { ...delegateEnv, [PROFILE_ENV]: JSON.stringify(base.activeProfileSnapshot) };
 
- const admitted=()=>{
+ const admitted=()=>withHubSyncTiming('native.admission', () => {
   try{return state.def.tools===admittedTools&&state.def.readOnly===admittedReadOnly&&!state.killedByOperator&&!state.restarting&&deps.getAgentState(base.key)===state&&state.dispatchId===base.dispatchId&&deps.getSessionDir()===base.sessionDir&&base.launchIdentity===deps.launchIdentity?.()&&deps.nativeAdmission?.(personaKey)!==false
    &&(ctx.cwd||process.cwd())===admittedCwd&&state.task===task&&JSON.stringify([base.task,scopeGlobs,inputArtifacts])===payloadSnapshot&&JSON.stringify(currentContract())===contractSnapshot;
   }catch{return false;}
- };
+ });
  const admissionRefused=async()=>({...await base.finishRun('Native admission cancelled or changed during preparation; no child started.',143),lifecycle:{launched:false,closeSeen:false}});
  const effectiveToolSnapshot=Object.freeze(effectiveTools.split(',').map(t=>t.trim()).filter(Boolean));
  if(!admitted())return admissionRefused();
- const discoveryContext=await deps.prepareDiscovery?.({ownerId:base.dispatchId,task:requestedContract?.instructions??task,query:JSON.stringify([requestedContract?.instructions??task,scopeGlobs]),scope:[...scopeGlobs],tools:[...effectiveToolSnapshot],cwd:admittedCwd});
+ const discoveryContext=linkedReview ? undefined : await deps.prepareDiscovery?.({ownerId:base.dispatchId,task:requestedContract?.instructions??task,query:JSON.stringify([requestedContract?.instructions??task,scopeGlobs]),scope:[...scopeGlobs],tools:[...effectiveToolSnapshot],cwd:admittedCwd});
  const discoveryAdmitted=()=>{try{return admitted()&&discoveryContext?.current()!==false;}catch{return false;}};
  if(!discoveryAdmitted())return admissionRefused();
  runPrompt=appendDiscoveryContext(runPrompt,discoveryContext);
  const damageRegistration=await deps.prepareDamageGuard?.(Object.freeze({ownerId:base.dispatchId,cwd:admittedCwd,tools:effectiveToolSnapshot,contract:admittedContract,admit:discoveryAdmitted}));
  // A goal's retry also needs that goal to be active right up to the spawn (goal-retry.ts).
- const nativeAdmitted=()=>{try{return discoveryAdmitted()&&(!damageRegistration||damageRegistration.validate()===true)&&retryAdmitted(base.access);}catch{return false;}};
+ const nativeAdmitted=()=>withHubSyncTiming('native.registration', () => {
+  try{return discoveryAdmitted()&&(!damageRegistration||damageRegistration.validate()===true)&&retryAdmitted(base.access);}catch{return false;}
+ });
  if(!nativeAdmitted())return admissionRefused();
 
 	if (state.sessionFile && !sessionRecycled) {
@@ -321,6 +346,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 
 	return {
 		...base,
+		assignedEvidenceFile,
   discoveryContext,discoveryAdmitted,damageRegistration,nativeAdmitted,admittedCwd,
 		model,
 		modelSource,

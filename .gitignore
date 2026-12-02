@@ -36,3 +36,4 @@ docs/prds/
 .tmp-*
 .codex/config.toml
 .codex/config.toml.s5c-backup-20261029T064030Z
+.pi/t/

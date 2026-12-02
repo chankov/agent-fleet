@@ -27,6 +27,22 @@ test('only a new assistant marker yields bounded metadata; user/tool/analysis/ol
  await assert.rejects(f.reader.waitForAck(token,N,signal()),/checkpoint_invalid/);
 });
 
+test('a resumed rollout segment preserves exact thread and header checks',async t=>{
+ const f=fixture(t);
+ const segment=f.path.replace('.jsonl','_'+B+'.jsonl');
+ writeFileSync(segment,metadata(),{mode:0o600});
+ await f.reader.checkCapability(segment,A,signal());
+ const token=await f.reader.checkpoint(segment,A,signal());
+ appendFileSync(segment,line(message()));
+ assert.equal((await f.reader.waitForAck(token,N,signal())).threadId,A);
+ await assert.rejects(f.reader.checkpoint(segment,B,signal()),/probe_reader_unsafe_path/);
+ writeFileSync(segment,metadata(B));
+ await assert.rejects(f.reader.checkpoint(segment,A,signal()),/probe_reader_thread_mismatch/);
+ const malformed=f.path.replace('.jsonl','_not-a-uuid.jsonl');
+ writeFileSync(malformed,metadata(),{mode:0o600});
+ await assert.rejects(f.reader.checkpoint(malformed,A,signal()),/probe_reader_unsafe_path/);
+});
+
 test('only terminal final_answer with one exact output text acknowledges; unknown phases and mixed content do not',async t=>{
  const f=fixture(t),token=await f.reader.checkpoint(f.path,A,signal());
  for(const phase of ['commentary','partial_answer','analysis','final','unknown',''])f.append(message('assistant','FLEET_PROBE_ACK '+N,phase));

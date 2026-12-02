@@ -31,6 +31,36 @@ practices.
 - An unknown role, unknown practice, or practice the role cannot use is refused
   before anything starts. So is a [retired persona name](#retired-personas).
 
+### Local Durable worker permissions
+
+On a Durable Hub every role runs on the native runtime, as on Legacy: the researcher with `read`, `grep`, `find` and `ls`; the reviewer with its read-only catalog, plus `bash` for `review_mode: "run-checks"`; the editor with its full catalog. Damage Control guards every call. Durable adds the assignment ledger and the bound operation: if the Hub stops while a subagent runs, the outcome is reported as unknown and the run is never started again automatically, and `/af-recover continue` refuses to continue it. Peers and standalone workflow scripts have their own execution paths.
+
+A pasted clipboard image reaches the operator as an image, and a copy is kept in the session artifacts under `clipboard/`. The operator can name that file in a subagent's task; subagents read it with `read`.
+
+A Durable editor always runs in the OS write sandbox: it can write only inside its scope. Give the scope as project-relative files or directories. Put new files inside a scoped directory; globs are refused. An editor without a scope is refused before launch. The Hub records the assignment before the editor starts. If the Hub stops while an editor runs, the outcome is reported as unknown and the editor is never started again automatically. Local Durable role dispatch refuses an explicit peer bridge request before launch.
+
+A stored result can be observed after restart. Running another tool requires a current attachment and a newly admitted attempt. The public recovery command checks whether the interrupted worker had already claimed execution before it permits a replacement.
+
+For a local Durable group, put the agreed interface in each assignment brief.
+Send each concurrent editor with `parallel: true` and its own exact file paths.
+The Hub records the checkout, starting revision, assignment instance and
+dependencies before the worker starts. Use the returned instance names in
+`after` on the final reviewer. For example, two editors that own
+`src/server.ts` and `src/client.ts` can be reviewed together:
+
+```js
+dispatch_agent({
+  agent: "reviewer", practices: ["independent-review"],
+  after: ["editor", "editor--p2"], scope: ["src/server.ts", "src/client.ts"],
+  task: "Read both implementations and check that they use the agreed response format."
+})
+```
+
+The reviewer must read the integrated files and include them in its structured
+result. A missing assignment result, a changed revision or an incomplete
+readback keeps the review open. Reattaching can display a stored result without
+running a worker again.
+
 ## Practices
 
 A practice supplies method and expected evidence and points the worker at existing

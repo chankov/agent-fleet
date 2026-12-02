@@ -52,6 +52,8 @@ export function validateComsName(name: string): string {
 // ━━ Envelope shapes (mirror coms/index.ts) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 export interface PromptEnvelope {
+	delivery_version?: 1;
+ delivery_binding?: string;
 	review_protocol?: "v1";
 	type: "prompt";
 	msg_id: string;
@@ -129,7 +131,8 @@ export interface AgentCard {
 	purpose: string;
 	model: string;
 	color: string;
-	context_used_pct: number;
+	context_used_pct: number | null;
+	context_measurement?: "measured" | "unknown";
 	queue_depth: number;
 	/** herdr pane hosting this peer, when it runs in one. */
 	pane_id?: string | null;
@@ -149,7 +152,9 @@ export interface RegistryEntry {
 	started_at: string;
 	explicit: boolean;
 	version: number;
-	context_used_pct?: number;
+	context_used_pct?: number | null;
+	delivery_version?: 1;
+ delivery_binding?: string;
 	queue_depth?: number;
 	heartbeat_at?: string;
 }

@@ -32,6 +32,12 @@ plugin was archived, or only this one was installed — that is `available:
 False` with a reason, never an exception.
 """
 
+import hashlib
+import json
+import os
+import stat
+import time
+import uuid
 import importlib.util
 import sys
 from pathlib import Path
@@ -222,7 +228,175 @@ def attach_output(monitor, roots: list[dict]) -> list[dict]:
     return roots
 
 
-def tasks_for_pane(pane_id, env: dict[str, str] | None = None, monitor=None) -> dict:
+def _decision_state(data, ident):
+    directory = Path(data["directory"])
+    key = data["key"]
+    if (not directory.is_absolute() or directory.parent.name != "fleet-durable"
+            or len(key) != 64 or any(c not in "0123456789abcdef" for c in key)):
+        return "unconfirmed"
+    info = directory.lstat()
+    if info.st_uid != os.getuid() or info.st_mode != stat.S_IFDIR | 0o700:
+        return "unconfirmed"
+    def record(suffix):
+        path = directory / f"{key}.{suffix}.json"
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if (info.st_uid != os.getuid() or info.st_mode != stat.S_IFREG | 0o600
+                    or info.st_size > 1024):
+                raise ValueError("invalid decision record")
+            return json.loads(stream.read(1025))
+    wait = record("wait")
+    if wait.get("id") != ident or wait.get("expiresAt") != data["expiresAt"]:
+        return "unconfirmed"
+    try:
+        end = record("wait-end")
+    except FileNotFoundError:
+        pass
+    else:
+        if end.get("id") != ident:
+            return "unconfirmed"
+        return "cancelled" if end.get("cancelled") is True else "finished"
+    try:
+        proc = Path(f'/proc/{data["pid"]}/stat').read_bytes().rsplit(b') ', 1)[1].split()
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        if proc[0] in (b'Z', b'X') or boot + ':' + proc[19].decode() != data.get("instance"):
+            return "ui_disconnected" if data.get("instance") else "unconfirmed"
+    except FileNotFoundError:
+        return "ui_disconnected" if data.get("instance") else "unconfirmed"
+    if (directory / f"{key}.receipt.json").exists():
+        return "finished"
+    return "waiting_decision" if time.time()*1000 < wait["expiresAt"] else "expired"
+
+
+def _decision_rows(pane_id, env):
+    values = os.environ if env is None else env
+    root = Path(values.get("AGENT_FLEET_MONITOR_RUNTIME_DIR", ""))
+    profile = values.get("AGENT_FLEET_PROFILE_ID")
+    if not pane_id or not root.is_absolute() or not profile:
+        return []
+    key = hashlib.sha256(f"{profile}\0{pane_id}".encode()).hexdigest()
+    directory = root / ("decision-" + key)
+    rows = []
+    try:
+        for path in (root, directory):
+            info = path.lstat()
+            if info.st_uid != os.getuid() or info.st_mode != stat.S_IFDIR | 0o700:
+                return []
+        for file in directory.glob("*.json"):
+            try:
+                info = file.lstat()
+                if info.st_mode != stat.S_IFREG | 0o600 or info.st_uid != os.getuid() or info.st_size > 1024:
+                    continue
+                data = json.loads(file.read_bytes())
+                ident = str(uuid.UUID(file.stem))
+                if data["id"] != ident or type(data["pid"]) != int or data["pid"] < 1:
+                    continue
+                state = _decision_state(data, ident)
+                rows.append({"id":ident, "generation":1, "kind":"decision", "state":state, "specialist":"Durable decision", "children":[]})
+            except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+                continue
+    except OSError:
+        pass
+    return rows
+
+
+def _durable_rows(pane_id, env):
+    """Read only small projection records, never the receipt payload or SQLite store."""
+    values = os.environ if env is None else env
+    root = Path(values.get("AGENT_FLEET_MONITOR_RUNTIME_DIR", ""))
+    profile = values.get("AGENT_FLEET_PROFILE_ID")
+    if not pane_id or not root.is_absolute() or not profile:
+        return []
+    panel = root / ("durable-" + hashlib.sha256(f"{profile}\0{pane_id}".encode()).hexdigest())
+
+    def private_dir(path):
+        info = path.lstat()
+        return info.st_uid == os.getuid() and info.st_mode == stat.S_IFDIR | 0o700
+
+    def record(path):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode != stat.S_IFREG | 0o600 or info.st_size > 4096:
+                raise ValueError("invalid Durable projection record")
+            return json.loads(stream.read(4097))
+
+    def present(path):
+        try:
+            info = path.lstat()
+            return info.st_uid == os.getuid() and info.st_mode == stat.S_IFREG | 0o600
+        except FileNotFoundError:
+            return False
+
+    def owner_alive(owner):
+        pid = owner.get("pid")
+        if type(pid) is not int or pid < 1 or not owner.get("instance"):
+            return False
+        try:
+            proc = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            return proc[0] not in (b"Z", b"X") and boot + ":" + proc[19].decode() == owner["instance"]
+        except (OSError, IndexError):
+            return False
+
+    rows = []
+    try:
+        if not private_dir(root) or not private_dir(panel):
+            return rows
+        for file in panel.glob("*.json"):
+            key = file.stem
+            if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+                continue
+            try:
+                pointer = record(file)
+                path = Path(pointer["directory"])
+                if pointer["key"] != key or not path.is_absolute() or path.parent.name != "fleet-durable" or not private_dir(path):
+                    continue
+                def sidecar(name):
+                    return path / f"{key}.{name}.json"
+                phase = record(sidecar("phase")) or {}
+                owner = record(sidecar("owner"))
+                live = owner and owner_alive(owner)
+                uncertain = not live and (owner or record(path / "active.json") == key)
+                settled = present(sidecar("receipt"))
+                wait = record(sidecar("wait"))
+                if present(sidecar("stopped")):
+                    state = "stopped"
+                elif present(sidecar("cancel")):
+                    state = "stopped" if settled else "effect_unknown" if uncertain else "cancelling"
+                elif settled:
+                    state = "accepted" if phase.get("acceptance") and present(sidecar("completed")) else "stopped"
+                elif uncertain:
+                    state = "effect_unknown"
+                elif wait and time.time()*1000 < wait["expiresAt"] and not present(sidecar("wait-end")):
+                    state = "waiting_decision"
+                else:
+                    state = "running" if live else "stopped"
+                row = {"id": key, "generation": 1, "kind": "durable", "state": state,
+                       "specialist": "Durable Hub", "phase": phase.get("phase"), "readOnly": True, "children": []}
+                if state == "accepted":
+                    row["revision"] = phase["acceptance"]["revision"]
+                rows.append(row)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+    except OSError:
+        pass
+    return rows
+
+
+def tasks_for_pane(pane_id, env=None, monitor=None):
+    result = _monitor_tasks_for_pane(pane_id, env, monitor)
+    rows = _decision_rows(pane_id, env) + _durable_rows(pane_id, env)
+    if rows:
+        return {"available": True, "reason": "", "tasks": result["tasks"] + rows}
+    return result
+
+
+def _monitor_tasks_for_pane(pane_id, env: dict[str, str] | None = None, monitor=None) -> dict:
     """`{available, reason, tasks}` for the hub occupying `pane_id`."""
     if not pane_id:
         return unavailable("no herdr pane is hosting this agent — the monitor correlates through the pane")

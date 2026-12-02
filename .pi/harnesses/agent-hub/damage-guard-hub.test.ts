@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDamageHubSession} from './damage-guard-hub.ts';
+import {createNoProgressGuard,withNoProgress} from './no-progress.ts';
 import {normalizeSystem1Config} from '../lib/system1/config-v2.js';
 import {resetIdenticalDialogs} from '../lib/identical-dialog.ts';
 // Each test creates a fresh logical Pi session without emitting session_start.
@@ -155,4 +156,108 @@ test('disabled guard with persisted denial still requires registered child enfor
  await resumed.start();const registration=resumed.prepare(input);assert.ok(registration);
  const lease=await registration.open({tools:['bash'],cwd:process.cwd()});assert.equal(lease.validate(),true);
  lease.revoke();assert.equal(lease.validate(),false);await resumed.dispose();
+});
+
+
+test('a valid Damage-Control registration admits another preflight for the unchanged reviewer contract',async()=>{
+ const session=createDamageHubSession({root:process.cwd(),snapshot:normalizeSystem1Config(root),taskId:()=> 'task',append:()=>{},entries:()=>[],canRead:()=>true,selected:true,childAuthority:{taskToken:()=> 'token',admit:()=>true},ask:async()=>{throw Error('must not ask');}});
+ try{
+  await session.start();
+  let attempts=0;
+  const run=withNoProgress({noProgress:createNoProgressGuard(),artifacts:{loadInputArtifacts:()=>[]} } as any,'dispatch',async()=>{
+   attempts++;
+   return {content:[],details:{status:'not_started',started:false,diagnostics:{reason:'spawn_error'},exitCode:1}};
+  },()=>session.nativeRegistrationReady()?{damageGuardNativeRegistrationReady:true}:{});
+  const invoke=(task:string)=>run('dispatch',{agent:'reviewer',task,backend:'native',review_mode:'run-checks'} as any,undefined,undefined,{cwd:process.cwd()} as any);
+  assert.equal((await invoke('run checks')).details.status,'not_started');
+  assert.equal((await invoke('run checks')).details.status,'no_progress_refused');
+  session.accept('trusted human input');
+  assert.equal(session.nativeRegistrationReady(),true);
+  assert.equal((await invoke('run checks')).details.status,'not_started');
+  session.accept('same request with new wording');
+  assert.equal((await invoke('please run checks')).details.status,'no_progress_refused');
+  assert.equal(attempts,2);
+ }finally{await session.dispose();}
+});
+
+test('a fresh Fleet instruction preserves a prior guarded denial across wires and session restore', async () => {
+ const records: {customType:string;data:any}[] = [];
+ let wire: string | undefined = 'a'.repeat(64);
+ const options = {fleetInstruction:()=>wire, entries:()=>records,
+  append:(customType:string,data:unknown)=>records.push({customType,data})};
+ const first = childSession(options);
+ assert.equal((await first.call(event,ctx)).block,true);
+ assert.ok(records.some(row=>row.customType==='damage-guard-denial'));
+ await first.dispose();
+ wire='b'.repeat(64);
+ const resumed=childSession({...options,ask:async()=>{throw Error('unexpected approval dialog');}});
+ try {
+  assert.equal((await resumed.call({...event,toolCallId:'second'},ctx)).block,true);
+  assert.equal(records.filter(row=>row.customType==='damage-guard-fleet-input').length,1);
+  assert.equal(records.some(row=>row.customType==='damage-guard-input'),false);
+  wire=undefined;
+  assert.equal((await resumed.call({...event,toolCallId:'peer'},ctx)).block,true);
+ } finally {await resumed.dispose();}
+});
+
+test('main Hub registers a selected worktree reviewer and the parent broker validates its attenuated lease',async t=>{
+ const {mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync}=await import('node:fs'),{join}=await import('node:path'),{tmpdir}=await import('node:os'),{execFileSync}=await import('node:child_process');
+ const {withSessionRoots,resolveSessionRoots}=await import('../lib/workspace-context.ts');
+ const {connect}=await import('node:net'),{damageAssessmentFrame}=await import('./damage-guard-broker.ts');
+ const dir=mkdtempSync(join(tmpdir(),'owner-target-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const main=join(dir,'main'),cwd=join(dir,'review');mkdirSync(main);
+ const git=(...args:string[])=>execFileSync('git',['-C',main,...args],{stdio:'pipe'});
+ git('init');git('-c','user.name=test','-c','user.email=test@example.invalid','commit','--allow-empty','-m','base');git('worktree','add','--detach',cwd);
+ const target=resolveSessionRoots(main,{worktree:cwd}),home=resolveSessionRoots(main);
+ await withSessionRoots(home,async()=>{
+  const hub=childSession({root:main});try{
+   hub.accept('review');await hub.start();
+   const reg=withSessionRoots(target,()=>hub.prepare({ownerId:'reviewer',cwd,tools:['bash'],admit:()=>true})!);
+   const lease=await withSessionRoots(target,()=>reg.open({cwd,tools:['bash']}));
+   assert.equal(lease.validate(),true);
+   assert.throws(()=>withSessionRoots(home,()=>reg.open({cwd,tools:['bash']})));
+   assert.throws(()=>withSessionRoots(target,()=>reg.open({cwd:main,tools:['bash']})));
+   assert.throws(()=>withSessionRoots(target,()=>reg.open({cwd,tools:['write']})));
+   const check=(id:string)=>new Promise<string>((resolve,reject)=>{let data='';const socket=connect(lease.assignment.path);socket.on('error',reject);socket.on('connect',()=>socket.write(JSON.stringify(damageAssessmentFrame(lease.assignment,id,'bash',{command:'git status --short'}))+'\n'));socket.on('data',d=>data+=d);socket.on('close',()=>{try{resolve(JSON.parse(data).outcome);}catch(e){reject(e);}});});
+   assert.equal(await check('allowed'),'unavailable');
+   // Model a busy checkout: six serialized queries at 420 ms exceed the real
+   // client deadline even with only two necessary owner validations.
+   if (process.platform !== 'win32') {
+    const bin=join(dir,'bin'),path=process.env.PATH,count=join(bin,'calls');
+    mkdirSync(bin);
+    const executable=execFileSync('sh',['-c','command -v git'],{encoding:'utf8'}).trim();
+    writeFileSync(join(bin,'git'), '#!/bin/sh\nprintf x >> "${0%/*}/calls"\nsleep 0.42\nexec "$FLEET_TEST_REAL_GIT" "$@"\n',{mode:0o755});
+    const oldGit=process.env.FLEET_TEST_REAL_GIT;
+    try {
+     process.env.FLEET_TEST_REAL_GIT=executable;
+     process.env.PATH=bin+':'+path;
+     // A separate child keeps its deadline clock responsive while the Hub is busy.
+     const {execFile} = await import('node:child_process');
+     const {promisify} = await import('node:util');
+     const childModule = new URL('../damage-control-continue/system1-child.ts', import.meta.url).href;
+     const portModule = new URL('../lib/damage-guard-port.ts', import.meta.url).href;
+     const probe = `
+      import {createDamageChild} from ${JSON.stringify(childModule)};
+      import {assessDamageCall} from ${JSON.stringify(portModule)};
+      import {execFileSync} from 'node:child_process';
+      const guard = createDamageChild(JSON.parse(process.env.FLEET_TEST_ASSIGNMENT));
+      try {
+       const result = await assessDamageCall({toolName:'bash',toolCallId:'load-probe',input:{command:'true'}},
+        {cwd:process.cwd(),revalidateBaseline:()=>true});
+       if (result.block) throw Error(result.reason);
+       execFileSync('true');
+      } finally { guard.dispose(); }
+     `;
+     await promisify(execFile)(process.execPath, ['--input-type=module','-e',probe], {
+      cwd, env:{...process.env,FLEET_TEST_ASSIGNMENT:JSON.stringify(lease.assignment)}, timeout:10000,
+     });
+     assert.equal(readFileSync(count).length,6,'handoff and terminal reply each re-run all three Git queries');
+    } finally {
+     process.env.PATH=path;
+     if(oldGit===undefined)delete process.env.FLEET_TEST_REAL_GIT;else process.env.FLEET_TEST_REAL_GIT=oldGit;
+    }
+   }
+   lease.revoke();assert.equal(lease.validate(),false);assert.equal(await check('after'),'revoked');
+  }finally{await hub.dispose();}
+ });
 });

@@ -231,3 +231,49 @@ test("a slow goal tick gives way to the 500 ms agent tick as soon as agents run"
 	grid.updateWidget();
 	assert.equal(scheduled.length, 2, "a fast timer is kept, not re-armed");
 });
+
+test("the operator line sits above its agents, turns its mark while something runs and holds it for the human", () => {
+	let widgetFactory: any, now = 2000, renders = 0, operator: any = { state: "working", phase: "thinking", turn: 4, startedAt: 1000 }, rows: any[] = [row()];
+	const timers = new Map<number, { fn: () => void; ms: number }>(); let timerId = 0;
+	const ctx: any = { mode: "tui", ui: { setWidget(name: string, value: any) { if (name === "agent-running") widgetFactory = value; } } };
+	const grid = createGridUI({ getWidgetContext: () => ctx, getRows: () => rows, getOperator: () => operator, now: () => now,
+		setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId as any; }, clearTimeout: id => { timers.delete(id as any); } });
+	grid.updateWidget();
+	const widget = widgetFactory({ terminal: { rows: 18 }, requestRender() { renders++; } }, theme);
+	const lines = widget.render(120);
+	assert.match(lines[0], /^[⬘⬗⬙⬖] operator  thinking · turn 4 · 1s$/, "the operator's own turn, with the activity mark");
+	assert.match(lines.at(-1), /Builder/, "its agent follows");
+	assert.deepEqual([...timers.values()].map(timer => timer.ms), [250], "one timer at the mark's frame rate");
+	// The next frame repaints with another quarter of the diamond.
+	const before = lines[0][0], painted = renders;
+	now += 250; const [id, tick] = [...timers.entries()][0]; timers.delete(id); tick.fn();
+	assert.ok(renders > painted, "a new frame is requested");
+	assert.notEqual(widget.render(120)[0][0], before);
+	// Only agents work: the same line, the operator named as waiting for them.
+	operator = null; grid.updateWidget();
+	assert.match(widget.render(120)[0], /^[⬘⬗⬙⬖] operator  waiting for agents$/);
+	// The human is awaited: the mark stops, and the agents' ordinary tick is enough.
+	operator = { state: "waiting", label: "a guard decision" }; rows = []; grid.updateWidget();
+	assert.deepEqual(widget.render(120), ["◆ operator  needs you: a guard decision"]);
+	for (const [key, timer] of [...timers]) { timers.delete(key); timer.fn(); }
+	assert.deepEqual([...timers.values()].map(timer => timer.ms), [500], "a held mark does not animate");
+	// Nothing runs: the panel takes no row.
+	operator = null; grid.updateWidget();
+	assert.deepEqual(widget.render(120), []);
+	grid.dispose();
+});
+
+test("a goal stays first; the operator line and the strip share what is left", () => {
+	let widgetFactory: any;
+	const ctx: any = { mode: "tui", ui: { setWidget(name: string, value: any) { if (name === "agent-running") widgetFactory = value; } } };
+	const goal: any = { status: "active", done: 0, total: 1, continuations: 1, elapsedMs: 60_000, rows: [{ key: "AF-1", kind: "assertion", label: "npm test passes", status: "open" }] };
+	const grid = createGridUI({ getWidgetContext: () => ctx, getRows: () => [row()], getGoal: () => goal, getOperator: () => ({ state: "working", phase: "running tools" }), now: () => 2000,
+		setTimeout: () => 1 as any, clearTimeout: () => {} });
+	grid.updateWidget();
+	const lines = widgetFactory({ terminal: { rows: 18 }, requestRender() {} }, theme).render(120);
+	assert.match(lines[0], /goal 0\/1/);
+	const at = lines.findIndex((line: string) => /operator  running tools/.test(line));
+	assert.ok(at > 0 && /Builder/.test(lines.at(-1)), "goal, then the operator, then its agents");
+	assert.ok(lines.length <= 6);
+	grid.dispose();
+});

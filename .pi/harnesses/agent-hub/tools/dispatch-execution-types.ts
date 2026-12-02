@@ -86,11 +86,14 @@ export interface DispatchExecutorDeps {
 	getToolCatalogVersion?(): string;
 	/** The active confirmed goal of the current task, which may grant one automatic retry (goal-retry.ts). Absent or null: none. */
 	activeGoalId?(): string | null;
+	fleetInstructionActive?(): boolean;
+	damageGuardNativeRegistrationReady?(): boolean;
 	resolvedAgentModel?(def: AgentState["def"], ctx: ExtensionContext, practices?: readonly string[]): string | undefined;
 	diagnoseChangedTypeScript?: typeof diagnoseChangedTypeScript;
 }
 
 export interface PreparedDispatch {
+	integratedDigest?: string;
 	/** Role and practices resolved at admission (config/roles.ts). */
 	assignment?: ResolvedAssignment;
 	access: DispatchAccess;

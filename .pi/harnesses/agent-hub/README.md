@@ -720,8 +720,15 @@ execution **tree**:
 Navigate with `↑/↓`, press `G` to jump back to the live tail, and `Q`/`Esc` to close. The log resets
 on each session start.
 
-The default agent view includes a **read-only** fleet strip below the editor. While any agent
-works it shows a one-line summary followed by every working agent that fits; it has no selection, no
+The default agent view includes a **read-only** panel below the editor: the Hub goal checklist while
+a goal is held, then one **operator line**, then the fleet strip. The operator line shows what the
+operator's own turn is doing (`⬘ operator  thinking · turn 4 · 38s`, with the call in flight when the
+terminal is wide enough) on a Durable and on a Legacy Hub alike. Its mark turns (`⬘ ⬗ ⬙ ⬖`) only while
+something runs: in the accent colour while the operator works, dim as `operator  waiting for agents`
+while only agents work, and it stops as `◆ operator  needs you` when the human is awaited. A turn
+that has reported nothing for 30 seconds says `quiet <time>` instead of only animating. With
+nothing running the line takes no row. While any agent
+works the strip shows a one-line summary followed by every working agent that fits; it has no selection, no
 key hints and no show/hide shortcut, and it never wraps or intercepts the editor, so every key —
 including `j`/`k`, Enter and the arrows — reaches the prompt unchanged. Use **`Alt+A`** (the Fleet
 Dashboard) to open detail, kill or restart a run. The strip uses at most `floor(terminal.rows / 3)`
@@ -1878,3 +1885,17 @@ Catalog/capability journals record an initial snapshot and actual state changes,
 rather than every refresh. Session restoration resets suppression; failed writes
 are retried. Catalog reconciliation, recovery and active-tool enforcement still run
 on every refresh.
+
+### Durable Hub sessions
+
+`just fleet` opens a new Durable Hub by default on Linux (x64 or arm64) with procfs and a working `bwrap` user-namespace sandbox. On any other platform, and with `--no-session` or `--api-key`, an unspecified backend starts a Legacy Hub and the launcher prints the reason. `--hub-backend durable` is honoured or refused, never replaced: it starts without the sandbox (reviewer and editor dispatch then report it before launch) and stops with an error where Durable cannot run. To choose the legacy backend for a new session, use `just fleet --hub-backend legacy`. Normal Pi history flags such as `--continue` and `--session` keep the legacy history and its recorded native/coms routes. Use `just fleet --fleet-session <id>` to attach to an existing Durable conversation from its original worktree, project and Pi agent directory.
+
+Set `AGENT_FLEET_DURABLE_ENABLED=0` in the launching environment to select Legacy for new Hubs and disable new Durable assignments. Restart the launcher for the new setting to apply. An explicit attachment can still inspect an existing Durable receipt, cancel a pending request with `/hub-cancel <requestId>`, or cancel its pending decision with `/hub-cancel-decision <decisionId>`. Reattachment never authorizes an earlier permission prompt. Existing processes retain their launch configuration.
+
+The terminal keeps the full input, answer and failure message in scrollable chat history. Use Page Up to read earlier lines and `/session` for the Durable session ID, message counts and recorded token usage. Fleet marks acceptance from its persisted review decision. A completed model turn alone does not establish acceptance.
+
+The live Durable catalog supports guarded reads, classification, local specialist dispatch/research and the enabled peer tools. Work that requires a live tool or human decision needs its owning Fleet attachment. Unknown effects remain on their original attempt. Remote writers cannot claim a local writer lease.
+
+A request whose host stopped without a receipt shows `effect unknown`, and the session refuses further input with `previous_host_interrupted` so that nothing can pass or repeat it. Inspect what the request already did, then run `/hub-reconcile <requestId>`. Fleet aborts the interrupted conversation run without a model request or tool call, records the operator decision in model history, and the session accepts input again. A confirmed stop missing its final receipt is settled as cancelled. A replaced checkout cannot close the original request. Reconciliation does not verify or undo earlier effects: say in your next input what was already applied. A local assignment that never returned stays unsettled for its task and keeps its writer scope reserved.
+
+Durable stores live outside the worktree in the owner-private Pi agent directory. Fleet checks the store and tool versions before activation. For an older supported SQLite schema the runtime rehearses the SDK migration on a private consistent copy before upgrading the live database. An unsupported definition stops activation. The Hub retains its conversation and evidence for future attachments. In the local peer journal, a new send triggers cleanup of settled payloads after 30 days. Migrated receipts get a full retention window. Open or uncertain deliveries retain their original payload. A compact identifier and digest continue to prevent expired messages from executing again.

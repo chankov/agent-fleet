@@ -10,6 +10,7 @@ import {createDiscoveryRuntime} from './runtime.ts';
 import {createDiscoveryOwners} from './owners.ts';
 import {createDiscoveryBroker,BROKER_LIMITS} from './broker.ts';
 import {rankDiscovery} from './broker-client.ts';
+import {controlDeadlineTimers} from './deadline.test-support.ts';
 const delay=(ms=20)=>new Promise(r=>setTimeout(r,ms));
 const answer=(r:any):any=>({status:'ok',evaluation:{answers:r.questions.map((q:any)=>({questionId:q.id,type:q.type,uncertainty:{provenance:'provider'},...(q.type==='ordinal'?{value:0,levels:q.levels}:{value:'implementation'})})),metadata:{}}});
 async function fixture(t:any,service?:any,limits?:any){
@@ -88,9 +89,15 @@ test('bounded server/client deadline and response frames, unavailable channel do
 test('B1 advisory expiry aborts active broker inference and fences late advice without cancelling physical lifecycle',async t=>{
  let started!:()=>void;const ready=new Promise<void>(r=>started=r);let aborted=false,release!:()=>void;
  const f=await fixture(t,{evaluate(r:any){started();r.signal.addEventListener('abort',()=>aborted=true);return new Promise(resolve=>{release=()=>resolve(answer(r));});}});
- const lease=f.owners.register(f.owner({ownerId:'expiring',attemptId:'active-expiry'}),3000);
+ const deadlineMs=3000;
+ const clock=controlDeadlineTimers(t,'owners',[deadlineMs]);
+ const lease=f.owners.register(f.owner({ownerId:'expiring',attemptId:'active-expiry'}),deadlineMs);
  const assignment=f.owners.assignment(lease,f.broker.endpoint);
- const pending=rankDiscovery(assignment,{paths:['docs/a'],discovery:{complete:true}});await ready;
+ const pending=rankDiscovery(assignment,{paths:['docs/a'],discovery:{complete:true}});
+ try{
+  await until(ready);
+  clock.expire(deadlineMs);
+ }finally{clock.restore();}
  assert.equal((await pending as any).error,'revoked');assert.equal(aborted,true);assert.equal(lease.signal.aborted,true);assert.equal(lease.attemptSignal.aborted,false);
  release();assert.equal((await rankDiscovery(assignment,{paths:['docs/b'],discovery:{complete:true}}) as any).error,'unauthorized');assert.equal(f.rankCalls(),1);
  f.owners.dispose();assert.equal(lease.attemptSignal.aborted,true);
@@ -119,9 +126,14 @@ function assertDeadlineResult(ranked:any,store:any){
 }
 test('broker timer reaches production runtime as unavailable deadline before the job timer and leaves the owner healthy',async t=>{
  assert.equal(BROKER_LIMITS.requestMs,20000);assert.equal(BROKER_LIMITS.partialFrameMs,1000);assert.equal(FILE_DISCOVERY_LIMITS.jobTimeoutMs,20000);assert.equal(FILE_DISCOVERY_LIMITS.discoveryMs,1000);
- const f=await causalFixture(t,{requestMs:3000});
+ const deadlineMs=3000;
+ const f=await causalFixture(t,{requestMs:deadlineMs});
+ const clock=controlDeadlineTimers(t,'broker',[deadlineMs]);
  const pending=rankDiscovery(f.assignment,{paths:['docs/a','docs/b'],discovery:{complete:true}},undefined,8000);
- assert.equal(await Promise.race([f.entered().then(()=>'entered'),pending.then(()=>'early')]),'entered');
+ try{
+  assert.equal(await until(Promise.race([f.entered().then(()=>'entered'),pending.then(()=>'early')])),'entered');
+  clock.expire(deadlineMs);
+ }finally{clock.restore();}
  const client=await until(pending) as any,ranked=await until(f.nextRank());
  assert.equal(client.error,'deadline');assertDeadlineResult(ranked,f.store);assert.equal(f.clock().fired,0);assert.equal(f.clock().scheduled,1);
  assert.equal(f.lease.signal.aborted,false);assert.equal(f.lease.attemptSignal.aborted,false);assert.equal(f.owners.size,1);assert.equal(f.store.snapshot().length,1);
@@ -130,8 +142,13 @@ test('broker timer reaches production runtime as unavailable deadline before the
 });
 test('client timer sends a request-bound deadline before socket close and before the runtime job timer',async t=>{
  const f=await causalFixture(t,{requestMs:8000});
- const pending=rankDiscovery(f.assignment,{paths:['docs/a','docs/b'],discovery:{complete:true}},undefined,4000);
- assert.equal(await Promise.race([f.entered().then(()=>'entered'),pending.then(()=>'early')]),'entered');
+ const deadlineMs=4000;
+ const clock=controlDeadlineTimers(t,'broker-client',[deadlineMs]);
+ const pending=rankDiscovery(f.assignment,{paths:['docs/a','docs/b'],discovery:{complete:true}},undefined,deadlineMs);
+ try{
+  assert.equal(await until(Promise.race([f.entered().then(()=>'entered'),pending.then(()=>'early')])),'entered');
+  clock.expire(deadlineMs);
+ }finally{clock.restore();}
  const client=await until(pending) as any,ranked=await until(f.nextRank());
  assert.equal(client.error,'deadline');assertDeadlineResult(ranked,f.store);assert.equal(f.clock().fired,0);assert.equal(f.lease.signal.aborted,false);assert.equal(f.lease.attemptSignal.aborted,false);
 });
@@ -206,12 +223,15 @@ test('a valid coalesced rank and authenticated deadline frame projects deadline 
 test('caller abort after the local deadline cannot replace a pending causal ACK',async t=>{
  assert.equal(BROKER_LIMITS.requestMs,20000);assert.equal(BROKER_LIMITS.partialFrameMs,1000);assert.equal(FILE_DISCOVERY_LIMITS.jobTimeoutMs,20000);
  const f=await causalFixture(t,{requestMs:8000});const controller=new AbortController();const original=Socket.prototype.end;let delayed=0;
+ const deadlineMs=4000;
+ const clock=controlDeadlineTimers(t,'broker-client',[deadlineMs]);
  Socket.prototype.end=function(this:any,...args:any[]){const chunk=args[0];if(typeof chunk==='string'&&chunk.includes('"error":"deadline"')&&this.server){delayed++;controller.abort();const self=this;setTimeout(()=>original.apply(self,args),50);return this;}return original.apply(this,args);} as any;
  try{
-  const pending=rankDiscovery(f.assignment,{paths:['docs/a','docs/b'],discovery:{complete:true}},controller.signal,4000);
-  assert.equal(await Promise.race([f.entered().then(()=>'entered'),pending.then(()=>'early')]),'entered');
+  const pending=rankDiscovery(f.assignment,{paths:['docs/a','docs/b'],discovery:{complete:true}},controller.signal,deadlineMs);
+  assert.equal(await until(Promise.race([f.entered().then(()=>'entered'),pending.then(()=>'early')])),'entered');
+  clock.expire(deadlineMs);
   const client=await until(pending,8000) as any,ranked=await until(f.nextRank(),8000);
   assert.equal(delayed,1);assert.equal(controller.signal.aborted,true);assert.equal(client.error,'deadline');assertDeadlineResult(ranked,f.store);
   assert.equal(f.clock().fired,0);assert.equal(f.lease.signal.aborted,false);assert.equal(f.lease.attemptSignal.aborted,false);assert.equal(f.owners.size,1);
- }finally{Socket.prototype.end=original;}
+ }finally{clock.restore();Socket.prototype.end=original;}
 });

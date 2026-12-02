@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { checkExternalBlockerGate, confirmsExternalBlockerInChat, externalBlockedProtocol, extractExternalBlockers } from "./external-blocker.js";
+import { checkExternalBlockerGate, confirmsExternalBlockerInChat, externalBlockerQuestionError, externalBlockedProtocol, extractExternalBlockers } from "./external-blocker.js";
 
 test("extractExternalBlockers pulls markers out of a specialist return", () => {
 	const output = [
@@ -99,4 +99,14 @@ test("only a human chat answer to the current blocker packet confirms resolution
 		}
 	}
 	assert.equal(confirmsExternalBlockerInChat({ source: "extension", text: `Confirm ${marker}` }, marker), false);
+});
+
+test("blocker questions require machine-recognized choices before presentation", () => {
+	const marker = "[[external-blocker:current]]";
+	const context = marker + " Потвърди предпоставката.";
+	const options = ["Confirm", "Cancel"];
+	assert.equal(externalBlockerQuestionError({ context, options }, marker), null);
+	assert.match(externalBlockerQuestionError({ context, options: ["Потвърждавам — предпоставката е осигурена (Confirm)", "Cancel"] }, marker), /exactly/);
+	assert.match(externalBlockerQuestionError({ context, options, allowMultiple: true }, marker), /single selection/);
+	assert.equal(externalBlockerQuestionError({ context: "unrelated", options: ["Да", "Не"] }, marker), null);
 });

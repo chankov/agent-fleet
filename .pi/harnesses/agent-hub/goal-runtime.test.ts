@@ -567,7 +567,34 @@ test("an automatic turn never lifts a no-progress fence: only human input reache
 	const early = accepted.indexOf('if ((source === "extension" && !replayed) || !text.trim()) return;');
 	const release = accepted.indexOf("noProgress.releaseUserInterrupts()");
 	assert.ok(early > 0 && release > early, "extension input returns before the interrupt release");
-	assert.match(source, /return \{ action: goalLoop\.onInput\(event\.text \?\? "", event\.source, outcome\.action, ctx\) \};/);
+	// The goal admits or drops its follow-up first; only then may a Durable Hub submit it as a request.
+	const admitted = source.indexOf('const action = goalLoop.onInput(event.text ?? "", event.source, outcome.action, ctx);');
+	const submitted = source.indexOf('if (durable && action !== "handled") {', admitted);
+	assert.ok(admitted > 0 && submitted > admitted, "a dropped follow-up never reaches the Durable host");
+});
+
+test("a Durable Hub's turn: the loop waits for the host, and an unknown effect pauses instead of repeating", () => {
+	// Pi stays idle while the host runs the request: only the idle port knows the turn is in flight.
+	let hostBusy = true;
+	const running = watchedLoop({ hostIdle: () => !hostBusy });
+	running.loop.kick(running.ctx);
+	assert.equal(running.sent.length, 0, "no follow-up while the Durable request runs");
+	hostBusy = false;
+	running.loop.kick(running.ctx);
+	assert.equal(running.sent.length, 1, "the request ended: the goal continues");
+	// The follow-up is admitted at input, then becomes the next request's first message.
+	assert.equal(running.loop.onInput(running.sent[0], "extension", "continue"), "continue");
+	running.loop.agentStart(); running.loop.messageStart({ role: "user", content: running.sent[0] });
+	assert.equal(running.loop.followUpPending(), false, "the request that carries the follow-up started");
+
+	const lost = watchedLoop();
+	lost.loop.beginSettle(false);
+	lost.loop.turnUnknown(lost.ctx, "The last Durable request ended without a receipt.");
+	lost.loop.endSettle();
+	assert.deepEqual([lost.s.current()?.status, lost.s.current()?.pause?.reason, lost.s.current()?.pause?.detail], ["paused", "blocked", "The last Durable request ended without a receipt."]);
+	assert.deepEqual([lost.sent.length, lost.notes], [0, ["Hub goal paused: the last turn's effect is unknown."]]);
+	lost.loop.kick(lost.ctx);
+	assert.equal(lost.sent.length, 0, "a paused goal sends nothing");
 });
 
 // ── Provenance (PLAN-af-goal task 11) ────────────────────────────────────────
@@ -782,11 +809,11 @@ test("the Hub wires the goal around compaction and shows only a goal it achieved
 	assert.match(source, /if \(goal\?\.status === "achieved" && lastAdoptedGoal\?\.goalId === goal\.goalId && lastAdoptedGoal\.status !== "achieved"\) achievedGoalShown = goal\.goalId;/);
 });
 
-function watchedLoop(over: { idle?: () => boolean; compacting?: () => boolean; fingerprint?: () => string } = {}) {
+function watchedLoop(over: { idle?: () => boolean; hostIdle?: () => boolean; compacting?: () => boolean; fingerprint?: () => string } = {}) {
 	const { s } = store();
 	const sent: string[] = [], notes: string[] = [], scheduled: Array<{ fn: () => void; ms: number }> = [];
 	const verdictOpen = { accepted: false, currentStage: "review" as const, admissibleNextAction: "x", obligations: { risk: { status: "satisfied" as const }, acceptance: { status: "satisfied" as const }, review: { status: "open" as const }, plan: { status: "satisfied" as const } } };
-	const loop = createGoalLoop({ store: s, taskId: () => TASK, assertions: () => ledger, block: () => null, compacting: () => over.compacting?.() ?? false,
+	const loop = createGoalLoop({ store: s, taskId: () => TASK, assertions: () => ledger, block: () => null, compacting: () => over.compacting?.() ?? false, idle: over.hostIdle,
 		evaluate: () => { const evaluation = evaluateGoal({ assertions: ledger, verdict: verdictOpen, taskId: TASK, revision: "r" }); return { evaluation, verdict: verdictOpen, fingerprint: over.fingerprint?.() ?? "f".repeat(64), revisionObservable: true }; },
 		send: message => { sent.push(message); }, notify: (_ctx, message) => { notes.push(message); }, now: () => 1,
 		schedule: (fn, ms) => { scheduled.push({ fn, ms }); }, startCheckMs: 30_000 });
@@ -907,7 +934,7 @@ test("the confirmation shows each row's commands and critical conditions", () =>
 
 test("the Hub counts runs for the goal and lets activation clear a missing follow-up", () => {
 	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-	assert.match(source, /beforeAgentPresence: \(\) => \{ pressureLifecycle\.agentStart\(\); goalLoop\.agentStart\(\); turnHandlers\.beforeAgentPresence\(\); \},/);
+	assert.match(source, /beforeAgentPresence: \(\) => \{ operatorRunStartedAt = Date\.now\(\); pressureLifecycle\.agentStart\(\); goalLoop\.agentStart\(\); turnHandlers\.beforeAgentPresence\(\); refreshFleetUi\?\.\(\); \},/);
 	assert.match(source, /afterActivation: ctx => goalLoop\.activated\(ctx\),/);
 	assert.match(source, /assertions: \(\) => assertions,\n\t\tafterActivation:/);
 });

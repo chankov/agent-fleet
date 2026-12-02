@@ -295,21 +295,37 @@ test('S6a native owner gate precedes enqueue; capability, terminal lookup and le
  t.after(async()=>{await peer.shutdown();if(old===undefined)delete process.env.PI_COMS_DIR;else process.env.PI_COMS_DIR=old;if(herdr===undefined)delete process.env.HERDR_ENV;else process.env.HERDR_ENV=herdr;await rm(root,{recursive:true,force:true});});await peer.connect({ctx,defaultNamePrefix:'fixture',defaultPurpose:''});assert.ok(peer.identity.endpoint.startsWith(root+'/'));const owner=ownerOf(peer.identity),wire='c'.repeat(64);
  const {subscribeFleetSourceEvents}=await import('./fleet-event-source.ts');const events:any[]=[];let rejectResponses=false;
  t.after(subscribeFleetSourceEvents(owner,e=>{if(rejectResponses&&e.sourceId.startsWith('response-v1-'))throw Error('fixture notification failure');events.push(e);return {status:'ingested',eventId:'event-'+events.length};}));
- const base:any={sender_session:'fake-sender',sender_endpoint:join(root,'absent.sock'),hops:0,timestamp:new Date().toISOString()};
+ const base:any={sender_session:'local-codex-instruction',sender_endpoint:join(root,'absent.sock'),hops:0,timestamp:new Date().toISOString()};
  const pong=await sendEnvelope(peer.identity.endpoint,{...base,type:'ping',msg_id:'probe'});assert.equal(pong.instruction.version,1);assert.deepEqual(pong.instruction.owner,owner);
  for(const bad of [{...owner,project:'other'},{...owner,peer:'other'},{...owner,sessionId:'other'},{...owner,startedAt:'2026-01-01T00:00:00Z'}])await assert.rejects(()=>sendEnvelope(peer.identity.endpoint,{...base,type:'prompt',msg_id:wire,prompt:'fixture',instruction:{version:1,owner:bad}}),/owner/);
  assert.deepEqual(deliveries,[]);await assert.rejects(()=>sendEnvelope(peer.identity.endpoint,{...base,type:'prompt',msg_id:wire,prompt:'fixture',instruction:{version:1}}),/owner/);assert.deepEqual(deliveries,[]);
  const ack=await sendEnvelope(peer.identity.endpoint,{...base,type:'prompt',msg_id:wire,prompt:'fixture',instruction:{version:1,owner}});assert.equal(ack.instruction.version,1);assert.equal(deliveries.length,1);
+        const {createDamageHubSession} = await import('../agent-hub/damage-guard-hub.ts');
+        const {normalizeSystem1Config} = await import('./system1/config-v2.js');
+        const records: any[] = [];
+        const guard = createDamageHubSession({root, taskId: () => 'task', selected: true,
+            snapshot: normalizeSystem1Config({version:2, mode:'auto', provider:'typesafe', model:'jev-1.13.0', apiKeyEnv:'TYPESAFE_API_KEY', consumers:{damageGuard:{mode:'active',remoteScopes:{commands:true},include:['docs']}}}),
+            fleetInstruction: () => peer.activeInstructionId(), entries:()=>records,
+            append:(customType,data)=>records.push({customType,data}), canRead:()=>true,
+            childAuthority:{taskToken:()=> 'token',admit:()=>true}, ask:async()=>{throw Error('unexpected prompt');}});
+        t.after(()=>guard.dispose());
+        await guard.start();
+        const prepare = () => guard.prepare({ownerId:'reviewer',cwd:root,tools:['read','bash'],admit:()=>true});
+        const lease = await prepare()!.open({cwd:root,tools:['read','bash']});
+        assert.ok(lease.validate());
+        assert.equal(records.filter(e=>e.customType==='damage-guard-fleet-input').length,1);
  add({type:'message',message:{role:'assistant',stopReason:'stop',content:[{type:'thinking',thinking:'PRIVATE'},{type:'text',text:'token=SECRET done'}]}});await peer.settleTurn(ctx);
+ assert.equal(lease.validate(),false);
+ assert.equal(peer.activeInstructionId(),undefined);
  const receipt=await sendEnvelope(peer.identity.endpoint,{type:'instruction_receipt_request',msg_id:'lookup1',version:1,owner,wireId:wire,sender_session:'fake',sender_endpoint:''});assert.equal(receipt.status,'available');assert.equal(receipt.receipt.wireId,wire);assert.equal(receipt.receipt.text.includes('SECRET'),false);assert.equal(receipt.receipt.text.includes('PRIVATE'),false);
  const {responseReference,responseHash}=await import('./coms-response-read.ts');
  const full=await sendEnvelope(peer.identity.endpoint,{type:'response_read_request',version:1,msg_id:'read-full',owner,reference:responseReference(owner,wire),scope:responseHash('chat'),sender_session:'fake',sender_endpoint:''});
  assert.equal(full.status,'available');assert.equal(full.page.text,'token=[REDACTED] done');assert.equal(full.page.eof,true);
  const ready=events.filter(e=>e.sourceId.startsWith('response-v1-'));assert.equal(ready.length,1);assert.equal('fleet:message/'+ready[0].sourceId,full.page.reference);assert.equal(ready[0].contentDigest,full.page.sourceSha256);assert.ok(ready[0].sourceId.length<=96);assert.notEqual(ready[0].sourceId,wire);
  await peer.settleTurn(ctx);assert.equal(events.filter(e=>e.sourceId.startsWith('response-v1-')).length,1);
- rejectResponses=true;const secondWire='b'.repeat(64);await sendEnvelope(peer.identity.endpoint,{...base,type:'prompt',msg_id:secondWire,prompt:'second',instruction:{version:1,owner}});add({type:'message',message:{role:'assistant',content:[{type:'text',text:'second answer'}],stopReason:'stop'}});await peer.settleTurn(ctx);
+ rejectResponses=true;const secondWire='b'.repeat(64);await sendEnvelope(peer.identity.endpoint,{...base,type:'prompt',msg_id:secondWire,prompt:'second',instruction:{version:1,owner}});assert.equal(lease.validate(),false);const secondLease=await prepare()!.open({cwd:root,tools:['read','bash']});assert.equal(secondLease.validate(),true);assert.equal(records.length,1);add({type:'message',message:{role:'assistant',content:[{type:'text',text:'second answer'}],stopReason:'stop'}});await peer.settleTurn(ctx);
  const second=await sendEnvelope(peer.identity.endpoint,{type:'response_read_request',version:1,msg_id:'read-second',owner,reference:responseReference(owner,secondWire),scope:responseHash('chat'),sender_session:'fake',sender_endpoint:''});assert.equal(second.page.text,'second answer');assert.ok(branch.some(e=>e.customType==='coms-response-notification'));
- await sendEnvelope(peer.identity.endpoint,{...base,type:'prompt',msg_id:'legacy',prompt:'legacy'});assert.equal(deliveries.at(-1),'legacy');
+ await sendEnvelope(peer.identity.endpoint,{...base,type:'prompt',msg_id:'legacy',prompt:'legacy'});assert.equal(deliveries.at(-1),'legacy');assert.equal(peer.activeInstructionId(),undefined);
 });
 
 // ── read_only declaration (PLAN-11-01, decision D3) ──

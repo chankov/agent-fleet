@@ -44,6 +44,20 @@ for(const condition of ['offset','limit','image','multiblock','error','blocked-s
  const screen=createDamageResultScreen({root:f.root,config:selected,context:()=> 'task/rev',canRead:()=>true,service:{evaluate:async()=>{calls++;return response();}}});
  const output=await screen.result(event,f.root);assert.equal(calls,0);assert.deepEqual(output.content.slice(0,event.content.length),event.content);assertOriginalStructured(output.structuredContent,event.structuredContent);assert.deepEqual(output.details,event.details);assert.equal(output.isError,event.isError);assert.match(output.content.at(-1).text,/"status":"not_evaluated"/);assert.doesNotMatch(output.content.at(-1).text,/Untrusted Damage-Control advisory/);screen.dispose();
 });
+test('revoked file read policy during async root admission prevents result export',async t=>{
+ const f=fixture(t);let readable=true,calls=0;
+ const screen=createDamageResultScreen({root:f.root,config,context:()=> 'task/rev',canRead:()=>readable,service:{evaluate:async()=>{calls++;return response();}}});
+ t.after(()=>screen.dispose());
+ let entered!:()=>void,resume!:()=>void;
+ const validating=new Promise<void>(resolve=>{entered=resolve;});
+ const release=new Promise<void>(resolve=>{resume=resolve;});
+ const result=screen.evaluate(f.event,f.root,{beforeExport:async()=>{entered();await release;return true;}});
+ await validating;
+ readable=false;
+ resume();
+ assert.equal((await result).status,'not_evaluated');
+ assert.equal(calls,0);
+});
 test('partial semantic judgment is a gap, not a speculative result warning',async t=>{
  const f=fixture(t),screen=createDamageResultScreen({root:f.root,config,context:()=> 'task/rev',canRead:()=>true,service:{evaluate:async()=>response('severe','partial')}});
  const output=await screen.result(f.event,f.root);assert.match(output.content.at(-1).text,/insufficient_evidence/);assert.doesNotMatch(output.content.at(-1).text,/Untrusted Damage-Control advisory/);screen.dispose();

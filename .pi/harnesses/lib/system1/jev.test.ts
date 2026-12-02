@@ -272,6 +272,10 @@ test("retries 429/529 at most once and honors Retry-After inside the total budge
   }, { sleep: async () => {} });
   assert.deepEqual(await twice.evaluate(request), { status: "unavailable", reason: "overloaded" });
   assert.equal(calls, 2);
+
+  calls = 0;
+  assert.deepEqual(await twice.evaluate({ ...request, retry: false }), { status: "unavailable", reason: "overloaded" });
+  assert.equal(calls, 1);
 });
 
 test("a 401 latches immediately from headers without reading the body", async (t) => {

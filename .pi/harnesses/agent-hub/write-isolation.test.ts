@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import test from "node:test";
-import { OPERATOR_REVIEW_TEMP, confineNativeChild, linuxUserNamespaceSandboxAvailable, policyFor } from "./write-isolation.ts";
+import { OPERATOR_REVIEW_BUILD_TEMP, OPERATOR_REVIEW_TEMP, confineNativeChild, linuxUserNamespaceSandboxAvailable, policyFor } from "./write-isolation.ts";
 import { assertSafeSandboxStdio, killPiTree, nativeChildEnv, spawnPiAgent } from "./spawn.ts";
 import { piStateGrants } from "./dispatch-native-prepare.ts";
 
@@ -74,6 +74,89 @@ test("T6c rejects globs, escaping paths, missing and mismatched backends without
 	const mismatched = confineNativeChild({ enabled: true, cwd: root, backend: process.platform === "darwin" ? "bubblewrap" : "seatbelt", allowlist: ["allowed.txt"] });
 	assert.equal(mismatched.applied, false);
 	assert.equal(mismatched.failClosed, true);
+});
+
+test('protected state roots refuse disabled isolation and overlapping grants before launch', () => {
+	const root = fixture();
+	const state = join(root, 'runtime', 'fleet-state');
+	mkdirSync(state);
+	const database = join(state, 'worker.sqlite');
+	writeFileSync(database, 'fixture');
+	const alias = join(root, 'state-alias');
+	symlinkSync(state, alias);
+	const ambiguous = `${alias}/..`;
+	assert.equal(realpathSync.native(ambiguous), realpathSync.native(join(root, 'runtime')));
+	for (const platform of ['darwin', 'linux'] as const) {
+		const base = { enabled: true, cwd: root, platform, backendPath: '/fixture/sandbox', allowlist: ['allowed.txt'], protectedStateRoots: [state] };
+		for (const grants of [
+			{ allowlist: ['runtime/'] },
+			{ runtimePaths: [database] },
+			{ artifactPaths: [state] },
+			{ tempPaths: [alias] },
+			{ lockDirectories: [join(root, 'runtime')] },
+			{ stateFiles: [database] },
+		]) {
+			const refused = confineNativeChild({ ...base, ...grants });
+			assert.equal(refused.applied, false);
+			assert.equal(refused.failClosed, true);
+			assert.equal(refused.command, undefined);
+			assert.equal(refused.reason, 'write grant overlaps protected state root');
+		}
+		const traversal = confineNativeChild({ ...base, protectedStateRoots: [ambiguous] });
+		assert.equal(traversal.reason, 'protected state root contains a dot segment');
+		assert.equal(traversal.failClosed, true);
+		assert.equal(traversal.command, undefined);
+		const disabled = confineNativeChild({ ...base, enabled: false });
+		assert.equal(disabled.failClosed, true);
+		assert.equal(disabled.command, undefined);
+		for (const invalid of ['fleet-state', database, join(root, 'missing')]) {
+			const refused = confineNativeChild({ ...base, protectedStateRoots: [invalid] });
+			assert.equal(refused.failClosed, true);
+			assert.equal(refused.command, undefined);
+		}
+		const disjoint = confineNativeChild({ ...base, protectedStateRoots: [alias], runtimePaths: [join(root, 'artifacts')] });
+		assert.equal(disjoint.applied, true, disjoint.reason);
+		assert.deepEqual(disjoint.writableDirectories, [realpathSync(join(root, 'artifacts'))]);
+	}
+});
+
+test('protected state ancestry checks accept filesystem spelling equivalence', t => {
+	const root = fixture();
+	const state = join(root, 'runtime', 'ParentState');
+	mkdirSync(state);
+	writeFileSync(join(state, 'worker.sqlite'), 'fixture');
+	const alternate = join(root, 'runtime', 'parentstate');
+	if (!existsSync(alternate)) return t.skip('fixture filesystem is case-sensitive');
+	const base = { enabled: true, cwd: root, platform: 'darwin' as const, backendPath: '/fixture/sandbox', allowlist: ['allowed.txt'], protectedStateRoots: [alternate] };
+	for (const runtimePaths of [[join(state, 'worker.sqlite')], [join(root, 'runtime')], [state]]) {
+		const refused = confineNativeChild({ ...base, runtimePaths });
+		assert.equal(refused.reason, 'write grant overlaps protected state root');
+		assert.equal(refused.failClosed, true);
+		assert.equal(refused.command, undefined);
+	}
+	const disjoint = confineNativeChild({ ...base, artifactPaths: [join(root, 'artifacts')] });
+	assert.equal(disjoint.applied, true, disjoint.reason);
+});
+
+test('enforced sandbox keeps protected state contents and directory read-only', { skip: !(process.platform === 'darwin' || hasLinuxSandbox) }, () => {
+	const root = fixture();
+	const state = join(root, 'blocked-dir');
+	writeFileSync(join(state, 'worker.sqlite'), 'parent checkpoint');
+	writeFileSync(join(state, 'receipt.json'), 'parent receipt');
+	const script = [
+		'printf permitted > allowed.txt || exit 40',
+		'(printf modified > blocked-dir/worker.sqlite) 2>/dev/null && exit 41',
+		'(printf sidecar > blocked-dir/worker.sqlite-wal) 2>/dev/null && exit 42',
+		'mv blocked-dir/receipt.json blocked-dir/replaced.json 2>/dev/null && exit 43',
+		'mv blocked-dir blocked-dir-replaced 2>/dev/null && exit 44',
+		'exit 0',
+	].join('; ');
+	const result = runLaunch(shellLaunch(root, script, { protectedStateRoots: [state] }));
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(readFileSync(join(root, 'allowed.txt'), 'utf8'), 'permitted');
+	assert.equal(readFileSync(join(state, 'worker.sqlite'), 'utf8'), 'parent checkpoint');
+	assert.equal(readFileSync(join(state, 'receipt.json'), 'utf8'), 'parent receipt');
+	assert.equal(existsSync(join(state, 'worker.sqlite-wal')), false);
 });
 
 test("T6c policy is whole-process, direct-write, damage-control overlay and never rollback", () => {
@@ -269,13 +352,16 @@ test("the outer Linux sandbox provides private shared memory without a host bind
 		test "$(stat -c %a /dev/shm)" = 700
 		test "$(stat -c %a "$TMPDIR")" = 700
 		touch "$TMPDIR/private"
+		touch "$BUILD_TEMP/package-build"
+		# Fleet discovery creates a real socket at <temp>/ad-XXXXXX/sockets/<64 hex bytes>.
+		node -e 'const fs=require("node:fs"),net=require("node:net");const p=fs.mkdtempSync(process.env.BUILD_TEMP+"/ad-")+"/sockets";fs.mkdirSync(p);const s=net.createServer();s.listen(p+"/"+"a".repeat(64),()=>s.close());'
 		if touch /.agent-fleet-unexpected-write 2>/dev/null; then exit 43; fi
 		if touch /dev/.agent-fleet-unexpected-write 2>/dev/null; then exit 44; fi
 		touch "$AF_SHM_MARKER"
 		mkdir "$CARGO_TARGET_DIR"
 		touch "$CARGO_TARGET_DIR/built"
 		if (printf sandbox > blocked.txt) 2>/dev/null; then exit 42; fi`,
-		{ allowlist: [], privateSharedMemory: true, env: { AF_SHM_MARKER: marker, CARGO_TARGET_DIR: target, TMPDIR: OPERATOR_REVIEW_TEMP } });
+		{ allowlist: [], privateSharedMemory: true, env: { AF_SHM_MARKER: marker, CARGO_TARGET_DIR: target, TMPDIR: OPERATOR_REVIEW_TEMP, BUILD_TEMP: OPERATOR_REVIEW_BUILD_TEMP } });
 	const args = launch.args!;
 	assert.equal(launch.writableDirectories?.includes("/dev/shm"), false, "no writable host bind");
 	assert.ok(args.slice(0, args.indexOf("--")).some((arg, index) => arg === "--tmpfs" && args[index + 1] === "/dev/shm"), "the outer launcher mounts tmpfs");
@@ -283,6 +369,7 @@ test("the outer Linux sandbox provides private shared memory without a host bind
 	assert.equal(result.status, 0, result.stderr);
 	assert.equal(existsSync(marker), false, "sandbox writes never reached host shared memory");
 	assert.equal(existsSync(join(target, "built")), true);
+	assert.equal(existsSync(join(root, "temp", "package-build")), true);
 	assert.equal(readFileSync(join(root, "blocked.txt"), "utf8"), "user-before");
 });
 
@@ -361,4 +448,38 @@ test("T6c a broken backend fails closed and never retries the command unsandboxe
 	const result = runLaunch(launch);
 	assert.notEqual(result.status, 0);
 	assert.equal(readFileSync(join(root, "blocked.txt"), "utf8"), "user-before");
+});
+
+test("reviewer project settings locks and new evidence entries leave the host checkout unchanged", {skip: !hasLinuxSandbox}, () => {
+ const root = realpathSync(tempDir("fleet-review-settings-"));
+ const project = join(root, "checkout"), projectPi = join(project, ".pi");
+ mkdirSync(projectPi, {recursive:true}); mkdirSync(join(root, "scratch"));
+ writeFileSync(join(projectPi, "settings.json"), "{}");
+ symlinkSync("settings.json", join(projectPi, "settings-alias"));
+ const launch = confineNativeChild({
+  enabled:true, cwd:project, tempPaths:[join(root, "scratch")], lockDirectories:[projectPi], privateProjectLocks:true,
+  command:"/bin/sh", args:["-ec", 'test "$(cat .pi/settings-alias)" = "{}"; mkdir .pi/settings.json.lock; rmdir .pi/settings.json.lock; touch .pi/review-evidence.md'],
+ });
+ assert.equal(launch.applied, true, launch.reason);
+ const result = runLaunch(launch);
+ assert.equal(result.status, 0, result.stderr);
+ assert.equal(existsSync(join(projectPi, "review-evidence.md")), false);
+});
+
+test("Git discovers the reviewed checkout from below its private .pi mount", {skip: !hasLinuxSandbox}, () => {
+	const project = realpathSync(tempDir("fleet-review-git-"));
+	const projectPi = join(project, ".pi");
+	mkdirSync(join(projectPi, "harnesses"), { recursive: true });
+	mkdirSync(join(project, "scratch"));
+	const init = spawnSync("git", ["init", "--quiet", project], { encoding: "utf8" });
+	assert.equal(init.status, 0, init.stderr);
+	const launch = confineNativeChild({
+		enabled: true, cwd: project, tempPaths: [join(project, "scratch")],
+		lockDirectories: [projectPi], privateProjectLocks: true,
+		command: "git", args: ["-C", ".pi/harnesses", "rev-parse", "--show-toplevel"],
+	});
+	assert.equal(launch.applied, true, launch.reason);
+	const result = runLaunch(launch);
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim(), project);
 });

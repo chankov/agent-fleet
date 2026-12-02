@@ -132,7 +132,7 @@ test("a monitored hub is discovered, read and joined to its pane by the herdr pl
 });
 
 test("no hub registered under the profile is an absence, not an error", async (t) => {
-	const home = mkdtempSync(join(socketTempRoot(), "handshake-empty-"));
+	const home = mkdtempSync(join(socketTempRoot(), "hm-e-"));
 	t.after(() => rmSync(home, { recursive: true, force: true }));
 	const env = resolveMonitorEnv({ XDG_RUNTIME_DIR: home, AGENT_FLEET_PROFILE_ID: PROFILE });
 	assert.ok(env);

@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@earendil-works/pi-durable": "1.7.0",
     "@sinclair/typebox": "^0.34.0",
     "pi-ask-user": "^0.14.0",
     "yaml": "^2.8.0"

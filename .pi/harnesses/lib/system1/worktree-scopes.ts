@@ -6,6 +6,9 @@ export interface WorktreeScopePreview {
  readonly policy:{readonly configurationHash:string;readonly roots:readonly {role:string;path:string;kind:string;device:string;inode:string}[]};readonly digest:string;
 }
 export const worktreeScopePreview=runtime.worktreeScopePreview as (document:any,consumer:string,binding?:SessionRoots)=>WorktreeScopePreview|undefined;
+export const worktreeScopePreviewForValidatedRoots=runtime.worktreeScopePreviewForValidatedRoots as (document:any,consumer:string,roots:SessionRoots)=>WorktreeScopePreview;
+export const worktreeScopePreviewApproved=runtime.worktreeScopePreviewApproved as (preview:WorktreeScopePreview)=>boolean;
+export const worktreeScopeRecordPresent=runtime.worktreeScopeRecordPresent as (binding:SessionRoots,consumer:string)=>boolean;
 export const worktreeScopeApproved=runtime.worktreeScopeApproved as (document:any,consumer:string,binding?:SessionRoots)=>boolean;
 export const approveWorktreeScope=runtime.approveWorktreeScope as (options:{consumer:string;readDocument:()=>any;ask?:(preview:WorktreeScopePreview)=>Promise<boolean>;binding?:SessionRoots})=>Promise<{status:string;reason?:string;digest?:string}>;
 export const gateWorktreeConsumer=runtime.gateWorktreeConsumer as (document:any,consumer:string,section:any,binding?:SessionRoots)=>any;

@@ -120,16 +120,17 @@ test("C4 resolveFleetRestart refuses peer, delegate, and taskless rows", () => {
 
 // ── C5: ticker lifecycle ──────────────────────────────────────────────────
 
-test("C5 attachFleetDashboardTicker refreshes on interval and tears down on dispose", async () => {
+test("C5 attachFleetDashboardTicker refreshes on interval and tears down on dispose", t => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
 	const resources = createPanelResources();
 	let renders = 0;
 	const dispose = attachFleetDashboardTicker(resources, () => { renders++; }, 15);
-	await new Promise((r) => setTimeout(r, 50));
-	assert.ok(renders >= 2, `expected ticker renders, got ${renders}`);
-	const atDispose = renders;
+	t.after(dispose);
+	t.mock.timers.tick(45);
+	assert.equal(renders, 3);
 	dispose();
-	await new Promise((r) => setTimeout(r, 40));
-	assert.equal(renders, atDispose, "ticker must stop after dispose");
+	t.mock.timers.tick(45);
+	assert.equal(renders, 3, "ticker must stop after dispose");
 	assert.equal(resources.closed, true);
 });
 

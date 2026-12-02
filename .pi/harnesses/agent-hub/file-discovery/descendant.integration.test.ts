@@ -28,8 +28,11 @@ function chain(t:any,mode='normal',count=3,semantic=false) {
  (await import(${JSON.stringify(new URL('../../lib/damage-result-evidence.ts',import.meta.url).href)})).captureDamageResult(result);
  for(const hook of hooks.tool_result??[]){const override=await hook(result,{cwd:process.cwd()});if(override)result={...result,...override};}
  let pageRows=0,readPages=0,next=result.details.fileDiscovery?.first;
- const {createReadTool}=await import(${JSON.stringify(pathToFileURL(resolve('node_modules/@earendil-works/pi-coding-agent/dist/index.js')).href)});
- while(next){const r=await createReadTool(process.cwd()).execute('page',{path:next.path},new AbortController().signal);const page=JSON.parse(r.content[0].text);pageRows+=page.rows.length;readPages++;next=page.next;}
+ if(next){
+  const {createReadTool}=await import(${JSON.stringify(pathToFileURL(resolve('node_modules/@earendil-works/pi-coding-agent/dist/index.js')).href)});
+  const readTool=createReadTool(process.cwd());
+  while(next){const r=await readTool.execute('page',{path:next.path},new AbortController().signal);const page=JSON.parse(r.content[0].text);pageRows+=page.rows.length;readPages++;next=page.next;}
+ }
  const record={pageRows,readPages,worker:isWorker,model,tools,prompt,systemPrompt:args[args.indexOf('--system-prompt')+1],appendPrompt:args[args.indexOf('--append-system-prompt')+1],owner:process.env.AF_D9_OWNER_ID,attempt:process.env.AF_D9_ATTEMPT_ID,capHash:process.env.AF_D9_CAPABILITY&&crypto.createHash('sha256').update(process.env.AF_D9_CAPABILITY).digest('hex'),keyAbsent:process.env.TYPESAFE_API_KEY==null,advice:result.details.fileDiscovery,original:result.content[0],extensionBeforeModel:!!result.details.fileDiscovery,registered:!!hooks.tool_result};
  fs.appendFileSync(process.env.REPORT,JSON.stringify(record)+'\\n');
  if(isWorker){

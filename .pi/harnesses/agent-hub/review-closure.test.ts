@@ -16,6 +16,11 @@ test("declared return closes only the current revision and scope", () => {
 	assert.deepEqual(closed.scope, ["src/adapter.ts"]);
 });
 
+test("declared PASS carrying an older revision cannot close the current review", () => {
+	assert.equal(closeReview({...current, origin:"declared", evidenceRevision:"older",
+		structuredReturn:{verdict:"PASS",evidenceRefs:["review.json"]}}).status, "unproven");
+});
+
 test("substantive PASS without a structured return stays unproven", () => {
 	assert.equal(closeReview({ ...current, prose: "PASS", origin: "missing" }).status, "unproven");
 });

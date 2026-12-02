@@ -1,9 +1,9 @@
-import { dispatchAccess, isTrackedAccess } from "./dispatch-access.ts";
+import { dispatchAccess, isInspectionAccess, isTrackedAccess } from "./dispatch-access.ts";
 import {createCodexBootstrapControls} from './codex-bootstrap.ts';
 import {homedir} from 'node:os';
 import { privateDeclarationHash, type PrivateProofUse } from './private-config-review.ts';
 import { registerDiscoveryHub, configureDiscoveryHub, resetDiscoveryHub, discoveryHubEnabled, discoveryManagedReadbackAllowed, prepareDiscoveryNative } from './file-discovery/hub.ts';
-import { registerDamageGuardHub, configureDamageGuardHub, resetDamageGuardHub, acceptDamageGuardInput, prepareDamageGuardNative } from './damage-guard-hub.ts';
+import { registerDamageGuardHub, configureDamageGuardHub, resetDamageGuardHub, acceptDamageGuardInput, prepareDamageGuardNative, damageGuardNativeRegistrationReady } from './damage-guard-hub.ts';
 import { bindSemanticScope } from '../lib/semantic-approval.ts';
 import { registerAgenticHub, configureAgenticHub, agenticHubEnabled, agenticHubRuntime, resetAgenticHub } from './agentic-hub.ts';
 import {worktreeConsumerService} from '../lib/system1/worktree-service.ts';
@@ -28,7 +28,10 @@ import { loadProactiveConfig, isCaptureEnabled } from "./proactive-config.ts";
 import { createProactiveRuntime, createHubCapture, composeHubProactive } from "./proactive-runtime.ts";
 import type { ProactiveConfig } from "./proactive-types.ts";
 import { registerRecover, runRecoverCommand } from "./commands/recover.ts";
+import { withDurableLocalRole } from './durable-local-role-context.ts';
+import { prepareDurableContinuation, reserveDurableSuccessor } from './durable-role-attempt.ts';
 import { createRecoveryContinuation } from './recovery-continuation.ts';
+import { effectiveProcessStage } from './process-obligations.ts';
 import { registerRecoverTask } from './tools/recover-task.ts';
 import { createNoProgressGuard, processRecoveryAttempts } from "./no-progress.ts";
 import { renderNextInvocation, renderRecoverCommands } from './recover-policy.ts';
@@ -43,7 +46,8 @@ import { registerFilesystemTool, FILESYSTEM_POLICY_ROOTS_ENV } from './filesyste
 import type { AgentDef, AgentState, ResearchState } from "./types.ts";
 import { DEFAULT_OVERRIDES, parseAgentTeamOverrides, type AgentTeamOverrides } from "./config/overrides.ts";
 import { loadAgentConfiguration } from "./config/agents.ts";
-import { isResearcherRole, roleDefinitionNotice, ROLE_NAMES, type IgnoredDefinition, type RoleName } from "./config/roles.ts";
+import type { DispatchAgentParams } from './tools/context.ts';
+import { isReviewerRole, isResearcherRole, roleDefinitionNotice, ROLE_NAMES, type IgnoredDefinition, type RoleName } from "./config/roles.ts";
 import { PRACTICE_IDS } from "./config/practices.ts";
 import { abbrevThinking, displayName, extractAskUserQuestions, extractNeedsResearch, resolveDelegateExtension, resolveThinkingLevel } from "./presentation.ts";
 import { MAX_LIVE_ENTRY_CHARS, appendTimelineEvent, appendTimelineText, flushTimelineStore } from "./timeline.ts";
@@ -69,7 +73,7 @@ import {
 import { applyModelOverride, clampDelegateDepth, fallbackModelFor, isReadOnlyToolList, MAX_DELEGATE_DEPTH, normalizeAgentInput, safeAgentKey, safePathWithin, taskFingerprint } from "./helpers.ts";
 import { addTaskClockWait, basePersonaName, checkScopePersonaGate, createTaskClock, isReviewPersona, openTaskClock } from "./run-budget.js";
 import { checkDocsLane, docsLaneNotice } from "./docs-lane.js";
-import { confirmsExternalBlockerInChat } from "./external-blocker.js";
+import { confirmsExternalBlockerInChat, externalBlockerQuestionError } from "./external-blocker.js";
 import { DEFAULT_RUN_HISTORY_KEEP, normalizeRunHistoryKeep } from "./run-namespace.js";
 import { refreshTaskBrief } from "./task-brief.ts";
 import { validateAssertionBatch } from "./assertion-ledger.js";
@@ -100,9 +104,11 @@ import { registerConfig } from "./commands/config.ts";
 import { showSessionAudit } from "./session-audit.ts";
 import { createExecutionTrace, createNativeExecutionTrace, registerExecutionTrace, EXECUTION_TRACE_ENTRY } from "./execution-trace.ts";
 import { beginRuntimeTrace } from "../lib/execution-trace.ts";
+import { reportHubSyncTiming, startHubSyncTiming, stopHubSyncTiming, withHubSyncTiming } from "./sync-timing.ts";
 import { buildWatchdogReport, buildProactiveReport, commandProactiveLabels, readProactiveReport, formatWatchdogStatus, readWatchdogEvents } from "./system1-report.ts";
 import { createProcessState, normalizeProcessState, processAllowsPersona, processOpenObligations, evaluateProcessObligations, latestProcessState, processAuditRecord, processTaskIdentityConflicts, processPreEffectGate, missingProcessRoleRecoveryHints, activeAdditionRecoveryHints, taskTransitionRecoveryHint, taskTransitionPromptNotice, transitionToolDecision, latestPendingTaskTransition, nestedRepositoriesInUse, TASK_TRANSITION_ENTRY_TYPE, type ProcessObligationState, type ProcessVerdict } from "./process-obligations.ts";
 import { registerHubReport } from "./commands/hub-report.ts";
+import { registerHubTiming } from "./commands/hub-timing.ts";
 import { registerZoom } from "./commands/zoom.ts";
 import { registerDispatchPolicy } from "./commands/dispatch-policy.ts";
 import { registerAgentModel } from "./commands/agent-model.ts";
@@ -269,7 +275,34 @@ function resolveTaskTriageTestTransport(): JevTransport | undefined {
 	};
 }
 
-export default function (pi: ExtensionAPI) {
+import { attachClipboardImages } from "./clipboard-images.ts";
+import { createDurableEntry, type DurableTurnEvents, type SubmissionReadFactory } from "./durable-entry.ts";
+import { DURABLE_FLEET_CALL_MS } from "./durable-read-channel.ts";
+
+export default function (extensionApi: ExtensionAPI) { return registerHub(extensionApi); }
+export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFactory, hostScript?: string, persistBinding?: (binding:unknown)=>void, provideStats?: (get: ReturnType<typeof createDurableEntry>["stats"])=>void) {
+	// One Durable request is one operator turn. The goal loop settles after it exactly as it
+	// does after agent_settled, which a Durable Hub never emits (the UI's own agent takes no turn).
+	let operatorRunStartedAt: number | undefined;
+	const durableGoalTurns: DurableTurnEvents = {
+		display: () => refreshFleetUi?.(),
+		started: text => { goalLoop.agentStart(); goalLoop.messageStart({ role: "user", content: text }); },
+		settled: (ctx, outcome) => {
+			goalLoop.beginSettle(false);
+			try {
+				// Durable owns recovery: an unknown effect is never repeated by the goal.
+				if (outcome.state === "effect_unknown") goalLoop.turnUnknown(ctx, "The last Durable request ended without a receipt, so its effect is unknown. Inspect it, close it with /hub-reconcile, then /af-goal resume.");
+				else goalLoop.settle(ctx, outcome.cancelled);
+			} catch (error) { goalLoop.settleFailed(ctx, error); }
+			finally { goalLoop.endSettle(); }
+		},
+	};
+	const durable = process.env.AGENT_FLEET_HUB_DURABLE === "1"
+		? createDurableEntry(extensionApi, async () => { await assessHubInput(); return buildHubSystemPrompt().systemPrompt; }, grant, hostScript, () => accessTaskIdentity(), persistBinding, () => durableFleetPhase(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() })), () => DURABLE_FLEET_CALL_MS, () => sessionDir, durableGoalTurns)
+		: undefined;
+	if (durable) provideStats?.(durable.stats);
+	const pi = durable?.api ?? extensionApi;
+	pi.registerFlag("fleet-session", { description: "Reattach a Durable Hub session by id", type: "string" });
 	// ── Embedded coms: identity CLI flags ──
 	// Registered here (factory load time) so pi's CLI parser accepts them. Because
 	// coms is EMBEDDED (one extension, not a second `-e`), these register exactly once.
@@ -290,6 +323,7 @@ export default function (pi: ExtensionAPI) {
  const refreshConnections=()=>{void codexControls.refresh();};
 	const coms = createComsPeer({
 		pi,
+		getDeliveryOwner: () => durable?.comsOwner,
 		getContext: () => currentCtx,
 		instructionReceipts: true,
 		onPeersChanged: () => refreshFleetUi(),
@@ -336,7 +370,7 @@ export default function (pi: ExtensionAPI) {
 	// AGENT_HUB_EXEMPTIONS_FILE env plumbing.
 	let exemptionsFile: string | null = null;
  const accessEpochs=new Map<string,string>();
- const accessTaskIdentity=()=>({taskId:noProgress.taskId(),inputRevision:crypto.createHash('sha256').update(JSON.stringify({task:hubTaskText,revision:taskTriage?.current?.revision??''})).digest('hex')});
+ const accessTaskIdentity=()=>({taskId:noProgress.taskId(),inputRevision:crypto.createHash('sha256').update(JSON.stringify({task:hubTaskText ?? restoredTaskInput,revision:taskTriage?.current?.revision??''})).digest('hex')});
 	const accessApprovalRouter = createAccessApprovalRouter({
   relay:permissionRelay,appendPermissionLog:entry=>pi.appendEntry('damage-permission-decision',entry),taskIdentity:accessTaskIdentity,currentChild:request=>accessEpochs.get(request.agent)===request.accessEpoch&&agentStates.get(request.agent)?.status==='running',
 		traceBus: pi.events,
@@ -516,9 +550,20 @@ export default function (pi: ExtensionAPI) {
 	let transitionHintDelivered = false;
 	let transitionBatchRefused = false;
 	const processBlock = () => treeRestoreFailure ? { reason: "process_state_corrupt", message: `The Hub did not finish restoring its state from this branch of the session tree (${treeRestoreFailure}); dependent effects remain refused. Ask the human to move in the tree again or resume the session. Never edit session JSONL or reset obligations.` } : goalSwitchFailure ? { reason: "process_state_corrupt", message: `The Hub recorded a confirmed new goal and its task but did not finish switching to them (${goalSwitchFailure}); dependent effects remain refused. Ask the human to resume the session or move in the tree, which restores the new task from its record. Never edit session JSONL or reset obligations.` } : processPersistenceBlocked ? { reason: "process_state_corrupt", message: "Process persistence is blocked; dependent effects remain refused. Ask the human to run /af-task-triage-recover for a checked in-session append/readback; if it refuses, inspect or resume a valid session. Never edit session JSONL or reset obligations." } : pendingTaskTransition ? { reason: "task_transition_pending", message: taskTransitionRecoveryHint } : null;
+	function durableFleetPhase(state: ProcessObligationState, verdict: ProcessVerdict) {
+		const revision = state.acceptance.revision;
+		const evidenceRef = verdict.obligations.acceptance.evidenceRef;
+		return {
+			phase: verdict.currentStage,
+			...(verdict.accepted && !processBlock() && revision && revision !== "unavailable" && evidenceRef && evidenceRef === state.acceptance.evidenceRef
+				? { acceptance: { revision, evidenceRef } } : {}),
+		};
+	}
 	const persistProcessVerdict = (state: ProcessObligationState, verdict: ProcessVerdict) => {
 		try { pi.appendEntry("agent-hub-process-state", processAuditRecord(state, verdict)); }
-		catch { processPersistenceBlocked = true; }
+		catch { processPersistenceBlocked = true; return; }
+		try { durable?.recordFleetPhase(durableFleetPhase(state, verdict)); }
+		catch { /* Projection failure never changes the authoritative verdict. */ }
 	};
 	// Duplicate-dispatch guard: fingerprints of (agent, task) already dispatched
 	// THIS turn. Auto-research resumes and /af-agents-restart call dispatchAgent
@@ -567,7 +612,7 @@ export default function (pi: ExtensionAPI) {
 	const noProgress = createNoProgressGuard((type, data) => pi.appendEntry(type, data), processRecoveryAttempts());
 	const executionTrace = createExecutionTrace({
 		identity: () => ({ taskId: noProgress.taskId(), inputRevision: hubTaskText ?? "" }),
-		persist: row => pi.appendEntry(EXECUTION_TRACE_ENTRY, row),
+		persist: row => withHubSyncTiming('trace.persist', () => pi.appendEntry(EXECUTION_TRACE_ENTRY, row)),
 	});
 	registerExecutionTrace(pi, executionTrace);
 	const taskTriageMetadata = () => {
@@ -868,6 +913,8 @@ export default function (pi: ExtensionAPI) {
 		getRows: now => fleetSource.rows(now, { showFinished: true }),
 		getSnapshot: now => { const source = fleetSource.snapshot(now); return { rows: buildFleetRows(source, { showFinished: true }), proactive: source.proactive }; },
 		getGoal: now => goalViewCache ? { ...goalViewCache.view, elapsedMs: now - goalViewCache.confirmedAt } : null,
+		// A Durable Hub's turn runs in its host; otherwise it is Pi's own run.
+		getOperator: () => durable ? durable.operator() : goalController.pending() ? { state: "waiting", label: "confirm the goal" } : goalLoop.runActive() ? { state: "working", startedAt: operatorRunStartedAt } : null,
 	});
 	const { updateWidget } = gridUI;
 	refreshFleetUi = updateWidget;
@@ -952,7 +999,7 @@ export default function (pi: ExtensionAPI) {
   prepareDamageGuard:input=>prepareDamageGuardNative(pi,input),
   prepareDiscovery:input=>prepareDiscoveryNative(pi,input),
   launchIdentity:()=>noProgress.taskToken(),
-  nativeAdmission:persona=>!processBlock()&&!provisionalCapabilityRefusal('fleet')&&!processPreEffectGate(processState,'child',persona),
+  nativeAdmission:persona=>withHubSyncTiming('native.policy', () => !processBlock()&&!provisionalCapabilityRefusal('fleet')&&!processPreEffectGate(processState,'child',persona)),
 		isolationRequested: name => isolatedWriterAgents.has(String(name).trim().toLowerCase()),
 		getAgentState: key => agentStates.get(key),
 		getProcessState: () => processState,
@@ -1209,6 +1256,8 @@ export default function (pi: ExtensionAPI) {
 			getToolCatalogVersion: () => toolCatalogRuntime.catalogForMessage().catalogVersion,
 			// Only a running goal grants the automatic retry; a paused goal leaves recovery to the human.
 			activeGoalId: () => { const goal = goalStore.current(); return goal?.status === "active" && goal.taskId === noProgress.taskId() ? goal.goalId : null; },
+			fleetInstructionActive: () => !!coms.activeInstructionId(),
+			damageGuardNativeRegistrationReady: () => !processBlock() && damageGuardNativeRegistrationReady(pi),
 		},
 		actions: {
 			budget: budgetCtx, artifacts: assertionsArtifactsCtx, hubState: hubStateCtx,
@@ -1255,8 +1304,9 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
- const continueTask = createRecoveryContinuation({
-  guard: noProgress, research: toolCtx.executeRecoveryResearch, execute: toolCtx.executeDispatchAgent,
+ const runContinuation = createRecoveryContinuation({
+  guard: noProgress,
+  research: toolCtx.executeRecoveryResearch, execute: toolCtx.executeDispatchAgent,
   sessionDir: () => sessionDir,
   // A recorded parallel instance (builder--p2) does not survive a restart; re-create it
   // from its base persona so the continuation keeps the original executor identity.
@@ -1281,6 +1331,38 @@ export default function (pi: ExtensionAPI) {
    endWait: (id, sameTask) => { const wait = executionHistory.endAskUser(id, Date.now()); if (sameTask && wait > 0) taskClock = addTaskClockWait(taskClock, wait); },
   }),
  });
+ // Both the slash command and the registered tool enter here. Even when the
+ // saved specialist is a peer, continuation first needs a local researcher.
+ const continueTask: typeof runContinuation = async (id, request, signal, onUpdate, ctx) => {
+  if (!durable) return runContinuation(id, request, signal, onUpdate, ctx);
+  const refuse = (reason: string, text: string) => ({
+   content: [{ type: 'text' as const, text: 'Durable local continuation refused: ' + text }],
+   details: { status: 'recovery_refused', reason, started: false, exitCode: 1 },
+  });
+  const basis = noProgress.continuationBasis(request.operationId, request.attemptId);
+  const invocation = basis && noProgress.invocation(request.operationId, basis.attemptId);
+  if (!basis || !noProgress.canContinue(request.operationId, request.attemptId) || invocation?.tool !== 'dispatch_agent' || !('agent' in invocation.params) ||
+      !isReviewerRole(normalizeAgentInput(invocation.params.agent)) || invocation.params.backend === 'coms')
+   return refuse('durable_recovery_owner_unavailable', 'no live recovery owner for the original native inspection.');
+  try {
+   return await durable.withRoleCommand(ctx, 'recovery', JSON.stringify(['af-recover', request.operationId, request.attemptId]), async (read, owner) => {
+    const { researchResult, dispatchResult } = read;
+    if (!researchResult || !dispatchResult) return refuse('durable_recovery_owner_unavailable', 'guarded tools unavailable.');
+    const predecessor = { ...owner, operationId: request.operationId, attemptId: basis.attemptId, dispatchId: basis.dispatchId, role: 'reviewer' as const };
+    const disposition = prepareDurableContinuation(predecessor, request.attemptId);
+    if (disposition === 'successor_reserved') return refuse('successor_reserved', 'another attachment already reserved this continuation. Inspect the successor before retrying.');
+    if (disposition !== 'retired') return refuse('durable_predecessor_' + disposition, disposition === 'claimed' ? 'the predecessor was already claimed; effects may exist.' : 'the predecessor binding could not be verified.');
+    const lifetime = signal ? AbortSignal.any([signal, owner.signal]) : owner.signal;
+    const context = { ...owner, signal: lifetime };
+    return runContinuation(id, request, lifetime, onUpdate, ctx, {
+     research: async (_id, params) => withDurableLocalRole(context, owner.stateLocations(), async child =>
+      (await researchResult({ ...params }, child)).result),
+     execute: async (_id, params) => withDurableLocalRole(context, owner.stateLocations(), async child =>
+      (await dispatchResult({ ...params }, child, () => reserveDurableSuccessor(predecessor, request.attemptId, owner.requestId))).result),
+    });
+   });
+  } catch { return refuse('durable_recovery_owner_unavailable', 'live command attachment unavailable.'); }
+ };
  registerRecoverTask(pi, continueTask);
 	function triageInput(task: string, scope: string[], language: string, domain: string): TriageInput {
   const candidates = [...agentStates.values()].map(s => {
@@ -1460,6 +1542,9 @@ export default function (pi: ExtensionAPI) {
 		// Pi refuses a prompt while compaction runs, before any input handler sees it; a
 		// queued recovery turn (continuation or replayed input) already carries the task on.
 		compacting: ctx => pressureRootState.automaticPending || pressureRootState.automaticRunning || pressureLifecycle.recoveryTurnPending() || !ctx.isIdle(),
+		// A Durable Hub's turn runs in its host: Pi itself stays idle while a request is in flight.
+		idle: ctx => ctx.isIdle() && !durable?.busy(),
+		// Under Durable the input handler admits the follow-up and submits it as the next request.
 		send: message => pi.sendUserMessage(message),
 		notify: (ctx, message, level) => { try { ctx.ui.notify(message, level); } catch { /* print mode */ } },
 		humanInput: () => { if (achievedGoalShown) { achievedGoalShown = null; refreshGoalView(); } },
@@ -1529,8 +1614,54 @@ export default function (pi: ExtensionAPI) {
 		getAgents: () => agentStates, displayName, modelWorkBlocked: () => false,
 		cancelWait: (state, kind) => cancelLocalWaitOnly({ abort: state.comsAbort, monitorBridge, monitorKey: monitorKeyForAgent(state.def.name, state.dispatchId ?? state.runCount), event: { kind } }),
 		cancelOwned: state => { fenceOperatorCancel(state); cancelLocalOwnedProcess({ process: state.proc, monitorBridge, monitorKey: monitorKeyForAgent(state.def.name, state.dispatchId ?? state.runCount), treeKill: killPiTree }); },
-		restartSpecialist: async (state: AgentState, ctx) => {
+		restartSpecialist: async (state: AgentState, ctx, ingress) => {
+   if(state.resumeContract?.worktreeId){
+    ctx.ui.notify("Restart this worktree review through dispatch_agent with the original checkout and commit range.", "warning");
+    return;
+   }
 			const key = state.def.name.toLowerCase();
+			const peerRestart = () => {
+				if (state.lastBackend !== "coms") return undefined;
+				const access = dispatchAccess(state.def);
+				if (!mayRouteToComs(key) || (access.writable === false && !isInspectionAccess(access)) ||
+					isolatedWriterAgents.has(key) || effectiveProcessStage(processState, 'confirmation')) return undefined;
+				const route = resolveDispatchBackend({ agentName: key, policy: dispatchPolicy, livePeerNames: peersInScope().map(peer => peer.name) });
+				// Pin a live peer: disappearance or a later peer gate must not fall through
+				// to an unowned Legacy child. The peer-required wait already has no fallback.
+				return route.backend === 'coms' ? 'coms' as const : route.backend === 'await-coms' ? 'auto' as const : undefined;
+			};
+			const refuseLocalRestart = () => ctx.ui.notify('Durable local restart refused: no live command owner is bound to a new worker attempt. No local restart started.', 'warning');
+			let backend: 'auto' | 'coms' = 'auto';
+			if (durable) {
+				if (state.proc || (state.status === 'running' && state.lastBackend !== 'coms')) { refuseLocalRestart(); return; }
+				const peer = peerRestart();
+				if (!peer) {
+					const dispatchId = state.dispatchId;
+					const operation = dispatchId ? noProgress.byDispatch(dispatchId) : undefined;
+					const latest = operation?.attempts.at(-1);
+					const invocation = operation && latest ? noProgress.invocation(operation.operationId, latest.attemptId) : undefined;
+					const params = invocation?.tool === 'dispatch_agent' ? invocation.params as DispatchAgentParams : undefined;
+					if (ingress !== 'slash' || !operation || operation.abandoned || operation.taskId !== noProgress.taskId() ||
+						!latest || !latest.completed || latest.category || latest.dispatchId !== dispatchId ||
+						state.status === 'running' || state.proc || state.comsAbort || state.lastBackend !== 'native' ||
+						!params || params.backend !== 'native' || normalizeAgentInput(params.agent) !== key || !isReviewerRole(key) ||
+						!isInspectionAccess(dispatchAccess(state.def, params.review_mode))) { refuseLocalRestart(); return; }
+					try {
+						const outcome = await durable.withRoleCommand(ctx, 'inspection-restart', JSON.stringify(['af-agents-restart', key, operation.operationId, latest.attemptId]), async (read, owner) => {
+							if (!read.dispatchResult) throw Error('Guarded dispatch unavailable');
+							return read.dispatchResult({ ...params }, owner, () => {
+								const current = noProgress.inspect(operation.operationId);
+								const attempt = current?.attempts.at(-1);
+								return agentStates.get(key) === state && state.dispatchId === dispatchId && state.status !== 'running' && !state.proc && !state.comsAbort &&
+									!!current && !current.abandoned && attempt?.attemptId === latest.attemptId && !!attempt.completed && !attempt.category && !peerRestart();
+							});
+						});
+						ctx.ui.notify(outcome.result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n'), outcome.isError ? 'warning' : 'info');
+					} catch { refuseLocalRestart(); }
+					return;
+				}
+				backend = peer;
+			}
 			const restartingOwnChild = !!state.proc && state.status === "running";
 			if (state.lastBackend === "coms" && (state.comsAbort || [...activeWriters.values()].some(writer => writer.agent.toLowerCase() === key))) {
 				ctx.ui.notify("Wait for the peer's terminal reply before restarting this dispatch.", "warning");
@@ -1545,6 +1676,11 @@ export default function (pi: ExtensionAPI) {
 				else await cancelLocalWaitOnly({ abort: state.comsAbort, monitorBridge, monitorKey: monitorKeyForAgent(state.def.name, state.dispatchId ?? state.runCount), event: { kind: "restart" } });
 				await terminated;
 			}
+			if (durable && backend === 'auto') {
+				const peer = peerRestart();
+				if (!peer) { refuseLocalRestart(); return; }
+				backend = peer;
+			}
 			const access = { ...dispatchAccess(state.def), comsWriter: mayRouteToComs(key) };
 			const needsWriter = isTrackedAccess(access) || access.comsWriter;
 			const otherWriter = [...activeWriters.values()].some(writer => !(restartingOwnChild && writer.agent.toLowerCase() === key));
@@ -1555,7 +1691,7 @@ export default function (pi: ExtensionAPI) {
 			const release = needsWriter ? reserveUnisolatedWriter(key) : undefined;
 			try {
 				state.sessionFile = null;
-				const result = await dispatchAgent(state.def.name, state.task, ctx, [], state.lastScope ?? state.resumeContract?.scope ?? [], undefined, "auto", false, undefined, [], access);
+				const result = await dispatchAgent(state.def.name, state.task, ctx, [], state.lastScope ?? state.resumeContract?.scope ?? [], undefined, backend, false, undefined, [], access);
 				pi.sendMessage({ customType: "agent-restart-result", content: `[${displayName(state.def.name)}] restarted by operator and ${result.exitCode === 0 ? "completed" : "failed"} in ${Math.round(result.elapsed / 1000)}s.`, display: true }, { deliverAs: "followUp", triggerTurn: true });
 			} finally { release?.(); }
 		},
@@ -1691,6 +1827,16 @@ export default function (pi: ExtensionAPI) {
 		handleConfig: async (args, ctx) => {
 			widgetCtx = ctx;
 			await openFleetConfig(ctx, args);
+		},
+		handleHubTiming: async (args, ctx) => {
+			const action = args.trim();
+			if (action === "start") startHubSyncTiming();
+			else if (action === "stop") stopHubSyncTiming();
+			else if (action && action !== "report") {
+				ctx.ui.notify("Usage: /af-hub-timing [start|report|stop]", "warning");
+				return;
+			}
+			ctx.ui.notify(reportHubSyncTiming(), "info");
 		},
 		handleHubReport: async (args, ctx) => {
 			widgetCtx = ctx;
@@ -1913,6 +2059,7 @@ export default function (pi: ExtensionAPI) {
 	registerConfig(pi, commandCtx);
 	registerWatchdog(pi, commandCtx);
 	registerHubReport(pi, commandCtx);
+	registerHubTiming(pi, commandCtx);
 	registerZoom(pi, commandCtx);
 	registerAgentModel(pi, commandCtx);
 	registerAgentModelThinking(pi, commandCtx);
@@ -2057,7 +2204,7 @@ export default function (pi: ExtensionAPI) {
 
 	// Root owns subscription order; lifecycle modules own handler bodies.
 	registerTurnPresence(pi, {
-		beforeAgentPresence: () => { pressureLifecycle.agentStart(); goalLoop.agentStart(); turnHandlers.beforeAgentPresence(); },
+		beforeAgentPresence: () => { operatorRunStartedAt = Date.now(); pressureLifecycle.agentStart(); goalLoop.agentStart(); turnHandlers.beforeAgentPresence(); refreshFleetUi?.(); },
 	});
 
 	// /af-handoff <peer> — hand the session off to a coms peer. Per decision G1 we do NOT
@@ -2094,6 +2241,10 @@ export default function (pi: ExtensionAPI) {
 			if (decision.terminate) ctx?.abort?.();
 			finishPolicy({ status: "blocked" });
 			return { block: true, terminate: decision.terminate, reason: decision.reason };
+		}
+		if (toolName === "ask_user") {
+			const reason = externalBlockerQuestionError(event.input, externalBlockerMarker);
+			if (reason) { finishPolicy({ status: "blocked" }); return { block: true, reason }; }
 		}
 		if (!["bash", "edit", "write"].includes(toolName)) return;
 		if (!gate) return;
@@ -2234,8 +2385,7 @@ export default function (pi: ExtensionAPI) {
 		return messages ? { messages } : undefined;
 	});
 	pi.on("agent_settled", () => runPromptDelivery.settle());
-	pi.on("before_agent_start", async () => {
-		runPromptDelivery.announce();
+	async function assessHubInput() {
 		if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
 			try { fs.appendFileSync(process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD, JSON.stringify({ pid: process.pid, phase: "before_agent_start", consumerPresent: !!taskTriage, consumerStatus: taskTriage?.status.status ?? null, consumerDetail: taskTriage?.status.detail ?? null, calls: taskTriage?.calls ?? null, processPersistenceBlocked, rosterBlocked: false, pendingTaskTransition }) + "\n"); } catch { /* diagnostic only */ }
 		}
@@ -2261,6 +2411,10 @@ export default function (pi: ExtensionAPI) {
 		}
 		// Assessment can open a plan/review lease after input resolved its original packs.
 		if (taskTriage) workModePolicy.refreshCapabilities();
+	}
+	pi.on("before_agent_start", async () => {
+		runPromptDelivery.announce();
+		await assessHubInput();
 		const result = turnHandlers.beforeAgentStart();
 		toolCatalogRuntime.beginTurn();
 		return result;
@@ -2344,9 +2498,19 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("input", async (event, ctx) => {
 		if (externalBlockerMarker && !isAskUserAvailable() && confirmsExternalBlockerInChat(event, externalBlockerMarker)) acknowledgeExternalBlocker();
+		// A pasted clipboard image arrives as a temporary path outside the project. Attach it
+		// and keep a copy in the session artifacts that subagents can be given.
+		const clipboard = attachClipboardImages(event.text, sessionDir ? join(sessionDir, "artifacts") : undefined);
+		if (clipboard.images.length) event = { ...event, text: clipboard.text, images: [...(event.images ?? []), ...clipboard.images] };
 		const outcome = pressureLifecycle.input(event, ctx);
 		// The goal recognises its own follow-up and drops it if the goal stopped meanwhile.
-		return { action: goalLoop.onInput(event.text ?? "", event.source, outcome.action, ctx) };
+		const action = goalLoop.onInput(event.text ?? "", event.source, outcome.action, ctx);
+		if (durable && action !== "handled") {
+			await durable.input(ctx, event.text, event.images);
+			return { action: "handled" };
+		}
+		if (clipboard.images.length && action === "continue") return { action: "transform", text: event.text, images: event.images };
+		return { action };
 	});
 
 	// ── Session Start ────────────────────────────
@@ -2416,7 +2580,7 @@ export default function (pi: ExtensionAPI) {
 		const goalNotice = recoveryRestored && !identityConflict && !view.corrupt ? goalStore.restore(sessionEntries, noProgress.taskId(), cause === "tree" ? "You moved in the session tree; run /af-goal resume to continue on this branch." : undefined) : (goalStore.reset(), null);
 		if (goalNotice) { try { _ctx.ui?.notify?.(goalNotice, 'warning'); } catch { /* the goal is simply absent */ } }
 		if (ledgerNotice) { try { _ctx.ui?.notify?.(ledgerNotice, 'warning'); } catch { /* get_assertions repeats it */ } }
-		await configureDamageGuardHub(pi, { snapshot: system1Snapshot, service: watchdogSystem1?.sharedService, ctx: _ctx, taskId: () => noProgress.taskId(), childAuthority: { taskToken: () => noProgress.taskToken(), admit: () => !processBlock() } });
+		await configureDamageGuardHub(pi, { fleetInstruction: () => coms.activeInstructionId(), snapshot: system1Snapshot, service: watchdogSystem1?.sharedService, ctx: _ctx, taskId: () => noProgress.taskId(), childAuthority: { taskToken: () => noProgress.taskToken(), admit: () => !processBlock() } });
 		if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
 			try { fs.appendFileSync(process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD, JSON.stringify({ pid: process.pid, phase: "restore", processPersistenceBlocked, savedTaskIdCount: savedTaskIds.size, taskIdMatchesAddition: savedTaskIds.size === 1 && savedTaskIds.has(noProgress.taskId()), consumerPresent: !!taskTriage, calls: taskTriage?.calls ?? null, consumerStatus: taskTriage?.status.status ?? null }) + "\n"); } catch { /* diagnostic only */ }
 		}
@@ -2496,6 +2660,7 @@ export default function (pi: ExtensionAPI) {
 			// failure we degrade: comsReady stays false and the coms_* tools are withheld.
 			hubStateCtx.setCurrentContext(_ctx);
 			sessionSoloMode = pi.getFlag("solo") === true;
+			if (comsReady && !sessionSoloMode) coms.bindDeliveryOwner(_ctx);
 			if (!comsReady && !sessionSoloMode) {
 				try {
 					identity = await coms.connect({ ctx: _ctx, defaultNamePrefix: "hub", defaultPurpose: "agent-hub dispatcher" });
@@ -2711,7 +2876,8 @@ export default function (pi: ExtensionAPI) {
 		// /tree: Pi refuses the move while a run or compaction is active; the Hub refuses while
 		// its own work is in flight, then rebuilds from the target branch.
 		state: () => ({
-			settling: turnHandlers.settling(),
+			// A Durable request in flight is the operator's turn in progress.
+			settling: turnHandlers.settling() || durable?.busy() === true,
 			compaction: pressureRootState.automaticPending || pressureRootState.automaticRunning || pressureLifecycle.recoveryTurnPending(),
 			// After a failed restore the guard may still hold the previous branch's operations;
 			// moving again is the way out, so they do not block it.

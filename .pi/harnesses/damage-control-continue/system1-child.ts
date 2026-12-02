@@ -30,7 +30,7 @@ export function createDamageChild(assignment?:unknown){
    blocked:'action denied or held; existing human approval requirements remain in force.',
    cancelled:'assessment cancelled; no approval was granted.',
    revoked:'child assignment revoked; start a fresh authorized attempt.',
-   indeterminate:'optional assessment transport or registration failed; this is an internal runtime error, not a human denial.',
+   indeterminate:`optional assessment transport or registration failed${result.diagnostic ? ' ('+result.diagnostic+')' : ''}; this is an internal runtime error, not a human denial.`,
   };
   return blocked(reasons[result.outcome as keyof typeof reasons]??`assessment returned ${result.outcome}.`);
  }});

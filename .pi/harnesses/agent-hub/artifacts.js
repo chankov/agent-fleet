@@ -45,6 +45,9 @@ export function resolveArtifactPath(inputPath, options) {
 
 	const valid = candidates.filter((candidate) => isWithin(candidate.root, candidate.target));
 	if (valid.length === 0) {
+		if (isAbsolute(raw) && /\/artifacts\/briefs\/[^/]+\.md$/.test(normalized)) {
+			throw new Error(`Refusing artifact path outside repo/session: ${raw}. Create a brief from the current task under ${artifactRoot}/briefs and pass artifacts/briefs/<name>.md, or put the task instructions directly in the assignment. Keep the same inputs for subsequent reviews.`);
+		}
 		throw new Error(`Refusing artifact path outside repo/session: ${raw}`);
 	}
 

@@ -17,6 +17,9 @@ export interface DispatchAgentParams {
 	deliverables?: string[];
 	watchdog?: boolean;
 	review_reason?: string;
+ worktree?: string;
+ review_head?: string;
+ review_base?: string;
  review_mode?: "changes" | "run-checks" | "operator-current-state" | "private-config-current-state";
  private_config_files?: string[];
  verifier_sources?: string[];
@@ -28,6 +31,7 @@ export interface DispatchAgentParams {
 }
 
 export interface SpawnResearchParams {
+	parallel?: boolean;
 	task: string;
 	/** Practice ids for the researcher role; empty takes the role default (research). */
 	practices?: string[];
@@ -43,12 +47,13 @@ export interface SpawnResearchParams {
 export interface SetRiskScopeParams {
 	/** Explicit correctness risk. */
 	risk: "unknown" | "low" | "high";
-	/** Explicit process scope, separate from dispatch path globs. */
-	scope: "read-only" | "small" | "wide";
+	/** Explicit process scope, separate from dispatch path globs. Omitted: the current scope stays (a Durable operator cannot change it). */
+	scope?: "read-only" | "small" | "wide";
 	reason?: string;
 }
 
 export interface SetAssertionsParams {
+ plan_step?: number;
 	assertions: Array<{ id: string; tag: string; text: string; source?: string; reference?: string; critical_conditions?: string[]; test_command?: string; compiler_command?: string }>;
 }
 

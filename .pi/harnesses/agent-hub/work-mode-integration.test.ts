@@ -50,6 +50,7 @@ const commandModules = [
 	["config", "registerConfig"],
 	["watchdog", "registerWatchdog"],
 	["hub-report", "registerHubReport"],
+	["hub-timing", "registerHubTiming"],
 	["zoom", "registerZoom"],
 	["agent-model", "registerAgentModel"],
 	["agent-model-thinking", "registerAgentModelThinking"],
@@ -102,8 +103,8 @@ test("operator always holds fleet tools; transitions and S1 stages lease them wi
  assert.match(pressureLifecycleSource, /ports\.onAcceptedInput\?\.\(text, event\.source, replaying\);[\s\S]*?ports\.resolveCapabilities\(text\); ports\.applyWorkMode\(\)/);
 });
 
-test("wiring contract: all 24 Hub commands use typed modules and one flat registrar list", () => {
-	assert.equal(commandModules.length, 24);
+test("wiring contract: all 25 Hub commands use typed modules and one flat registrar list", () => {
+	assert.equal(commandModules.length, 25);
 	for (const [file, registrar] of commandModules) {
 		const commandSource = readFileSync(new URL(`./commands/${file}.ts`, import.meta.url), "utf8");
 		assert.match(commandSource, new RegExp(`export function ${registrar}\\(pi: ExtensionAPI, commandCtx: CommandContext\\)`));

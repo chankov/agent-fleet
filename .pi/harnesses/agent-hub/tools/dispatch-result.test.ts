@@ -19,7 +19,7 @@ test("native diagnostic details survive the tool boundary and full failure artif
 	d.state.getSessionDir = () => dir;
 	d.artifacts = createAssertionsArtifactsContext({ getAssertions: () => [], getSessionDir: () => dir, getRunHistoryKeep: () => 2, setStatus() {} });
 	const diagnostics = { reason: "assistant_error", assistantError: "SYNTHETIC: provider failed", stderr: "stderr beginning " + "x".repeat(4000) + " end", modelUsed: "actual/model", toolCallsStarted: 0, termination: null, processExitCode: 1 };
-	d.dispatchAgent = async () => ({ output: "Agent failed", exitCode: 1, elapsed: 1, dispatchId: "diagnostic-run-1", transcriptPath: join(dir, "transcript.jsonl"), diagnostics });
+	d.dispatchAgent = async () => ({ output: "Agent failed", exitCode: 1, elapsed: 1, dispatchId: "diagnostic-run-1", transcriptPath: join(dir, "transcript.jsonl"), diagnostics, runtimeTests: [{command:"first-check", exitCode:0},{command:"failed-check",exitCode:1},{command:"interrupted-check",exitCode:null}] });
 	const result = await createDispatchExecutor(d as any)("call", { agent: "editor", task: "bounded task", scope: ["src/*.ts"] }, undefined, undefined, { cwd: dir } as any);
 	const details = result.details as any;
 	assert.deepEqual(details.diagnostics, diagnostics);
@@ -28,6 +28,9 @@ test("native diagnostic details survive the tool boundary and full failure artif
 	const body = readFileSync(details.failurePath, "utf8");
 	assert.ok(body.includes(diagnostics.stderr), "artifact preserves complete stderr, not only the display tail");
 	assert.ok(body.includes(diagnostics.assistantError));
+ const metadata = JSON.parse(body.split("```json\n")[1].split("\n```")[0]);
+ assert.equal(metadata.lastSuccessfulCheck, "first-check");
+ assert.equal(metadata.firstUnsuccessfulCheck.command, "failed-check");
 	assert.ok(body.includes("diagnostic-run-1")); assert.ok(body.includes("bounded task")); assert.ok(body.includes("src/*.ts"));
 	assert.ok(details.failurePath.includes("diagnostic-run-1"));
 });
@@ -186,4 +189,23 @@ test("native structured report bypasses extraction but does not replace task evi
  assert.equal(details.specialistCompletion,"completed");
  assert.equal(details.taskAccepted,false);
  assert.equal(details.structuredReturn.assertions_unproven[0].id,"A1");
+});
+
+test("a read-only answer with no scope, deliverable or change is a consultation, not a refused acceptance", async () => {
+ const d = prepareDeps({ agents: ["reviewer"], tools: "read,grep,find,ls" }); (d.artifacts as any).writeRunArtifact = () => "/tmp/full-return.md";
+ (d._agents.get("reviewer") as any).def.readOnly = true;
+ d.dispatchAgent = async () => ({ output: "A short opinion.", exitCode: 0, elapsed: 0 });
+ const result = await createDispatchExecutor(d as any)("call", { agent: "reviewer", task: "Tell a joke about your role" }, undefined, undefined, {} as any);
+ const text = (result.content[0] as any).text;
+ assert.match(text, /consultation, nothing to accept/);
+ assert.match(text, /Consultation completed/);
+ assert.doesNotMatch(text, /NOT accepted/);
+ assert.equal((result.details as any).accepted, false, "a consultation never becomes an acceptance");
+});
+
+test("a writable editor without scope is still reported as not accepted", async () => {
+ const d = prepareDeps({ tools: "read,write" }); (d.artifacts as any).writeRunArtifact = () => "/tmp/full-return.md";
+ d.dispatchAgent = async () => ({ output: "Done.", exitCode: 0, elapsed: 0 });
+ const result = await createDispatchExecutor(d as any)("call", { agent: "editor", task: "Produce requested work" }, undefined, undefined, {} as any);
+ assert.match((result.content[0] as any).text, /NOT accepted/);
 });

@@ -58,7 +58,11 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 	if (operatorStateVerification && operatorStateVerification.status !== "accepted" && operatorStateVerification.reason) notices.push(`Current-state review did not register the candidate: ${operatorStateVerification.reason}${(operatorStateVerification.failedQualifiers?.length ?? 0) > 1 ? ` (also: ${operatorStateVerification.failedQualifiers!.slice(1).join(", ")})` : ""}. ${operatorStateVerification.nextStep} Manual assertions stay open; nothing was marked proven.`);
 	if (!sameTask) notices.push("Late result from a prior task/session: evidence retained in its original namespace; current-task counters and blockers were not changed.");
 	const currentStateAccepted = operatorStateVerification?.status === "accepted" && processVerdict?.accepted === true && !s.processBlock?.();
+	// A read-only answer with no scope, deliverable or change has nothing the runtime could accept.
+	const consultation = !accepted && !protocolDiagnostic && disposition.delivered && !p.access.writable && !p.access.activeCheck &&
+		!p.scopeGlobs.length && !p.contract.files.length && !changes?.paths?.length;
 	if (currentStateAccepted) notices.push("The independent review is final. Use the current-state process verdict to continue.");
+	else if (consultation) notices.push("Consultation completed: no scope, deliverable or change was given, so there is nothing to verify or accept. Use the answer as advice.");
 	else if (disposition.delivered) notices.push(accepted
 		? `Execution and current-state verification accepted by the runtime contract. Acceptance check: ${assessmentPath}`
 		: protocolDiagnostic
@@ -83,7 +87,7 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 		notices.push(`Preliminary review (${reviewEvidence.reasons.join(", ")}). Report and revision evidence: ${assessmentPath}`);
 		const self = reviewEvidence.selfAuthored;
 		if (self) notices.push(`Self-review refused (review_self_authored): ${p.agent} ran as ${describeChangeAuthor(self.reviewer)}, which authored ${self.paths.slice(0, 12).join(", ")}${self.paths.length > 12 ? " …" : ""} in this review's scope. The author of reviewed work cannot approve it, including after changing role, so this verdict cannot close the review. Dispatch a reviewer that changed none of these files.`);
-		if (reviewEvidence.scopeDiagnostic) notices.push(formatScopeDiagnostic(reviewEvidence.scopeDiagnostic));
+		if (reviewEvidence.scopeDiagnostic) notices.push(formatScopeDiagnostic(reviewEvidence.scopeDiagnostic), "Keep this area report as supporting evidence. Return to the outstanding functional criterion through its normal entry point. Once it passes, request integrated review covering all registered changes.");
 	}
 	if (tracking.isolatedScope) notices.push(`Parallel writer: OS-sandboxed to ${tracking.isolatedScope.join(", ") || "no repository paths"}; only changes inside that scope are attributed to ${p.agent}.${observation?.foreignPaths?.length ? ` Changes outside it during the run (not attributed): ${observation.foreignPaths.slice(0, 12).join(", ")}${observation.foreignPaths.length > 12 ? " …" : ""}.` : ""} Run the full checks once no writer is active.`);
 	if (disposition.pending) notices.push("⏳ DELIVERY PENDING — no result or assertion evidence is available yet, and no return/failure artifact was written. Use the msg_id above with coms_get/coms_await; do not re-dispatch.");
@@ -107,6 +111,7 @@ export function renderDispatchResult(d: PresentationPorts, p: PreparedDispatch, 
 	const contract = contractNoticeText(contractNotices); const extraction = returnExtracted ? "ℹ The specialist declared no structured return. The block below was EXTRACTED from its report by a cheap read-only pass — weaker than a declared return. Verify the named evidence before you gate on it." : "";
 	const digest = shouldUseDigest ? [extraction, structuredReturnDigest(parsedReturn) || "Structured return: (none parsed)", contract].filter(Boolean).join("\n\n") : (result.output.length > 8000 ? `${result.output.slice(0, 8000)}\n\n... [truncated]` : result.output);
 	const headline = currentStateAccepted ? `[${p.agent}] Current-state verification accepted. Read-only review completed` :
+		consultation ? `[${p.agent}] Specialist: ${submission?.status ?? executionStatus}; consultation, nothing to accept` :
 		`[${p.agent}] Specialist: ${submission?.status ?? executionStatus}; task accepted: ${accepted ? "yes" : "no"}. ${status}`;
 	return {
 		content: [{ type: "text", text: `${headline} in ${Math.round(result.elapsed / 1000)}s${notices.length ? `\n\n${notices.join("\n\n")}` : ""}${processVerdict ? `\n\nProcess: ${processVerdict.explanation}` : ""}\n\n${digest}` }],

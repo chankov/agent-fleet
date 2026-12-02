@@ -251,7 +251,8 @@ test("set_risk_scope takes only risk, scope and reason, and never starts a new t
  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "set-risk-scope.ts"), "utf8");
  const schema = source.slice(source.indexOf("parameters: Type.Object({"), source.indexOf("execute("));
  assert.deepEqual([...schema.matchAll(/^\t+(\w+): Type\./gm)].map(m => m[1]), ["risk", "scope", "reason"]);
- assert.match(schema, /risk: Type\.String\(/); assert.match(schema, /scope: Type\.String\(/); assert.match(schema, /reason: Type\.Optional\(/);
+ assert.match(schema, /risk: Type\.String\(/); // Scope may be omitted: the current scope stays (a Durable operator cannot change it).
+ assert.match(schema, /scope: Type\.Optional\(Type\.String\(/); assert.match(schema, /reason: Type\.Optional\(/);
  assert.match(source, /name: "set_risk_scope"/);
  assert.doesNotMatch(source.slice(source.indexOf("description:"), source.indexOf("parameters:")), /new task|tier|budget/i);
  let process: any = createProcessState(), resets = 0; const adopted: unknown[][] = [];

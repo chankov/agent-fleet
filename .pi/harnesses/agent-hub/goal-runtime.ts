@@ -343,6 +343,8 @@ export interface GoalLoopPorts {
 	 * refuses a prompt sent during compaction, and a recovery turn already continues.
 	 */
 	compacting?(ctx: ExtensionContext): boolean;
+	/** No operator turn is running. Pi's own idle state by default; a Durable Hub's turn runs in its host, outside Pi. */
+	idle?(ctx: ExtensionContext): boolean;
 	/** Defer a re-check until the current event is done; an unref'd setTimeout by default. */
 	schedule?(fn: () => void, ms: number): unknown;
 	/** How long a sent follow-up may take to start a run before the goal pauses; 30 s by default. */
@@ -380,6 +382,7 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 	// Unref'd: a pending check never keeps a print-mode Pi process alive.
 	const schedule = ports.schedule ?? ((fn: () => void, ms: number) => { const timer = setTimeout(fn, ms); (timer as { unref?: () => void }).unref?.(); return timer; });
 	const startCheckMs = ports.startCheckMs ?? 30_000;
+	const idle = (ctx: ExtensionContext): boolean => ports.idle ? ports.idle(ctx) : ctx.isIdle();
 	/**
 	 * Pi starts the follow-up asynchronously and reports a failure only to its own error
 	 * log, so a follow-up that never starts its own run (it was dropped, or it failed after
@@ -390,7 +393,7 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 		const check = (): void => {
 			const goal = ports.store.current();
 			if (startedSeq >= seq || sendSeq !== seq || goal?.goalId !== goalId || goal.status !== "active" || (!outstanding && awaitingStart !== seq)) return;
-			if (settling || !ctx.isIdle() || ports.compacting?.(ctx)) { schedule(check, startCheckMs); return; }
+			if (settling || !idle(ctx) || ports.compacting?.(ctx)) { schedule(check, startCheckMs); return; }
 			outstanding = false; awaitingStart = 0; pendingGoalId = null;
 			ports.store.commit(pausedGoal(goal, "blocked", "The follow-up turn did not start (Pi reported an error or dropped it). Fix the cause, then /af-goal resume.", ports.now()), { adoptOnFailure: true });
 			ports.notify(ctx, "Hub goal paused: its follow-up turn did not start.", "warning");
@@ -454,7 +457,7 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 		if (decision.kind === "wait") { carried = wasGoalTurn; if (!outstanding) recheckAfterWait(ctx); }
 		apply(decision, ctx);
 	}
-	const kick = (ctx: ExtensionContext): void => { if (ctx.isIdle()) settle(ctx, false); };
+	const kick = (ctx: ExtensionContext): void => { if (idle(ctx)) settle(ctx, false); };
 	return {
 		settle,
 		/** A goal that became active while the Hub is idle is evaluated now. */
@@ -490,6 +493,17 @@ export function createGoalLoop(ports: GoalLoopPorts) {
 			const reason = error instanceof Error ? error.message : String(error);
 			ports.store.commit(pausedGoal(goal, "blocked", `Turn settlement failed (${reason}). Look at the Hub's error, then /af-goal resume.`, ports.now()), { adoptOnFailure: true });
 			ports.notify(ctx, "Hub goal paused: the turn's settlement failed.", "error");
+		},
+		/**
+		 * The turn ended without a known outcome (a Durable request whose host is gone and left no
+		 * receipt). Nothing is repeated: the goal pauses until the human has looked at the effects.
+		 */
+		turnUnknown(ctx: ExtensionContext, detail: string): void {
+			goalTurn = false; carried = false; outstanding = false; pendingGoalId = null; awaitingStart = 0;
+			const goal = ports.store.current();
+			if (!isLiveGoal(goal) || goal.status !== "active") return;
+			ports.store.commit(pausedGoal(goal, "blocked", detail, ports.now()), { adoptOnFailure: true });
+			ports.notify(ctx, "Hub goal paused: the last turn's effect is unknown.", "warning");
 		},
 		/** The Hub's agent_settled starts; `ownInterrupt` is the Hub's own compaction abort. */
 		beginSettle(ownInterrupt: boolean): void { settling = true; ownAbort = ownInterrupt; },

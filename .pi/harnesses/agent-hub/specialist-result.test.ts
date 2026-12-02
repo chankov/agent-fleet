@@ -81,3 +81,24 @@ test("submit_result carries a reviewer's findings list; the schema bounds its sh
  for (const bad of [{ statuses: [{ id: "1", status: "fixed" }], findings: [] }, { statuses: [], findings: [{ kind: "critical", location: "a", summary: "s" }] }, { statuses: [], findings: [{ kind: "blocking", location: "a", summary: "s", change: "change-1" }] }, { findings: [] }, { statuses: [], findings: [], extra: 1 }])
   assert.throws(() => validateSpecialistResult({ ...base, review: bad }, cwd), /Invalid submit_result fields/, JSON.stringify(bad));
 });
+
+test("linked reviewer can submit its exact session evidence without a checkout copy", async t => {
+ const {mkdirSync, realpathSync} = await import('node:fs');
+ const root = realpathSync(mkdtempSync(join(tmpdir(), 'af-review-result-')));
+ t.after(() => rmSync(root, {recursive:true, force:true}));
+ const cwd = join(root, 'checkout'), dir = join(root, 'session', 'artifacts', 'evidence');
+ mkdirSync(cwd); mkdirSync(dir, {recursive:true});
+ const file = join(dir, 'reviewer-current.md'), sibling = join(dir, 'reviewer-other.md');
+ writeFileSync(file, 'report'); writeFileSync(sibling, 'other report');
+ const submit = (path: string) => validateSpecialistResult({...report(), assertions_proven:[{id:'A1',evidence:path}], evidence:[{path}]}, cwd, ['A1'], file);
+ for (const path of [file, 'artifacts/evidence/reviewer-current.md']) {
+  const result = submit(path);
+  assert.equal(result.evidence[0].bytes, 6);
+  assert.equal(result.evidence[0].path, path);
+ }
+ assert.throws(() => submit(sibling));
+ assert.throws(() => validateSpecialistResult({...report(), evidence:[{path:file},{path:sibling}]}, cwd, ['A1'], file),
+  error => error instanceof Error && error.message.includes("Evidence entry 2") && error.message.includes(file));
+ rmSync(file); symlinkSync(sibling, file);
+ assert.throws(() => submit(file));
+});

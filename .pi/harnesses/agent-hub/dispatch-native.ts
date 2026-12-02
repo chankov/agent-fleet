@@ -8,8 +8,10 @@ import { comsRequiredRefusal, explicitComsRefusal, policyRoute, resolveDispatchB
 import { monitorKeyForAgent } from "./monitor-control.ts";
 import { normalizeAgentInput, safeAgentKey, safePathWithin } from "./helpers.ts";
 import { prepareNativeRun } from "./dispatch-native-prepare.ts";
+import { currentDurableLocalRole } from "./durable-local-role-context.ts";
 import { effectiveProcessStage, processPreEffectGate } from "./process-obligations.ts";
 import { runPreparedNative } from "./dispatch-native-spawn.ts";
+import { currentRecoveryAttempt } from "./no-progress.ts";
 import { completeNativeRun } from "./dispatch-native-complete.ts";
 import type { TaskResumeInput } from "./task-resume-contract.ts";
 import { dispatchAccess, isInspectionAccess, type DispatchAccess } from "./dispatch-access.ts";
@@ -61,11 +63,18 @@ function missingOrRunning(deps: NativeDispatchDeps, agentName: string): NativeDi
 	return state;
 }
 
-function beginNativeRun(deps: NativeDispatchDeps, state: NativeDispatchState, args: NativeDispatchArgs): NativeRunBase {
+function beginNativeRun(deps: NativeDispatchDeps, state: NativeDispatchState, args: NativeDispatchArgs, dispatchId = randomUUID()): NativeRunBase {
 	const { task, ctx, inputArtifacts, scopeGlobs, watchdogParam } = args;
-	const dispatchId = randomUUID();
 	const sessionDir = deps.getSessionDir();
-	const evidenceDir = beginExecutionEvidence(sessionDir, dispatchId, { agent: state.def.name, task, scope: scopeGlobs, backendRequested: args.requestedBackend }, inputArtifacts);
+	const durableOwner = currentDurableLocalRole();
+	const recovery = durableOwner ? currentRecoveryAttempt() : undefined;
+	const evidenceDir = beginExecutionEvidence(sessionDir, dispatchId, {
+		agent: state.def.name, task, scope: scopeGlobs, backendRequested: args.requestedBackend,
+		...(durableOwner && recovery ? { durableSubmission: {
+			requestId: durableOwner.requestId, taskId: durableOwner.taskId, inputRevision: durableOwner.inputRevision,
+			operationId: recovery.operationId, attemptId: recovery.attemptId,
+		} } : {}),
+	}, inputArtifacts);
 	state.status = "running";
 	state.task = task;
 	state.lastScope = [...scopeGlobs];
@@ -153,7 +162,7 @@ async function routeDispatch(run: NativeRunBase, requestedBackend: NativeBackend
 		if (gate) return run.finishRun(gate.message, 1);
 		if (requestedBackend === "coms") return run.finishRun("Confirmation-required stage production needs a guarded native child; coms has no exact effect binding.", 1);
 	}
-	const forceNative = (readOnlyRole && !inspection) || run.access?.reviewMode === "run-checks" || confirmationRequired || isolationRequired || (run.activeProfileSnapshot ? profileForcesNativePeers(run.activeProfileSnapshot) : false);
+	const forceNative = (!!currentDurableLocalRole() && requestedBackend !== "coms") || (readOnlyRole && !inspection) || run.access?.reviewMode === "run-checks" || confirmationRequired || isolationRequired || (run.activeProfileSnapshot ? profileForcesNativePeers(run.activeProfileSnapshot) : false);
 	if (isolationRequired && requestedBackend === "coms") return run.finishRun("Write isolation is native-only; coms dispatch refused because remote isolation cannot be claimed.", 1);
 	if (forceNative && requestedBackend === 'coms') return run.finishRun('Active model profile requires native execution; coms dispatch refused.', 1);
 	const dispatchPolicy = forceNative ? { default: 'native', grace_s: 0, substitutions: {} } : deps.getDispatchPolicy();
@@ -205,7 +214,7 @@ async function routeDispatch(run: NativeRunBase, requestedBackend: NativeBackend
 			void deps.registerMonitorWaitOnly(monitorKey, state);
 			const allowNativeFallback = !route.explicit && (policyRoute(dispatchPolicy, personaKey)?.fallback ?? "native") !== "none";
 			const timeoutMs = route.timeout_s ? route.timeout_s * 1000 : TIMEOUT_MS;
-			const comsResult = await deps.dispatchViaComs(state, task, route.peerName, timeoutMs, allowNativeFallback, ctx, inputArtifacts, scopeGlobs);
+			const comsResult = await deps.dispatchViaComs(state, task, route.peerName, timeoutMs, allowNativeFallback, ctx, inputArtifacts, scopeGlobs, peer?.session_id);
 			if (comsResult) {
 				histEntry.name = `${deps.displayName(state.def.name)} (coms)`;
 				return run.finishRun(comsResult.output, comsResult.exitCode, {
@@ -236,12 +245,21 @@ async function dispatchNative(deps: NativeDispatchDeps, args: Omit<NativeDispatc
 	}
 	// A parallel writer and a read-only active check are sandboxed whatever the profile says;
 	// isolation forces native and refuses coms.
-	const isolate = deps.isolationRequested?.(args.agentName) === true || access?.activeCheck === true;
+	// A Durable editor writes only inside its scope, enforced by the same OS sandbox.
+	const isolate = deps.isolationRequested?.(args.agentName) === true || access?.activeCheck === true ||
+		(!!currentDurableLocalRole() && access?.writable === true);
 	const assistSnapshot = isolate ? { ...assist, "write-isolation": true } : assist;
 	const effectiveArgs: NativeDispatchArgs = { ...args, activeProfileSnapshot, assistSnapshot };
+	const durableOwner = currentDurableLocalRole();
+	const dispatchId = randomUUID();
+	if (durableOwner) {
+		const recovery = currentRecoveryAttempt();
+		const bound = recovery?.taskId === durableOwner.taskId && recovery.toolCallId === durableOwner.toolCallId && recovery.bindDispatch(dispatchId);
+		if (!bound) return { output: 'durable_reviewer_binding_unavailable: physical dispatch id was not bound to the reserved operation before effects. Nothing started.', exitCode: 1, elapsed: 0, lifecycle: { launched: false, closeSeen: false } };
+	}
 	const runAccess = access && { ...access, comsWriter: args.access?.comsWriter };
 	carryRetryAdmission(args.access, runAccess);
-	const run = beginNativeRun(deps, found, { ...effectiveArgs, access: runAccess });
+	const run = beginNativeRun(deps, found, { ...effectiveArgs, access: runAccess }, dispatchId);
 	const execute = async () => {
 		const routed = await routeDispatch(run, args.requestedBackend);
 		if (routed) return routed;

@@ -38,6 +38,15 @@ export function confirmsExternalBlockerInChat(event, marker) {
 		typeof event.text === "string" && event.text.trim().split(/\r?\n/, 1)[0] === `Confirm ${marker}`);
 }
 
+/** The lifecycle recognizes exact tokens. Reject decorated or translated choices
+ * before opening a question that a valid human selection could never resolve. */
+export function externalBlockerQuestionError(input, marker) {
+	if (!marker || typeof input?.context !== "string" || !input.context.includes(marker)) return null;
+	const options = input.options;
+	if (Array.isArray(options) && options.length === 2 && options[0] === "Confirm" && options[1] === "Cancel" && input.allowMultiple !== true) return null;
+	return 'Keep the current blocker marker in context. Use exactly ["Confirm", "Cancel"] with a single selection. Translate the question and context only.';
+}
+
 export function checkExternalBlockerGate(state) {
 	const blockers = (state?.blockers || []).filter(b => !internalRuntimeFailure(b.what));
 	if (blockers.length === 0) return null;
@@ -47,7 +56,7 @@ export function checkExternalBlockerGate(state) {
 	const list = blockers.map((b) => `  - ${b.what}${b.agent ? ` (reported by ${b.agent})` : ""}`).join("\n");
 	const escalation = state?.askUserAvailable
 		? "Call `ask_user` with the packet below. Wait for the human's explicit answer before continuing the blocked work." +
-		  ` Include ${marker} in the question context, show all listed blockers, and offer Confirm or Cancel. Confirm means the listed blockers have been addressed.`
+		  ` Include ${marker} in the question context, show all listed blockers, and use the exact option labels [\"Confirm\", \"Cancel\"] with a single selection. Translate the question and context only. Confirm means the listed blockers have been addressed.`
 		: "`ask_user` is unavailable. Present the packet below in chat and wait for the human's explicit answer before continuing the blocked work. " +
 		  `When the listed blockers have been addressed, the human must start their reply with this exact line: Confirm ${marker}\nThey can give the resolution on subsequent lines.`;
 

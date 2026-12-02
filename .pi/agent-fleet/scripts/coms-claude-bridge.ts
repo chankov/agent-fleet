@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import {deliveryBinding, deliveryJournal, type DeliveryPeer} from '../../harnesses/lib/coms-delivery.ts';
 import { parseReview } from "../../harnesses/lib/coms-review.ts";
 import {sessionRootsFromEnv,projectForSession,executionRoot,targetEnvironment} from "../../harnesses/lib/workspace-context.ts";
 // .pi/agent-fleet/scripts/coms-claude-bridge.ts
@@ -40,6 +42,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+	COMS_DIR,
 	bindEndpoint,
 	ensureComsDirs,
 	isPromptEnvelope,
@@ -62,7 +65,7 @@ import {
 	type SenderIdentity,
 } from "./lib/coms-envelope.ts";
 import {
-	extractSentinelReply, extractPaneReview,
+	completionSentinel, extractSentinelReply, extractPaneReview,
 	formatPanePrompt,
 	idleWaitBudgetMs,
 	idleWaitDelayMs,
@@ -212,7 +215,7 @@ export function bridgeRegistryIdentity(reg: {
 	launchedArgv?: readonly string[] | null;
 }): ComsIdentity {
 	return {
-		session_id: reg.sessionId,
+		delivery_version: 1, session_id: reg.sessionId,
 		name: reg.name,
 		purpose: reg.purpose,
 		// A bridged pane is Claude Code by construction — there is no live ctx to
@@ -314,6 +317,12 @@ async function main(): Promise<void> {
 	});
  if(roots?.mode==='targeted')registryIdentity.targetId=roots.targetId;
 
+	// Only an explicitly resumed Claude session provides a stable route for an
+	// unclaimed input. An ordinary pane can recover a proven answer only.
+	const resumed = launch && flagValue(launch.argv, '--resume');
+	const session = resumed && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(resumed) ? resumed : undefined;
+	registryIdentity.delivery_binding = deliveryBinding('claude', id.cwd, JSON.stringify([project,session ?? paneId]), launch && flagValue(launch.argv, '--model') || 'claude-code', !!registryIdentity.read_only, !session);
+	const deliveries = deliveryJournal(COMS_DIR,project);
 	function registryEntry(): RegistryEntry {
 		return bridgeRegistryEntry(registryIdentity, {
 			now: nowIso(),
@@ -344,6 +353,22 @@ async function main(): Promise<void> {
 			if (isPromptEnvelope(env)) {
 				if (env.hops >= 5) {
 					writeNack(socket, env.msg_id, "hops exceeded");
+					return;
+				}
+				try {
+					if (env.delivery_version !== undefined || deliveries.known(env.msg_id)) {
+						const disposition = deliveries.admission(registryIdentity, env);
+						if (disposition === 'refused' || 'instruction' in env) {
+							writeNack(socket, env.msg_id, 'delivery contract mismatch');
+							return;
+						}
+						if (disposition === 'duplicate') {
+							writeAck(socket, env.msg_id);
+							return;
+						}
+					}
+				} catch {
+					writeNack(socket, env.msg_id, 'delivery journal unavailable');
 					return;
 				}
 				queue.push(env);
@@ -395,6 +420,7 @@ async function main(): Promise<void> {
 	const keepalive = setInterval(() => {
 		try {
 			writeRegistryAtomic(registryEntry(), project);
+			recoverHook();
 		} catch { /* best-effort */ }
 		void reportPresence();
 		// Keep the ping cache warm between turns, so an idle pane is reported as
@@ -411,7 +437,9 @@ async function main(): Promise<void> {
 		if (!item) return;
 		const env = item.envelope;
 		try {
-   await respondToClaudePrompt(env, id, () => driveClaude(env, drivePorts), sendEnvelope);
+			await respondToClaudePrompt(env, id, () => driveClaude(env, drivePorts), sendEnvelope, console.error, {journal:deliveries, peer:registryIdentity});
+		} catch {
+			console.error('Delivery journal unavailable for ' + env.msg_id);
 		} finally {
 			queue.done();
 			void reportPresence();
@@ -441,6 +469,12 @@ async function main(): Promise<void> {
   sendText: text => herdr.paneSendText(paneId, text),
   sendEnter: () => herdr.paneSendKeys(paneId, ["enter"]), log: console.error,
  };
+
+	function recoverHook() {
+		const record = drivePorts.readHook();
+		if (record) recoverClaudeDelivery(deliveries, registryIdentity, record.raw, session);
+	}
+	recoverHook();
 
 	// ── shutdown ──
 	let shuttingDown = false;
@@ -479,14 +513,54 @@ export interface ClaudeDrivePorts {
 
 // The same emission path is used by the serial production pump and local tests.
 export async function respondToClaudePrompt(env: PromptEnvelope, identity: SenderIdentity,
- drive: () => Promise<string>, send: typeof sendEnvelope, log: (text: string) => void = console.error): Promise<void> {
- try { await send(env.sender_endpoint, makeResponseEnvelope(identity, env.msg_id, await drive())); }
- catch (err) {
-  const message = err instanceof Error ? err.message : String(err);
-  if (isReplyPendingError(err)) log(`coms-claude-bridge: ${env.msg_id} remains pending: ${message}`);
-  else { try { await send(env.sender_endpoint, makeResponseEnvelope(identity, env.msg_id, null, message)); }
-   catch { log(`coms-claude-bridge: could not deliver error for ${env.msg_id}: ${message}`); } }
- }
+ drive: () => Promise<string>, send: typeof sendEnvelope, log: (text: string) => void = console.error,
+ delivery?: {journal:ReturnType<typeof deliveryJournal>;peer:DeliveryPeer}): Promise<void> {
+	const journaled = env.delivery_version !== undefined;
+	if (journaled && (!delivery || delivery.journal.claim(delivery.peer, env) !== 'claimed')) return;
+	let response: unknown = null;
+	let error: string | null = null;
+	try {
+		response = await drive();
+		if (journaled && env.review_protocol === 'v1') {
+			const frame = parseReview(response, env.msg_id);
+			if (!frame.report) throw new ReplyPendingError('no correlated final review');
+			response = frame.report;
+		}
+	} catch (failure) {
+		const message = failure instanceof Error ? failure.message : String(failure);
+		if (isReplyPendingError(failure)) {
+			log(`coms-claude-bridge: ${env.msg_id} remains pending: ${message}`);
+			return;
+		}
+		error = message;
+	}
+	if (journaled && !delivery!.journal.finish(delivery!.peer, env.msg_id, {response, error})) return;
+	try {
+		await send(env.sender_endpoint, makeResponseEnvelope(identity, env.msg_id, response, error));
+	} catch {
+		log(`coms-claude-bridge: could not notify sender for ${env.msg_id}`);
+	}
+}
+
+// A receipt carries the message ID and a digest of the exact immutable wire
+// record. A pane name, an old untagged answer or a review verdict alone cannot
+// claim another delivery. Only the original external turn received this footer.
+function completionKey(env:PromptEnvelope) {
+	return env.delivery_binding ? env.msg_id + '.' + createHash('sha256').update(JSON.stringify(env)).digest('hex') : env.msg_id;
+}
+
+export function recoverClaudeDelivery(records:ReturnType<typeof deliveryJournal>, peer:DeliveryPeer, raw:string, expectedSession?:string) {
+	const hook = parseHookRecord(raw);
+	if (!hook || (expectedSession && hook.session_id !== expectedSession)) return false;
+	const lines = hook.text.trimEnd().split(/\r?\n/);
+	const marker = lines.pop();
+	const id = marker?.match(/^<<COMS_DONE:([A-Z0-9]+)\.[a-f0-9]{64}>>$/)?.[1];
+	if (!id) return false;
+	const wire = records.claimedMessage(peer,id) as PromptEnvelope | undefined;
+	if (!wire || marker !== completionSentinel(completionKey(wire))) return false;
+	const text = lines.join('\n').trimEnd();
+	const response = wire.review_protocol === 'v1' ? parseReview(text,id).report : text;
+	return !!response?.trim() && records.finishRecovered(peer,wire,{response,error:null});
 }
 
 class AmbiguousReviewWrapError extends Error {}
@@ -496,7 +570,9 @@ export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Pro
  const now = d.now ?? Date.now;
  const sleep = d.sleep ?? (async (ms: number) => { await new Promise(r => setTimeout(r, ms)); });
  const requestBoundary = `<<COMS_REQUEST:${env.msg_id}:${ulid()}>>`;
-		const sentinelMode = !d.hookSeen();
+		const markerId = completionKey(env);
+		const taggedHook = !!env.delivery_binding || (env.delivery_version === 1 && env.review_protocol !== "v1");
+		const sentinelMode = taggedHook || !d.hookSeen();
 		// The caller's declared deadline wins over the bridge default (clamped).
 		// One absolute deadline covers BOTH idle waiting and the reply; otherwise a
 		// two-minute busy wait silently extends the caller's budget.
@@ -524,7 +600,7 @@ export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Pro
 		// Snapshot immediately before submission, not before a potentially long busy wait.
 		const hookMtimeBefore = d.readHook()?.mtime ?? 0;
 		try {
-			await d.sendText(formatPanePrompt(env, sentinelMode, requestBoundary));
+			await d.sendText(formatPanePrompt({...env, msg_id: markerId}, sentinelMode, requestBoundary));
 			await sleep(ENTER_DELAY_MS);
 			await d.sendEnter();
 
@@ -557,7 +633,12 @@ export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Pro
 						const rec = parseHookRecord(hook.raw);
 						if (rec) {
 							d.markHookSeen();
-							const result = checkReply(rec.text);
+							let text = rec.text;
+							if (taggedHook) {
+								const lines = text.trimEnd().split(/\r?\n/);
+								text = lines.pop() === completionSentinel(markerId) ? lines.join("\n").trimEnd() : "";
+							}
+							const result = text ? checkReply(text) : undefined;
 							if (result !== undefined) return result;
 						}
 					}
@@ -569,8 +650,8 @@ export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Pro
 				if (sentinelMode && sawWorking && (status === "done" || status === "idle")) {
 					const text = await d.readPane();
 					const reply = env.review_protocol === "v1"
-						? extractPaneReview(text, env.msg_id, requestBoundary)
-						: extractSentinelReply(text, env.msg_id, requestBoundary);
+						? extractPaneReview(text, markerId, requestBoundary)
+						: extractSentinelReply(text, markerId, requestBoundary);
 					if (reply) {
 						const result = checkReply(reply, true);
 						if (result !== undefined) return result;

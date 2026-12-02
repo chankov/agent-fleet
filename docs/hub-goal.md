@@ -177,9 +177,20 @@ The operator cannot activate, resume, clear or complete a goal.
 - Your input resets the no-progress count.
 - No model tool starts a new task: `set_risk_scope` classifies the current one, and only a new goal the human confirms starts another.
 
+## Under a Durable Hub
+
+A Durable Hub runs the operator's turn in its own host process, so Pi itself never reports a turn there. The goal follows the Durable request instead:
+
+- One Durable request is one turn. When its receipt arrives, the goal is evaluated exactly as after a Legacy turn, and the follow-up is submitted as the next request.
+- A follow-up that the goal drops (the goal was paused or replaced meanwhile) never reaches the Durable host.
+- Cancelling the request (`/hub-cancel`) pauses the goal, as Esc does on Legacy.
+- Durable owns recovery. A request that ends with an unknown effect pauses the goal and is never repeated; inspect it, close it with `/hub-reconcile <requestId>`, then `/af-goal resume`.
+- You cannot move in the session tree while a request is in flight.
+- The Durable operator declares risk with `set_risk_scope(risk, reason)`; it cannot change the task's scope.
+
 ## Where it shows
 
-- **Under the prompt.** The checklist sits above the agent strip, within the same third of the terminal:
+- **Under the prompt.** The checklist sits above the operator line and the agent strip, within the same third of the terminal:
   - it never takes keys;
   - proven rows fold first when space is short;
   - the header keeps `◎ goal N/M`;

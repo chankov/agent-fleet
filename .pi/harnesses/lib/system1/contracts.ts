@@ -57,6 +57,8 @@ export interface EvaluateRequest {
   timeoutMs?: number;
   signal?: AbortSignal;
   requiredCapabilities?: readonly Capability[];
+  /** Local export checks authorize one physical send only. */
+  retry?: false;
 }
 
 export interface ProviderEvaluateRequest extends EvaluateRequest {
