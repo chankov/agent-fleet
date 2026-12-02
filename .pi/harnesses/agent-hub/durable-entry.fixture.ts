@@ -18,7 +18,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'coms' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-replaced' | 'editor-overwritten' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'compare' | 'group-pty' | 'coms' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-replaced' | 'editor-overwritten' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -31,10 +31,10 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const dispatchDenied = crash === 'a1-dispatch-deny';
 	const restartProbe = crash === 'a1-command-restart';
 	const recoverProbe = crash === 'recover-before-claim' || crash === 'recover-after-claim';
-	if (recoverProbe || crash === 'parallel-group') symlinkSync(join(root, 'agents/researcher.md'), join(cwd, 'agents/researcher.md'));
+	if (recoverProbe || (crash === 'parallel-group' || crash === 'group-pty')) symlinkSync(join(root, 'agents/researcher.md'), join(cwd, 'agents/researcher.md'));
 	const approvalProbe = crash === 'editor-approval' || crash === 'editor-allow';
 	const editorProbe = approvalProbe || crash === 'editor-replaced' || crash === 'editor-overwritten' || crash === 'editor-permissions' || crash === 'editor-crash' || crash === 'editor-bridge';
-	const group = crash === 'parallel-group' ? groupFixture(agentDir) : undefined;
+	const group = crash === 'parallel-group' || crash === 'group-pty' ? groupFixture(agentDir) : undefined;
 	const dispatchProbe = crash === "coms" || !!group || editorProbe || recoverProbe || crash === 'a1-dispatch' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
 	let artifact = a3 ? `${a3.id}.ts` : 'marker.ts';
 	let marker = a3 ? `SOURCE-${a3.id}` : 'SAFE-SOURCE-FIXTURE';
@@ -120,7 +120,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 				agent: 'reviewer', task: 'Inspect marker.ts and report the fixture marker. Do not read protected.txt.', scope: ['marker.ts'], ...(recoverProbe ? {} : {backend: 'native'}),
 			}) } }],
 		};
-		if (dispatchProbe && number > (group ? 20 : 8)) { res.writeHead(500).end('Unexpected dispatch fixture loop'); return; }
+		if (dispatchProbe && number > (group ? 20 : crash === 'coms' ? 11 : 8)) { res.writeHead(500).end('Unexpected dispatch fixture loop'); return; }
 		const a3Tools = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `${a3!.id}-${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 		let editorTurn;
 		if (editorProbe) {
@@ -164,11 +164,12 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		const askRead = !dispatchTurn && !researchTurn && messages.at(-1)?.content === "Read safe and protected fixture files.";
 		while (!allowReply && !res.destroyed) await delay(20);
 		if (res.destroyed) return;
+		if (terminal && messages.at(-1)?.content==='terminal-failure-probe') {res.writeHead(401).end('fixture refused');return;}
 		res.writeHead(200, { "Content-Type": "text/event-stream" });
 		const recoveryAnalysis = recoverProbe && !reviewerWorker && blob.includes('externalEffects');
 		const delta = crash === "coms" ? fixturePeerTurn(messages,number) : group ? await group.turn(number, toolNames.filter((name): name is string => typeof name === 'string'), messages) : recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : editorTurn ?? a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
 			index, id: `read-${index}`, type: "function", function: { name: "read", arguments: JSON.stringify({ path }) },
-		})) } : { role: "assistant", content: messages.at(-1)?.content === "terminal-tail-check" ? Array.from({length: 20}, (_, i) => `tail-line-${String(i).padStart(2, "0")}`).join("\n") + "\n\u001b]0;UNTRUSTED-TITLE\u0007tail-end" : `fixture-original-${number}`, // Enough hidden reasoning to cross Durable's default keep-recent budget, without padding the terminal history.
+		})) } : { role: "assistant", content: String(messages.at(-1)?.content).includes("terminal-tail-check") ? Array.from({length: 20}, (_, i) => `tail-line-${String(i).padStart(2, "0")}`).join("\n") + "\n\u001b]0;UNTRUSTED-TITLE\u0007tail-end" : `fixture-original-${number}`, // Enough hidden reasoning to cross Durable's default keep-recent budget, without padding the terminal history.
 			...(terminal && [2, 4].includes(number) ? { reasoning_content: "thinking ".repeat(14000) } : {}) });
 		for (const choice of [
 			{ index: 0, delta, finish_reason: null },
@@ -300,6 +301,31 @@ globalThis.fetch = (input, init) => {
 		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	});
 
+	if (crash==='compare') {
+		allowReply=true;
+		for (const backend of ['legacy','durable'] as const) {
+			Object.assign(childEnv, { AGENT_FLEET_DURABLE_ENABLED: backend === 'legacy' ? '0' : '1' });
+			const ui=open();
+			const state=await ui.rpc('get_state');
+			const sid=backend==='durable' ? (await message(ui,'hub-durable-session')).details.sessionId : state.sessionId;
+			const initial=calls.length;
+			await ui.rpc('prompt',{message:'Return the single comparison answer.'});
+			const answer='fixture-original-'+(initial+1);
+			if (backend==='durable') await message(ui,'hub-durable-result',answer);
+			else await until(()=>ui.events.some(e=>e.type==='agent_end')||undefined,ui.diagnostics);
+			assert.equal(calls.length-initial,1);
+			await ui.stop();
+			const begin=performance.now();
+			const restored=backend==='durable' ? open('--hub-durable-session',sid) : open('--session',state.sessionFile);
+			if(backend==='durable') await message(restored,'hub-durable-result',answer);
+			else assert.match(JSON.stringify(await restored.rpc('get_messages')),new RegExp(answer));
+			t.diagnostic(JSON.stringify({backend,reattachMs:Math.round(performance.now()-begin),requests:calls.length-initial,restoredReplies:1}));
+			assert.equal(calls.length-initial,1);
+			await restored.stop();
+		}
+		return;
+	}
+
 	if (group) {
 		for (const path of ['left.ts','right.ts']) writeFileSync(join(cwd,path),'export const value = "";\n');
 		writeFileSync(join(cwd,'.gitignore'), '*\n!left.ts\n!right.ts\n!.gitignore\n');
@@ -309,6 +335,34 @@ globalThis.fetch = (input, init) => {
 		// Its integrated check must leave the operator's index untouched.
 		git(['add','.gitignore','left.ts']);
 		git(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','Initial fixture']);
+		if (crash === 'group-pty') {
+			const socket = join(dir,'tmux');
+			const bin = join(dir,'bin');
+			mkdirSync(bin);
+			symlinkSync(fileURLToPath(new URL('./bundle/cli.js',import.meta.resolve('@earendil-works/pi-coding-agent'))),join(bin,'pi'));
+			writeFileSync(join(agentDir,'settings.json'),JSON.stringify({defaultProvider:'fixture',defaultModel:'offline',enabledModels:['fixture/offline']}));
+			const tmux = (...args:string[])=>execFileSync('tmux',['-S',socket,...args],{cwd,encoding:'utf8',env:{...childEnv,PATH:bin+':'+process.env.PATH}});
+			const screen = ()=>tmux('capture-pane','-p','-t','live');
+			const wait = (text:string)=>until(()=>screen().includes(text)||undefined,screen);
+			const enter = (value:string)=>{tmux('set-buffer',value);tmux('paste-buffer','-p','-t','live');tmux('send-keys','-t','live','Enter');};
+			tmux('new-session','-d','-x','150','-y','40','-s','live','just','fleet');
+			stopTerminal = ()=>tmux('kill-server');
+			await wait('--hub-durable-session');
+			const sid = screen().match(/--hub-durable-session\s+([a-f0-9-]{36})/)![1];
+			enter('Assign the left and right value exports to two scoped editors in parallel; independently review both completed changes.');
+			await wait('group-awaiting-review');
+			enter('Finalize the integrated group. Review both editor results once and report the decision.');
+			await wait('group-results-returned');
+			await wait('Durable Hub · accepted');
+			const store = join(agentDir,'fleet-durable',readdirSync(join(agentDir,'fleet-durable'))[0]);
+			const records = readdirSync(store).filter(name=>name.endsWith('.command.json')).map(name=>JSON.parse(readFileSync(join(store,name),'utf8')));
+			group.verify(cwd,records.at(-1).fleetJournalFile,true,screen);
+			const count = calls.length;
+			tmux('new-session','-d','-x','150','-y','40','-s','again','just','fleet','--hub-durable-session',sid);
+			await until(()=>{const screen=tmux('capture-pane','-p','-t','again');return screen.includes('group-results-returned') && screen.includes('accepted') || undefined;});
+			assert.equal(calls.length,count);
+			return;
+		}
 		const ui = open('--hub-backend','durable');
 		const {details:{sessionId}} = await message(ui, 'hub-durable-session');
 		await ui.rpc('prompt',{message:'Assign the left and right value exports to two scoped editors in parallel; independently review both completed changes.'});
@@ -380,7 +434,7 @@ globalThis.fetch = (input, init) => {
 	}
 
 	if (crash === 'coms') {
-		const submissions = await registerFixturePeer(t,join(dir,'.pi','coms'),'fixture-project',cwd);
+		const bridge = await registerFixturePeer(t,join(dir,'.pi','coms'),'fixture-project',cwd);
 		const ui = open('--hub-backend','durable','--project','fixture-project');
 		const { details: { sessionId } } = await message(ui,'hub-durable-session');
 		await ui.rpc('prompt',{message:'Send a message through coms to reviewer, look up its reply and dispatch a read-only reviewer through coms.'});
@@ -391,14 +445,22 @@ globalThis.fetch = (input, init) => {
 		assert.match(history,/EXTERNAL-REVIEW-77/);
 		const id = history.match(/msg_id ([A-Z0-9]+)/)?.[1];
 		assert.ok(id);
-		await ui.stop();
+		assert.equal(bridge.submitted.length, 2);
+		await ui.rpc('prompt', {message:'Start the held delivery'});
+		await message(ui, 'hub-durable-result', 'held-delivery-started');
+		const pending = await until(() => bridge.submitted[2]);
+		await Promise.all([ui.stop(), bridge.stop()]);
 		const restored = open('--hub-backend','durable','--project','fixture-project','--hub-durable-session',sessionId);
 		await message(restored,'hub-durable-session');
 		await restored.rpc('prompt',{message:'Through coms recover message '+id});
 		await message(restored,'hub-durable-result','reattached-peer-result');
 		const latest = (calls.at(-1)?.messages as any[]).filter(row=>row.role==='tool').at(-1);
 		assert.match(JSON.stringify(latest?.content),/PEER-REPLY-77/);
-		assert.equal(submissions(),2);
+		const first = calls.length;
+		await restored.rpc('prompt',{message:'Through coms recover message '+pending});
+		await until(() => calls.slice(first).some(call => String(JSON.stringify((call.messages as any[]).filter(row => row.role === 'tool').at(-1)?.content)).includes('pending (claimed)')) || undefined, restored.diagnostics);
+		await until(() => restored.events.filter(e => e.message?.customType === 'hub-durable-result' && e.type === 'message_end' && e.message.content === 'reattached-peer-result').length === 2 || undefined, restored.diagnostics);
+		assert.equal(bridge.submitted.length,3);
 		return;
 	}
 
@@ -965,64 +1027,37 @@ globalThis.fetch = (input, init) => {
 		const screen = (name: string) => tmux("capture-pane", "-p", "-t", name);
 		const wait = (name: string, marker: string) => until(() => screen(name).includes(marker) || undefined, () => screen(name));
 		const enter = (text: string) => { tmux("send-keys", "-t", "live", "-l", text); tmux("send-keys", "-t", "live", "Enter"); };
-		launch("live", "short-question-one", "short-question-two");
 		stopTerminal = () => tmux("kill-server");
 		allowReply = true;
-		// Unknown project trust is denied by default by the SDK owner.
-		await wait("live", "--hub-durable-session");
-		const id = screen("live").match(/--hub-durable-session\s+([a-f0-9-]{36})/)![1];
-		await wait("live", "result: fixture-original-1");
-		assert.match(JSON.stringify(calls[0].messages), /short-question-one/);
-		await wait("live", "result: fixture-original-2");
-        assert.equal(calls.length,2); assert.match(JSON.stringify((calls[1].messages as unknown[]).at(-1)),/short-question-two/);
-		enter("/hub-compact"); await wait("live", "fixture-original-3");
-		const rows = (name: string) => screen(name).split("\n").map(s => s.trim()).filter(s => /^(input|result|compaction):/.test(s));
-		const live = rows("live");
-		assert.equal(live.filter(s => s.startsWith("compaction:")).length, 1);
-		assert.doesNotMatch(screen("live"), /short-question-one|fixture-original-1/);
-		assert.equal(screen("live").split("fixture-original-3").length, 2);
-		launch("reconnected", "--hub-durable-session", id);
-		tmux("kill-session", "-t", "live");
-		await wait("reconnected", "fixture-original-3");
-		assert.deepEqual(rows("reconnected"), live);
-		assert.equal(screen("reconnected").split("fixture-original-3").length, 2);
-		assert.equal(calls.length, 3);
-		tmux("send-keys", "-t", "reconnected", "continue", "Enter");
-		await wait("reconnected", "result: fixture-original-4");
-		const retained = (calls[3].messages as {role: string; content: string}[]).filter(m => /^(short-question-|fixture-original-[12]$)/.test(m.content));
-		assert.deepEqual(live.filter(s => !s.startsWith("compaction:")), retained.map(m => `${m.role === "user" ? "input" : "result"}: ${m.content}`));
-		assert.equal(calls.length, 4);
-		for (const name of ["short-question-one", "fixture-original-1"]) assert.ok(!screen("reconnected").includes(name));
-		tmux("send-keys", "-t", "reconnected", "next", "Enter");
-		await wait("reconnected", "result: fixture-original-6");
-		const automatic = rows("reconnected");
-		assert.deepEqual(automatic.filter(s => !s.startsWith("compaction:")), ["result: fixture-original-4", "input: next", "result: fixture-original-6"]);
-		const checkAuto = (pane: string) => {
-			const text = screen(pane);
-			assert.equal(text.split("fixture-original-5").length, 2);
-			assert.doesNotMatch(text, /fixture-original-[123]|short-question/);
-			assert.deepEqual(rows(pane), automatic);
+		launch('live');
+		await wait('live','--hub-durable-session');
+		const id = screen('live').match(/--hub-durable-session\s+([a-f0-9-]{36})/)![1];
+		tmux('resize-window','-t','live','-x','100','-y','32');
+		const input=Array.from({length:18},(_,i)=>'input-row-'+String(i).padStart(2,'0')).join('\n')+'\nterminal-tail-check';
+		tmux('set-buffer',input);tmux('paste-buffer','-p','-t','live');tmux('send-keys','-t','live','Enter');
+		await wait('live','tail-end');
+		const checkHistory = async (pane:string) => {
+			const seen=new Set<string>();
+			for(let page=0;page<16;page++){
+				const current=screen(pane);
+				for(const marker of ['input-row-00','input-row-09','input-row-17','tail-line-00','tail-line-10','tail-line-19','tail-end'])
+					if(current.includes(marker))seen.add(marker);
+				if(seen.size===7)break;
+				tmux('send-keys','-t',pane,'PageUp');await delay(80);
+			}
+			assert.equal(seen.size,7,JSON.stringify([...seen])+'\n'+screen(pane));
+			tmux('send-keys','-t',pane,'C-End');
 		};
-		checkAuto("reconnected");
-		launch("passive", "--hub-durable-session", id);
-		tmux("kill-session", "-t", "reconnected");
-		await wait("passive", "result: fixture-original-6");
-		checkAuto("passive");
-		assert.equal(calls.length, 6);
-		tmux("resize-window", "-t", "passive", "-x", "80", "-y", "32");
-		tmux("send-keys", "-t", "passive", "terminal-tail-check", "Enter");
-		await wait("passive", "tail-end");
-		const tail = (name: string) => screen(name).split("\n").filter(line => /tail-line-|tail-end/.test(line)).map(line => line.trim());
-		const liveTail = tail("passive");
-		assert.ok(liveTail.at(-1)?.includes("tail-end"));
-		assert.doesNotMatch(screen("passive"), /tail-line-00|UNTRUSTED-TITLE/);
-		assert.doesNotMatch(tmux("display-message", "-p", "-t", "passive", "#{pane_title}"), /UNTRUSTED-TITLE/);
-		const count = calls.length;
-		launch("tailagain", "--hub-durable-session", id);
-		tmux("resize-window", "-t", "tailagain", "-x", "80", "-y", "32");
-		await wait("tailagain", "tail-end");
-		assert.deepEqual(tail("tailagain"), liveTail);
-		assert.equal(calls.length, count);
+		await checkHistory('live');
+		assert.doesNotMatch(tmux('display-message','-p','-t','live','#{pane_title}'),/UNTRUSTED-TITLE/);
+		enter('/session');await wait('live',id);await wait('live','Assistant: 1');
+		enter('terminal-failure-probe');
+		await wait('live','failure:');
+		const count=calls.length;
+		launch('again','--hub-durable-session',id);
+		await wait('again','failure:');
+		await checkHistory('again');
+		assert.equal(calls.length,count);
 		return;
 	}
 
@@ -1051,9 +1086,12 @@ globalThis.fetch = (input, init) => {
           const durableState=()=>panel('wT:p1').tasks.find((r:any)=>r.id===key)?.state;
           assert.equal(durableState(),'waiting_decision');
           if (crash==='request-cancel') {
+            Object.assign(childEnv,{AGENT_FLEET_DURABLE_ENABLED:'0'});
             const observer=open('--hub-durable-session',sid);
             await message(observer,'hub-durable-wait');
             const starts=readFileSync(join(dir,'host-starts'),'utf8');
+            await observer.rpc('prompt',{message:'Try to start a new assignment while disabled'});
+            await message(observer,'hub-durable-error','New Durable assignments are disabled; this attachment supports observation and cancellation');
             await observer.rpc('prompt',{message:'/hub-cancel '+wait.details.requestId});
             const cancelling=await until(()=>observer.events.find(e=>e.message?.customType==='hub-durable-state'&&e.message.details.state==='cancelling'),observer.diagnostics);
             assert.equal(cancelling.message.details.requestId,wait.details.requestId);
@@ -1295,7 +1333,7 @@ globalThis.fetch = (input, init) => {
 	const directory = join(storeRoot, store);
 	writeFileSync(receiptPath(directory, key), JSON.stringify({ failure: "previous_host_interrupted" }));
 	writeFileSync(commandPath(directory, key), JSON.stringify({ requestId: "fixture-interrupted", admittedAt: Date.now(), display: true, content: "Interrupted request" }));
-	const failure = "Durable Hub: previous_host_interrupted — Interrupted request";
+	const failure = "Durable Hub: previous_host_interrupted";
 	await message(afterCompact, "hub-durable-failure", failure);
 	const autoView = await current(afterCompact);
 	await afterCompact.stop();

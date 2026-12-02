@@ -1,3 +1,7 @@
+import {durableSessionStats} from './durable-session-stats.ts';
+import type {SessionStats} from '@earendil-works/pi-coding-agent';
+import type {UsageState} from '@earendil-works/pi-durable';
+import {checkStoreDefinition,checkConversationSchema} from './durable-format.ts';
 import {decisionScope} from '../lib/durable-decision-scope.ts';
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -47,26 +51,21 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		return !bound || (current?.taskId === bound.taskId && current.inputRevision === bound.inputRevision);
 	};
 	const stateLabels: Record<DurableState, string> = { running: "running", waiting_decision: "awaiting decision", cancelling: "cancelling", stopped: "stopped", effect_unknown: "effect unknown", accepted: "accepted" };
+	let usage: UsageState | undefined;
 	let totalTokens: number | undefined;
+	let displayedStatus: string | undefined;
 	const unknownEffects = new Set<string>();
 	const waits = new Set<string>();
 	const shownAdmissions = new Set<string>();
 	const shownInputs = new Set<string>();
-	// Pi's terminal transcript is append-only. Own one replaceable widget for
-	// durable conversation rows; keep operational messages in the transcript.
-	let view: string[] = [];
+	// Pi's native transcript wraps full messages and owns scrollback.
 	const show = (customType: string, content: string, details?: unknown) => {
-		
-        if ((ctx?.mode === "print" || ctx?.mode === "json") && ["hub-durable-error","hub-durable-failure"].includes(customType)) { console.error(content); process.exitCode=1; }
-		if (ctx?.mode === "tui" && ["hub-durable-input", "hub-durable-result", "hub-durable-compaction", "hub-durable-failure"].includes(customType)) {
-			const lines = stripTerminalSequences(content).split("\n");
-			for (const [i, line] of lines.entries()) {
-				view.push(`${i ? "  │ " : `${customType.slice("hub-durable-".length)}: `}${replaceControlCharacters(line)}`);
-				if (view.length > 8) view.shift();
-			}
-			const tail = [...view];
-			ctx.ui.setWidget("hub-durable-history", () => ({ render: width => tail.map(line => truncateToWidth(line, width)), invalidate() {} }));
-			return;
+		if ((ctx?.mode === "print" || ctx?.mode === "json") && ["hub-durable-error","hub-durable-failure"].includes(customType)) { console.error(content); process.exitCode=1; }
+		if (ctx?.mode === 'tui') {
+			if (customType === 'hub-durable-admission' || customType === 'hub-durable-binding') return;
+			if (customType === 'hub-durable-state' && (details as {state:string}).state !== 'accepted') return;
+			content = stripTerminalSequences(content).split('\n').map(replaceControlCharacters).join('\n');
+			if (customType !== 'hub-durable-error') content = customType.slice('hub-durable-'.length) + ': ' + content;
 		}
 		pi.sendMessage({ customType, content, details, display: true }, { triggerTurn: false });
 	};
@@ -103,8 +102,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		if (projection && projection.head !== shownHead) {
 			// A live Pi transcript needs an actual context boundary, not another summary message.
 			if (ctx?.mode === "tui") {
-				view = [];
-				shown.clear(); shownInputs.clear();
+				// Existing transcript entries remain scrollable across a compaction.
 			} else if (shownInputs.size || shown.size) {
 				pendingProjection = projection;
 				cutting = true;
@@ -124,7 +122,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		}
 		// Legacy summaries have no membership IDs: never infer retention from text.
 		const legacyCut = [...records].reverse().find(r => r.result && "summary" in r.result && !r.result.projection);
-		if (projection) records.sort((a, b) => {
+		if (projection && ctx?.mode !== "tui") records.sort((a, b) => {
 			const position = (r: typeof a) => r.result && "text" in r.result ? r.result.answerEntry ?? -Infinity : Infinity;
 			return position(a) - position(b);
 		});
@@ -150,9 +148,9 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			if (shown.has(key)) continue;
 			const failure = result && "failure" in result;
 			const legacy = result && "text" in result && result.inputEntry === undefined && result.answerEntry === undefined;
-			if (!failure && (!projection || legacy) && legacyCut && command.admittedAt < legacyCut.command.admittedAt) continue;
-			const inputVisible = !projection || legacy || (result && "inputEntry" in result && retained.has(result.inputEntry!));
-			const answerVisible = !projection || legacy || (result && "answerEntry" in result && retained.has(result.answerEntry!));
+			if (ctx?.mode !== "tui" && !failure && (!projection || legacy) && legacyCut && command.admittedAt < legacyCut.command.admittedAt) continue;
+			const inputVisible = ctx?.mode === "tui" || !projection || legacy || (result && "inputEntry" in result && retained.has(result.inputEntry!));
+			const answerVisible = ctx?.mode === "tui" || !projection || legacy || (result && "answerEntry" in result && retained.has(result.answerEntry!));
 			if (!shownInputs.has(key) && command.display && inputVisible) {
 				shownInputs.add(key);
 				const text = typeof command.content === "string" ? command.content : command.content.map(block => block.type === "text" ? block.text : "[image attachment]").join("\n");
@@ -178,13 +176,22 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
                 continue;
             }
 			shown.add(key);
-			if (result.conversationUsage) totalTokens = Math.max(totalTokens ?? 0, Object.values(result.conversationUsage.models).reduce((sum, usage) => sum + usage.totalTokens, 0));
+			if (result.conversationUsage) {
+				const total = Object.values(result.conversationUsage.models).reduce((sum, value) => sum + value.totalTokens,0);
+				if (total >= (totalTokens ?? 0)) { usage=result.conversationUsage; totalTokens=total; }
+			}
 			// Failures are operational receipts, not conversation turns; compaction
 			// must never hide an interrupted or unanswered submission.
 			if (!answerVisible && !("failure" in result)) continue;
-			show(failure ? "hub-durable-failure" : command.compact ? "hub-durable-compaction" : "hub-durable-result", "failure" in result ? `Durable Hub: ${result.failure}${command.display ? ` — ${typeof command.content === "string" ? command.content : "[attachment]"}` : ""}` : "summary" in result ? result.summary : result.text, result);
+			show(failure ? "hub-durable-failure" : command.compact ? "hub-durable-compaction" : "hub-durable-result", "failure" in result ? `Durable Hub: ${result.failure}` : "summary" in result ? result.summary : result.text, result);
 		}
-		ctx?.ui.setStatus("hub-durable", `Durable Hub${[...counts].map(([state, n]) => ` · ${n} ${stateLabels[state]}`).join("")}${totalTokens === undefined ? "" : ` · ${totalTokens} model tokens`}`);
+		const status = `Durable Hub${[...counts].map(([state, n]) => ` · ${n} ${stateLabels[state]}`).join("")}${totalTokens === undefined ? "" : ` · ${totalTokens} model tokens`}`;
+		if (status !== displayedStatus) {
+			displayedStatus = status;
+			ctx?.ui.setStatus("hub-durable",status);
+			if(ctx?.mode==='tui') ctx.ui.setWidget("hub-durable-state",()=>({render:(width:number)=>[truncateToWidth(status,width)],invalidate(){}}));
+		}
+
 	}
 
 	pi.registerCommand('hub-cancel-decision',{description:'Cancel a pending Durable guard decision by its exact ID',handler:async (id)=>{
@@ -215,13 +222,13 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		cache.clear();
 		projected.clear();
 		lastSubmission = undefined;
-		view = [];
-		if (next.mode === "tui") next.ui.setWidget("hub-durable-history", undefined);
+
+
 		cutting = false; pendingProjection = undefined; shownHead = undefined;
 		shown.clear();
 		shownInputs.clear();
 		waits.clear(); shownAdmissions.clear(); unknownEffects.clear();
-		totalTokens = undefined;
+		totalTokens = undefined; usage = undefined; displayedStatus = undefined;
 		const attachment = usedAttachment ? undefined : pi.getFlag("hub-durable-session");
 		usedAttachment = true;
 		const id = attachment ?? next.sessionManager.getSessionId();
@@ -232,6 +239,8 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		privateDirectory(root);
 		if (attachment && !existsSync(candidate)) throw Error("Durable Hub session not found for this worktree and project");
 		privateDirectory(candidate);
+		checkStoreDefinition(candidate);
+		if (attachment) checkConversationSchema(candidate);
 		dir = candidate;
 		roleSession = Object.freeze({ agentDirectory, project, hubSession: id });
 		show("hub-durable-session", `Durable Hub · ${grant ? "read via attached Fleet session" : "direct prompts only; tools disabled"}. Compact with /hub-compact; stop a request with /hub-cancel <requestId>. Reattach with --hub-durable-session ${id}.`, { sessionId: id });
@@ -305,7 +314,9 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	});
 
 	async function submit(content: HubDurableCommand["content"], requestId: string = randomUUID(), display = true, compact?: HubDurableCommand["compact"]) {
+		if (process.env.AGENT_FLEET_DURABLE_ENABLED === '0') throw Error('New Durable assignments are disabled; this attachment supports observation and cancellation');
 		const directory = dir;
+		if (directory) checkStoreDefinition(directory);
 		if (!directory || !ctx?.model) throw Error("Durable Hub requires an attached session and selected model");
 		const attached = ctx;
 		const session = roleSession;
@@ -445,7 +456,17 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	}
 
 	function report(error: unknown) {
-		show("hub-durable-error", error instanceof Error ? error.message : "Durable Hub submission failed");
+		// Storage and provider exceptions can contain paths, payloads or credentials.
+		const diagnostic = error instanceof Error ? error.message : "";
+		const known = new Set([
+			"New Durable assignments are disabled; this attachment supports observation and cancellation",
+			"Previous Durable input has no receipt; not starting the next input.",
+			"Durable Hub requires an attached session and selected model", "Durable Hub attachment changed during admission",
+			"Durable admission already reserved; not replaying", "Missing Fleet journal writer",
+			"Durable Fleet journal binding could not be read back", "Durable Hub command key conflicts with recorded input",
+			"Unsupported Durable store or tool definition", "Invalid Durable store permissions",
+		]);
+		show("hub-durable-error", known.has(diagnostic) ? diagnostic : "Durable Hub submission failed");
 	}
 
 	const api = new Proxy(pi, {
@@ -464,7 +485,8 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	});
 	let tuiTail: Promise<void> = Promise.resolve();
     let previousTuiReceipt: string | undefined;
-	return { api, get comsOwner() { return roleSession && JSON.stringify([roleSession.agentDirectory, roleSession.hubSession]); }, async withRoleCommand<T>(next: ExtensionContext, ingress: NonNullable<DurableLocalRoleContext['ingress']>, input: string, run: (read: ReturnType<SubmissionReadFactory>, owner: DurableLocalRoleCall) => Promise<T>): Promise<T> {
+	return { api, stats: (base: SessionStats) => dir && roleSession ? durableSessionStats(base, dir, roleSession.hubSession, usage) : base, get comsOwner() { return roleSession && JSON.stringify([roleSession.agentDirectory, roleSession.hubSession]); }, async withRoleCommand<T>(next: ExtensionContext, ingress: NonNullable<DurableLocalRoleContext['ingress']>, input: string, run: (read: ReturnType<SubmissionReadFactory>, owner: DurableLocalRoleCall) => Promise<T>): Promise<T> {
+		if (process.env.AGENT_FLEET_DURABLE_ENABLED === '0') throw Error('New Durable assignments are disabled');
 		const attached = ctx, directory = dir, session = roleSession, task = getFleetTask?.();
 		const evidenceSessionDir = getEvidenceSessionDir?.();
 		if (!attached?.model || !directory || !session || !task || !grant || !persistBinding || !evidenceSessionDir || !isAbsolute(evidenceSessionDir) || next.cwd !== attached.cwd || next.sessionManager !== attached.sessionManager) throw Error('Durable command attachment unavailable');

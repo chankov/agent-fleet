@@ -1789,3 +1789,15 @@ Catalog/capability journals record an initial snapshot and actual state changes,
 rather than every refresh. Session restoration resets suppression; failed writes
 are retried. Catalog reconciliation, recovery and active-tool enforcement still run
 on every refresh.
+
+### Durable Hub sessions
+
+`just fleet` opens a new Durable Hub by default. To choose the legacy backend for a new session, use `just fleet --hub-backend legacy`. Normal Pi history flags such as `--continue` and `--session` keep the legacy history and its recorded native/coms routes. Use `just fleet --hub-durable-session <id>` to attach to an existing Durable conversation from its original worktree, project and Pi agent directory.
+
+Set `AGENT_FLEET_DURABLE_ENABLED=0` in the launching environment to select Legacy for new Hubs and disable new Durable assignments. Restart the launcher for the new setting to apply. An explicit attachment can still inspect an existing Durable receipt, cancel a pending request with `/hub-cancel <requestId>`, or cancel its pending decision with `/hub-cancel-decision <decisionId>`. Reattachment never authorizes an earlier permission prompt. Existing processes retain their launch configuration.
+
+The terminal keeps the full input, answer and failure message in scrollable chat history. Use Page Up to read earlier lines and `/session` for the Durable session ID, message counts and recorded token usage. Fleet marks acceptance from its persisted review decision. A completed model turn alone does not establish acceptance.
+
+The live Durable catalog supports guarded reads, classification, local specialist dispatch/research and the enabled peer tools. Work that requires a live tool or human decision needs its owning Fleet attachment. Unknown effects remain on their original attempt. Remote writers cannot claim a local writer lease.
+
+Durable stores live outside the worktree in the owner-private Pi agent directory. Fleet checks the store and tool versions before activation. For an older supported SQLite schema the runtime rehearses the SDK migration on a private consistent copy before upgrading the live database. An unsupported definition stops activation. The Hub retains its conversation and evidence for future attachments. In the local peer journal, a new send triggers cleanup of settled payloads after 30 days. Migrated receipts get a full retention window. Open or uncertain deliveries retain their original payload. A compact identifier and digest continue to prevent expired messages from executing again.

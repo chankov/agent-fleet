@@ -271,10 +271,11 @@ function resolveTaskTriageTestTransport(): JevTransport | undefined {
 import { createDurableEntry, type SubmissionReadFactory } from "./durable-entry.ts";
 
 export default function (extensionApi: ExtensionAPI) { return registerHub(extensionApi); }
-export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFactory, hostScript?: string, persistBinding?: (binding:unknown)=>void) {
+export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFactory, hostScript?: string, persistBinding?: (binding:unknown)=>void, provideStats?: (get: ReturnType<typeof createDurableEntry>["stats"])=>void) {
 	const durable = process.env.AGENT_FLEET_HUB_DURABLE === "1"
 		? createDurableEntry(extensionApi, async () => { await assessHubInput(); return buildHubSystemPrompt().systemPrompt; }, grant, hostScript, () => accessTaskIdentity(), persistBinding, () => durableFleetPhase(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, budgetTier: taskTier ?? DEFAULT_TASK_TIER, privateUse: privateProofUse() })), () => currentBudget().agentTurnMs, () => sessionDir)
 		: undefined;
+	if (durable) provideStats?.(durable.stats);
 	const pi = durable?.api ?? extensionApi;
 	pi.registerFlag("hub-durable-session", { description: "Reattach a Durable Hub session by id", type: "string" });
 	// ── Embedded coms: identity CLI flags ──

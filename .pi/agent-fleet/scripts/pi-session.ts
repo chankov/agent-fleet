@@ -24,7 +24,9 @@ try{
  const legacyHistory = forwarded.some(arg => ['--session', '--fork', '--session-id', '--continue', '-c', '--resume', '-r'].includes(arg.split('=')[0]));
  if (hub && attach && (legacyHistory || backend === 'legacy')) throw Error('Do not mix Durable attachment with legacy Hub history');
  if (hub && legacyHistory && backend === 'durable') throw Error('Legacy Pi history cannot be promoted to a Durable Hub session');
- const durable = hub && backend !== 'legacy' && !legacyHistory;
+ const disabled = process.env.AGENT_FLEET_DURABLE_ENABLED === '0';
+ if (disabled && backend === 'durable' && !attach) throw Error('New Durable assignments are disabled');
+ const durable = hub && backend !== 'legacy' && !legacyHistory && (!disabled || attach);
  const launch = buildSessionLaunch([...forwarded, ...tail]);
  launch.env = { ...launch.env, AGENT_FLEET_HUB_DURABLE: durable ? '1' : '0' };
  if (durable) {

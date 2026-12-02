@@ -10,4 +10,4 @@ test("normal Hub entry preserves the original input and generated follow-up acro
 	finally { t.after(() => rmSync(scratch, { recursive: true, force: true })); }
 });
 
-test("PTY: default short history renders identically after reconnect", { timeout: 360_000 }, t => exercise(t, true));
+test("PTY: long input, answer, usage and failure survive scrolling and reconnect", { timeout: 360_000 }, t => exercise(t, true));

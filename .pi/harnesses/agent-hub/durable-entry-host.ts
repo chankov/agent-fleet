@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { getAgentDir, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { AssistantEntry, CompactionEntry, Harness, createRegistry } from "@earendil-works/pi-durable";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { checkConversationSchema, checkStoreDefinition, openCompatibleConversation } from "./durable-format.ts";
 import { cancelPath, stoppedPath, findFleetBinding, claimGeneration, processInstance, admissionPath, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
 import { createDurableDispatchExtension, createDurableReadExtension, createDurableResearchExtension } from "./durable-entry-tools.ts";
@@ -15,6 +15,7 @@ import { requestSubmissionDispatch, requestSubmissionRead, requestSubmissionRese
 async function run(dir: string, key: string): Promise<void> {
 	process.umask(0o077);
 	privateDirectory(dir);
+	checkStoreDefinition(dir);
 	if (!/^[a-f0-9]{64}$/.test(key)) throw Error("Invalid command key");
 	const command = readRecord<HubDurableCommand>(commandPath(dir, key));
 	if (!command || digest(command.requestId) !== key || digest(JSON.stringify(command.content)) !== command.inputDigest) {
@@ -35,6 +36,7 @@ async function run(dir: string, key: string): Promise<void> {
 			}
 		}
 		if (readRecord(receiptPath(dir, key))) return;
+		try { checkConversationSchema(dir); } catch { receipt({failure:'incompatible_store'}); return; }
 		const active = join(dir, "active.json");
 		const prior = readRecord<string>(active);
 		if (prior && !readRecord(receiptPath(dir, prior))) {
@@ -105,7 +107,7 @@ async function run(dir: string, key: string): Promise<void> {
 				return typeof member === 'function' ? member.bind(target) : member;
 			},
 		});
-		const harness = await Harness.open(await openNodeSqliteStorage(join(dir, "conversation.sqlite")), {
+		const harness = await Harness.open(await openCompatibleConversation(dir), {
 			models: requestModels, registry, settings: { retry: { maxRetries: 0 } },
 		}, context);
 		let result: HubDurableReceipt;

@@ -1,3 +1,4 @@
+import {openCompatibleConversation} from './durable-format.ts';
 import { randomBytes, createHash } from "node:crypto";
 import type { ChildProcess } from 'node:child_process';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
@@ -512,9 +513,9 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 	// Resolve the worker SDK before claiming this execution attempt.
 	const [{ BACKGROUND_CONTEXT: context }, { ModelRuntime, createFindToolDefinition,
 		createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition },
-		{ AssistantEntry, Harness, createRegistry, defineExtension, defineTool }, { openNodeSqliteStorage }, { obj, str }] = await Promise.all([
+		{ AssistantEntry, Harness, createRegistry, defineExtension, defineTool }, { obj, str }] = await Promise.all([
 		import('@earendil-works/chord/context'), import('@earendil-works/pi-coding-agent'),
-		import('@earendil-works/pi-durable'), import('@earendil-works/pi-durable/storage/sqlite/node'),
+		import('@earendil-works/pi-durable'),
 		import('@earendil-works/pi-schema'),
 	]);
 	const parentPid = process.pid;
@@ -740,7 +741,7 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 			return () => { throw Error(`Unsupported Durable role model operation: ${key}`); };
 		},
 	});
-	const harness = await Harness.open(await openNodeSqliteStorage(join(input.storeDir, 'conversation.sqlite')), {
+	const harness = await Harness.open(await openCompatibleConversation(input.storeDir), {
 		models: guardedModels, registry, settings: { retry: { maxRetries: 0 } },
 	}, context);
 	let abortRun: (() => void) | undefined;

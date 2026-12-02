@@ -1,7 +1,16 @@
 // The local endpoints share this owner-private journal. The socket wakes a
 // waiting sender; only the journal can settle a versioned message.
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync } from 'node:fs';
+import {
+	chmodSync,
+	closeSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	rmSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
@@ -17,8 +26,40 @@ type Observation = {
 };
 
 const require = createRequire(import.meta.url);
+const payloadDigest = (value: string) => createHash('sha256').update(value).digest('hex');
 function epoch(peer: DeliveryPeer) {
 	return JSON.stringify([peer.session_id, peer.endpoint, peer.started_at]);
+}
+
+// Keep the v0 six-column wire table readable by already-running peers.
+function migrate(db: DatabaseSync) {
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const version = db.prepare('PRAGMA user_version').get()?.user_version;
+		if (version === 0) {
+			db.exec(`CREATE TABLE IF NOT EXISTS delivery (id TEXT PRIMARY KEY,owner TEXT NOT NULL,peer TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,result TEXT);
+				CREATE INDEX IF NOT EXISTS delivery_by_owner ON delivery(owner)`);
+			const columns = db
+				.prepare('PRAGMA table_info(delivery)')
+				.all()
+				.map((row) => row.name);
+			if (
+				columns.join(',') !== 'id,owner,peer,payload,state,result' ||
+				db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok'
+			)
+				throw Error('unsupported coms journal layout');
+			db.exec(`CREATE TABLE retention(id TEXT PRIMARY KEY, settled_at INTEGER NOT NULL);
+				CREATE INDEX retention_by_time ON retention(settled_at);
+				INSERT INTO retention SELECT id,unixepoch()*1000 FROM delivery WHERE state IN ('complete','cancelled');
+				CREATE TRIGGER retain_settled AFTER UPDATE OF state ON delivery WHEN NEW.state IN ('complete','cancelled')
+				BEGIN INSERT OR IGNORE INTO retention VALUES(NEW.id,unixepoch()*1000); END;
+				PRAGMA user_version=1`);
+		}
+		db.exec('COMMIT');
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
 }
 
 export function deliveryJournal(root: string, project: string) {
@@ -31,15 +72,54 @@ export function deliveryJournal(root: string, project: string) {
 		if (!st.isDirectory() || (process.getuid && (st.uid !== process.getuid() || (st.mode & 0o077) !== 0))) {
 			throw Error('coms delivery directory is not private');
 		}
-		if (existsSync(path) && !lstatSync(path).isFile()) throw Error('invalid coms journal file');
-		const db: DatabaseSync = new (require('node:sqlite').DatabaseSync)(path);
+		if (initialize && !existsSync(path)) {
+			try {
+				closeSync(openSync(path, 'wx', 0o600));
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+			}
+		}
+		const file = lstatSync(path);
+		if (
+			!file.isFile() ||
+			file.nlink !== 1 ||
+			(process.getuid && file.uid !== process.getuid()) ||
+			file.mode & 0o022
+		)
+			throw Error('coms journal must be private');
+		if (file.mode & 0o077) chmodSync(path, 0o600); // v0 relied on the private enclosing directory.
+		const SQLite = require('node:sqlite').DatabaseSync;
+		const db: DatabaseSync = new SQLite(path);
 		try {
 			db.exec('PRAGMA busy_timeout=3000');
-			if (initialize)
-				db.exec(`CREATE TABLE IF NOT EXISTS delivery (
-				id TEXT PRIMARY KEY, owner TEXT NOT NULL, peer TEXT NOT NULL,
-				payload TEXT NOT NULL, state TEXT NOT NULL, result TEXT
-			); CREATE INDEX IF NOT EXISTS delivery_by_owner ON delivery(owner)`);
+			const version = () => db.prepare('PRAGMA user_version').get()?.user_version;
+			if (version() === 0) {
+				const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='delivery'").get();
+				if (exists) {
+					const scratch = mkdtempSync(join(directory, '.check-'));
+					try {
+						const copy = join(scratch, 'journal.db');
+						db.prepare('VACUUM INTO ?').run(copy);
+						const probe: DatabaseSync = new SQLite(copy);
+						try {
+							migrate(probe);
+						} finally {
+							probe.close();
+						}
+					} finally {
+						rmSync(scratch, { recursive: true, force: true });
+					}
+				}
+				migrate(db);
+			}
+			if (version() !== 1) throw Error('unsupported coms journal version');
+			if (initialize) {
+				db.function('delivery_digest', (value) => payloadDigest(String(value)));
+				db.prepare(
+					"UPDATE delivery SET payload=delivery_digest(payload),result=NULL,state='expired' WHERE id IN (SELECT id FROM retention WHERE settled_at < ?) AND state IN ('complete','cancelled')"
+				).run(Date.now() - 30 * 86400_000);
+			}
+
 			return run(db);
 		} finally {
 			db.close();
@@ -50,8 +130,10 @@ export function deliveryJournal(root: string, project: string) {
 		if (message.delivery_version !== 1 || !existsSync(path)) return 'refused';
 		return withDb((db) => {
 			const row = db
-				.prepare('SELECT state FROM delivery WHERE id=? AND peer=? AND payload=?')
-				.get(message.msg_id, epoch(peer), JSON.stringify(message));
+				.prepare(
+					"SELECT state FROM delivery WHERE id=? AND peer=? AND (payload=? OR (state='expired' AND payload=?))"
+				)
+				.get(message.msg_id, epoch(peer), JSON.stringify(message), payloadDigest(JSON.stringify(message)));
 			if (!row) return 'refused';
 			return row.state === 'prepared' ? 'prepared' : 'duplicate';
 		});
@@ -114,6 +196,7 @@ export function deliveryJournal(root: string, project: string) {
 				const row = db.prepare('SELECT state,result FROM delivery WHERE owner=? AND id=?').get(owner, id);
 				if (!row) return;
 				if (row.state === 'complete') return { status: 'complete', ...JSON.parse(String(row.result)) };
+				if (row.state === 'expired') return { status: 'complete', error: 'delivery receipt expired' };
 				if (row.state === 'cancelled') return { status: 'complete', error: 'cancelled before submission' };
 				return { status: 'pending', deliveryState: String(row.state) };
 			});

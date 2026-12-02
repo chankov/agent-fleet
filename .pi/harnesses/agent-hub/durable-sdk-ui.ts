@@ -1,5 +1,5 @@
 // SDK owner for a normal interactive/RPC Hub. All resource paths are fixed at launch.
-import { createAgentSessionRuntime, createAgentSessionServices, createAgentSessionFromServices, SessionManager, SettingsManager, ProjectTrustStore, getAgentDir, InteractiveMode, runPrintMode, runRpcMode, resolveCliModel, resolveModelScopeWithDiagnostics, parseArgs, type AgentSession } from '@earendil-works/pi-coding-agent';
+import { createAgentSessionRuntime, createAgentSessionServices, createAgentSessionFromServices, SessionManager, SettingsManager, ProjectTrustStore, getAgentDir, InteractiveMode, runPrintMode, runRpcMode, resolveCliModel, resolveModelScopeWithDiagnostics, parseArgs, type AgentSession, type SessionStats } from '@earendil-works/pi-coding-agent';
 import { closeSync, existsSync, fsyncSync, linkSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { resolve, dirname } from 'node:path';
@@ -41,6 +41,7 @@ const jiti=sdkRequire('jiti').createJiti(import.meta.url,{alias:Object.fromEntri
 const {registerHub}=await jiti.import(expected);
 const runtime=await createAgentSessionRuntime(async ({cwd:dir,agentDir,sessionManager,sessionStartEvent})=>{
  let session:AgentSession|undefined;
+ let durableStats: ((base:SessionStats)=>SessionStats) | undefined;
  if(args.name)sessionManager.appendSessionInfo(args.name);
  const settingsManager=SettingsManager.create(dir,agentDir,{projectTrusted:args.projectTrustOverride??new ProjectTrustStore(agentDir).get(dir)??false});
  const services=await createAgentSessionServices({cwd:dir,agentDir,settingsManager,extensionFlagValues:args.unknownFlags,resourceLoaderOptions:{additionalExtensionPaths:paths.filter(p=>p!==expected),noExtensions:args.noExtensions,noSkills:args.noSkills,noContextFiles:args.noContextFiles,noPromptTemplates:args.noPromptTemplates,noThemes:args.noThemes,additionalSkillPaths:args.skills,additionalThemePaths:args.themes,additionalPromptTemplatePaths:args.promptTemplates,disabledBuiltinExtensions:args.noMcp?['mcp']:undefined,systemPrompt:args.systemPrompt,appendSystemPrompt:args.appendSystemPrompt,extensionFactories:[{name:'fleet-owned-hub',factory:pi=>registerHub(pi,batch ? undefined : (signal:AbortSignal)=>{
@@ -53,7 +54,7 @@ const runtime=await createAgentSessionRuntime(async ({cwd:dir,agentDir,sessionMa
   granted.dispatchResult=createSubmissionRoleResult(session,signal);
   granted.researchResult=createSubmissionRoleResult(session,signal,'spawn_research');
   return granted;
- },fileURLToPath(new URL('./durable-entry-host.ts',import.meta.url)),(binding:unknown)=>persistBinding(sessionManager,binding))}]}});
+ },fileURLToPath(new URL('./durable-entry-host.ts',import.meta.url)),(binding:unknown)=>persistBinding(sessionManager,binding),(get:(base:SessionStats)=>SessionStats)=>{durableStats=get;})}]}});
  if(services.resourceLoader.getExtensions().errors.length)throw Error('Fleet extension load failed: '+services.resourceLoader.getExtensions().errors.map(e=>e.error).join('; '));
  const patterns=args.models??settingsManager.getEnabledModels()??[];
  const scope=patterns.length?await resolveModelScopeWithDiagnostics(patterns,services.modelRuntime,{signal:AbortSignal.timeout(15000)}):{scopedModels:[],diagnostics:[]};
@@ -64,6 +65,11 @@ const runtime=await createAgentSessionRuntime(async ({cwd:dir,agentDir,sessionMa
  if(chosen?.error)throw Error(chosen.error);
  const preferred=scope.scopedModels.find(m=>m.model.provider===settingsManager.getDefaultProvider()&&m.model.id===settingsManager.getDefaultModel());
  const created=await createAgentSessionFromServices({services,sessionManager,sessionStartEvent,model:chosen?.model??preferred?.model??scope.scopedModels[0]?.model,scopedModels:scope.scopedModels,thinkingLevel:args.thinking??chosen?.thinkingLevel,tools:args.tools,excludeTools:args.excludeTools,noTools:args.noTools?'all':args.noBuiltinTools?'builtin':undefined});session=created.session;
+ if (durableStats) {
+  const localStats=session.getSessionStats.bind(session);
+  const projectStats=durableStats;
+  session.getSessionStats=()=>projectStats(localStats());
+ }
  return {...created,services,diagnostics:services.diagnostics};
 },{cwd,agentDir,sessionManager:SessionManager.create(cwd,args.sessionDir)});
 if(args.mode==='rpc') await runRpcMode(runtime);

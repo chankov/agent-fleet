@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,7 +14,7 @@ import {
 } from '../../agent-fleet/scripts/lib/coms-envelope.ts';
 import { respondToClaudePrompt } from '../../agent-fleet/scripts/coms-claude-bridge.ts';
 
-export async function registerFixturePeer(t: TestContext, root: string, project: string, cwd: string) {
+export async function serveFixturePeer(root: string, project: string, cwd: string) {
 	const endpoint = join(root, 'external.sock');
 	const registry = join(root, 'projects', project, 'agents');
 	mkdirSync(registry, { recursive: true });
@@ -33,7 +34,6 @@ export async function registerFixturePeer(t: TestContext, root: string, project:
 		color: '#123456',
 	};
 	const journal = deliveryJournal(root, project);
-	let submissions = 0;
 	const server = createServer(
 		makeConnHandler((env, socket) => {
 			if (env.type === 'ping') {
@@ -54,7 +54,8 @@ export async function registerFixturePeer(t: TestContext, root: string, project:
 					env,
 					peer,
 					async () => {
-						submissions++;
+						process.send?.({ submitted: env.msg_id });
+						if (env.prompt === 'hold until interrupted') return new Promise<string>(() => {});
 						return env.review_protocol === 'v1'
 							? JSON.stringify({
 									msg_id: env.msg_id,
@@ -73,9 +74,28 @@ export async function registerFixturePeer(t: TestContext, root: string, project:
 	);
 	server.listen(endpoint);
 	await once(server, 'listening');
-	t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
 	writeFileSync(join(registry, peer.name + '.json'), JSON.stringify(peer));
-	return () => submissions;
+	process.send?.({ ready: true });
+}
+
+export async function registerFixturePeer(t: TestContext, root: string, project: string, cwd: string) {
+	const code = 'const {serveFixturePeer}=await import(process.argv[1]);await serveFixturePeer(...process.argv.slice(2));';
+	const child = spawn(process.execPath, ['--input-type=module', '-e', code, import.meta.url, root, project, cwd], {
+		stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+	});
+	const exited = once(child, 'exit');
+	const submitted: string[] = [];
+	child.on('message', (message: { submitted?: string }) => {
+		if (message.submitted) submitted.push(message.submitted);
+	});
+	const stop = async () => {
+		child.kill('SIGKILL');
+		await exited;
+	};
+	t.after(stop);
+	const [ready] = await Promise.race([once(child, 'message'), exited]);
+	if (!ready?.ready) throw Error('Fixture bridge exited before registering');
+	return { submitted, stop };
 }
 
 export function fixturePeerTurn(messages: any[], number: number) {
@@ -94,6 +114,10 @@ export function fixturePeerTurn(messages: any[], number: number) {
 		],
 	});
 	const latestUser = messages.map((message) => message.role).lastIndexOf('user');
+	if (JSON.stringify(messages[latestUser]?.content).includes('Start the held delivery'))
+		return messages.slice(latestUser + 1).some((message) => message.role === 'tool')
+			? { role: 'assistant', content: 'held-delivery-started' }
+			: tool('coms_send', { target: 'reviewer', prompt: 'hold until interrupted' });
 	const lookup = JSON.stringify(messages[latestUser]?.content).match(/recover message ([A-Z0-9]+)/);
 	if (lookup)
 		return messages.slice(latestUser + 1).some((message) => message.role === 'tool')
