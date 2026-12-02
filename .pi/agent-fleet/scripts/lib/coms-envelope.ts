@@ -53,6 +53,7 @@ export function validateComsName(name: string): string {
 
 export interface PromptEnvelope {
 	delivery_version?: 1;
+ delivery_binding?: string;
 	review_protocol?: "v1";
 	type: "prompt";
 	msg_id: string;
@@ -153,6 +154,7 @@ export interface RegistryEntry {
 	version: number;
 	context_used_pct?: number | null;
 	delivery_version?: 1;
+ delivery_binding?: string;
 	queue_depth?: number;
 	heartbeat_at?: string;
 }

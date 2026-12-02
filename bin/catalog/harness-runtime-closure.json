@@ -8,6 +8,7 @@
     ".pi/agent-fleet/scripts/pi-session.ts",
     ".pi/agent-fleet/scripts/exec-at-target.ts",
     ".pi/agent-fleet/scripts/lib/session-launch.ts",
+    ".pi/agent-fleet/scripts/lib/hub-backend.ts",
     ".pi/agent-fleet/scripts/lib/peer-target.ts",
     ".pi/agent-fleet/scripts/lib/resource-closure.js",
     ".pi/harnesses/lib/workspace-context.ts",

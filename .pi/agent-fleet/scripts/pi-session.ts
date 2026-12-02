@@ -4,35 +4,18 @@ import {existsSync, readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {join, resolve} from 'node:path';
 import {buildSessionLaunch} from './lib/session-launch.ts';
+import {selectHubBackend} from './lib/hub-backend.ts';
 try{
  const args = process.argv.slice(2);
  const separator = args.indexOf('--');
  const options = separator < 0 ? args : args.slice(0, separator);
  const tail = separator < 0 ? [] : args.slice(separator);
  const hub = options.some((arg, i) => ['-e', '--extension'].includes(arg) && options[i+1]?.endsWith('/agent-hub/index.ts'));
- let backend: string | undefined;
- const forwarded: string[] = [];
- for (let i = 0; i < options.length; i++) {
-  const arg = options[i];
-  if (hub && (arg === '--hub-backend' || arg.startsWith('--hub-backend='))) {
-   if (backend !== undefined) throw Error('Specify --hub-backend only once');
-   backend = arg === '--hub-backend' ? options[++i] : arg.slice('--hub-backend='.length);
-   if (backend !== 'durable' && backend !== 'legacy') throw Error('--hub-backend must be durable or legacy');
-  } else forwarded.push(arg);
- }
- const attach = forwarded.some(arg=>arg.split('=')[0]==='--hub-durable-session');
- const legacyHistory = forwarded.some(arg => ['--session', '--fork', '--session-id', '--continue', '-c', '--resume', '-r'].includes(arg.split('=')[0]));
- if (hub && attach && (legacyHistory || backend === 'legacy')) throw Error('Do not mix Durable attachment with legacy Hub history');
- if (hub && legacyHistory && backend === 'durable') throw Error('Legacy Pi history cannot be promoted to a Durable Hub session');
- const disabled = process.env.AGENT_FLEET_DURABLE_ENABLED === '0';
- if (disabled && backend === 'durable' && !attach) throw Error('New Durable assignments are disabled');
- const durable = hub && backend !== 'legacy' && !legacyHistory && (!disabled || attach);
+ const {durable, forwarded, notice} = selectHubBackend(options, hub, process.env);
+ if (notice) console.error(`fleet: ${notice}`);
  const launch = buildSessionLaunch([...forwarded, ...tail]);
  launch.env = { ...launch.env, AGENT_FLEET_HUB_DURABLE: durable ? '1' : '0' };
  if (durable) {
-  if (forwarded.some(arg => ['--api-key', '--no-session'].includes(arg.split('=')[0]))) {
-   throw Error('Durable Hub requires persistent sessions and configured Pi credentials; for --no-session or --api-key use --hub-backend legacy');
-  }
   // Resolve from the Hub resource, not the target cwd or an unrelated global Pi.
   const hubPath = launch.args.find((arg, i) => i > 0 && ['-e', '--extension'].includes(launch.args[i-1]) && arg.endsWith('/agent-hub/index.ts'))!;
   const hubRequire = createRequire(resolve(launch.cwd, hubPath));

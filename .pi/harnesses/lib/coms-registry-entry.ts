@@ -17,6 +17,7 @@
 
 export interface ComsRegistryEntry {
  delivery_version?:1;
+ delivery_binding?: string;
  targetId?:string;
 	session_id: string;
 	name: string;
@@ -52,6 +53,7 @@ export interface ComsRegistryEntry {
 // not allowed to invent.
 export interface ComsIdentity {
  delivery_version?:1;
+ delivery_binding?: string;
  targetId?:string;
 	session_id: string;
 	name: string;
@@ -94,6 +96,7 @@ function count(value: number | null | undefined): number {
 // nothing on disk.
 export function buildLiveRegistryEntry(identity: ComsIdentity, live: LiveSnapshot): ComsRegistryEntry {
 	return {
+  ...(identity.delivery_binding ? {delivery_binding:identity.delivery_binding} : {}),
   ...(identity.delivery_version===1?{delivery_version:1 as const}:{}),
   ...(identity.targetId?{targetId:identity.targetId}:{}),
 		session_id: identity.session_id,

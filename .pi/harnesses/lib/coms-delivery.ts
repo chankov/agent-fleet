@@ -6,6 +6,8 @@ import {
 	closeSync,
 	existsSync,
 	lstatSync,
+	realpathSync,
+	statSync,
 	mkdirSync,
 	mkdtempSync,
 	openSync,
@@ -15,8 +17,8 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
 
-export type DeliveryPeer = { session_id: string; endpoint: string; started_at: string };
-type Message = { msg_id: string; delivery_version?: number };
+export type DeliveryPeer = { session_id: string; endpoint: string; started_at: string; delivery_binding?: string };
+type Message = { msg_id: string; delivery_version?: number; delivery_binding?: string };
 type Result = { response: unknown; error: string | null };
 type Observation = {
 	status: 'complete' | 'pending';
@@ -29,6 +31,15 @@ const require = createRequire(import.meta.url);
 const payloadDigest = (value: string) => createHash('sha256').update(value).digest('hex');
 function epoch(peer: DeliveryPeer) {
 	return JSON.stringify([peer.session_id, peer.endpoint, peer.started_at]);
+}
+
+// A prepared delivery may move only between registrations of the same logical
+// session and authority. A receipt-only bridge can prove an already-ended turn,
+// but its pane identity cannot authorize a new submission.
+export function deliveryBinding(kind: 'pi' | 'claude', cwd: string, session: string, model: string, readOnly: boolean, receiptOnly = false) {
+	const root = realpathSync(cwd);
+	const stat = statSync(root, { bigint:true });
+	return (receiptOnly ? 'receipt:' : 'session:') + payloadDigest(JSON.stringify([kind, root, String(stat.dev), String(stat.ino), session, model, readOnly]));
 }
 
 // Keep the v0 six-column wire table readable by already-running peers.
@@ -127,7 +138,7 @@ export function deliveryJournal(root: string, project: string) {
 	}
 
 	function admission(peer: DeliveryPeer, message: Message): 'prepared' | 'duplicate' | 'refused' {
-		if (message.delivery_version !== 1 || !existsSync(path)) return 'refused';
+		if (message.delivery_version !== 1 || (message.delivery_binding && message.delivery_binding !== peer.delivery_binding) || !existsSync(path)) return 'refused';
 		return withDb((db) => {
 			const row = db
 				.prepare(
@@ -149,12 +160,33 @@ export function deliveryJournal(root: string, project: string) {
 				true
 			);
 		},
+		rebindPrepared(owner:string, message:Message, previous: readonly string[], successor:DeliveryPeer) {
+			if (!message.delivery_binding?.startsWith('session:') || successor.delivery_binding !== message.delivery_binding) return false;
+			return withDb(db => !!db.prepare("UPDATE delivery SET peer=? WHERE owner=? AND id=? AND peer=? AND payload=? AND state='prepared'")
+				.run(epoch(successor),owner,message.msg_id,JSON.stringify(previous),JSON.stringify(message)).changes);
+		},
+		// Read only the original wire record for the exact turn proven by local
+		// history. Old records without a binding have no transferable authority.
+		claimedMessage(peer:DeliveryPeer, id:string): Message | undefined {
+			if (!peer.delivery_binding || !existsSync(path)) return;
+			return withDb(db => {
+				const row = db.prepare("SELECT payload FROM delivery WHERE id=? AND state IN ('claimed','stop_requested')").get(id);
+				if (!row) return;
+				const message = JSON.parse(String(row.payload)) as Message;
+				return message.delivery_binding === peer.delivery_binding ? message : undefined;
+			});
+		},
+		finishRecovered(peer:DeliveryPeer, message:Message, result:Result) {
+			if (!peer.delivery_binding || message.delivery_binding !== peer.delivery_binding) return false;
+			return withDb(db => !!db.prepare("UPDATE delivery SET peer=?,state='complete',result=? WHERE id=? AND payload=? AND state IN ('claimed','stop_requested')")
+				.run(epoch(peer),JSON.stringify(result),message.msg_id,JSON.stringify(message)).changes);
+		},
 		known(id: string) {
 			return existsSync(path) && withDb((db) => !!db.prepare('SELECT 1 FROM delivery WHERE id=?').get(id));
 		},
 		admission,
 		claim(peer: DeliveryPeer, message: Message): 'claimed' | 'duplicate' | 'refused' {
-			if (message.delivery_version !== 1 || !existsSync(path)) return 'refused';
+			if (message.delivery_version !== 1 || (message.delivery_binding && message.delivery_binding !== peer.delivery_binding) || !existsSync(path)) return 'refused';
 			const claimed = withDb(
 				(db) =>
 					db

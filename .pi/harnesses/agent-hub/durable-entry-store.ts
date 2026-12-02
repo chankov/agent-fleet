@@ -127,12 +127,16 @@ export function readFleetPhase(dir: string, key: string): FleetPhase | undefined
 export function cancelPath(dir: string, key: string): string { return join(dir, `${key}.cancel.json`); }
 export function stoppedPath(dir: string, key: string): string { return join(dir, `${key}.stopped.json`); }
 
+/** Operator decision to close an interrupted request. It never authorizes a replay. */
+export function reconcilePath(dir: string, key: string): string { return join(dir, `${key}.reconcile.json`); }
+
 export type DurableState = "running" | "waiting_decision" | "cancelling" | "stopped" | "effect_unknown" | "accepted";
 
 export function durableState(dir: string, key: string, result: HubDurableReceipt | undefined, fleetPhase: FleetPhase | undefined): DurableState {
 	const owner = readRecord<{ pid: number; instance: string | null }>(join(dir, `${key}.owner.json`));
 	const live = owner?.instance && owner.instance === processInstance(owner.pid);
 	const uncertain = !live && (owner || readRecord(join(dir, "active.json")) === key);
+	if (!result && !live && readRecord(join(dir, "active.json")) === key) return "effect_unknown";
 	if (readRecord(stoppedPath(dir, key))) return "stopped";
 	if (readRecord(cancelPath(dir, key))) return result ? "stopped" : uncertain ? "effect_unknown" : "cancelling";
 	if (result) return !("failure" in result) && fleetPhase?.acceptance ? "accepted" : "stopped";

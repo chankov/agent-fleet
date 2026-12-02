@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { replaceControlCharacters, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { cancelPath, durableHubStoreAddress, durableState, fleetBinding, findFleetBinding, readFleetPhase, writeFleetPhase, processInstance, reserveCommand, admissionPath, type DurableState, type FleetPhase, type HostAdmission, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
+import { cancelPath, reconcilePath, durableHubStoreAddress, durableState, fleetBinding, findFleetBinding, readFleetPhase, writeFleetPhase, processInstance, reserveCommand, admissionPath, type DurableState, type FleetPhase, type HostAdmission, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
 import { serveSubmissionRead, type SubmissionDispatchTool } from "./durable-read-channel.ts";
 import { withDurableLocalRole, type DurableLocalRoleCall, type DurableLocalRoleContext } from './durable-local-role-context.ts';
@@ -171,7 +171,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
                 }
                 if (state === "effect_unknown" && !unknownEffects.has(key)) {
                     unknownEffects.add(key);
-                    show('hub-durable-unknown','Effect unknown: host identity cannot be confirmed and no receipt exists. No automatic replay.',{requestId:command.requestId,state:'effect_unknown'});
+                    show('hub-durable-unknown','Effect unknown: host identity cannot be confirmed and no receipt exists. No automatic replay. Inspect the effects, then close it with /hub-reconcile '+command.requestId+' to accept new input.',{requestId:command.requestId,state:'effect_unknown'});
                 }
                 continue;
             }
@@ -212,6 +212,34 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		// The host first aborts the Durable root, then closes IPC. The live
 		// research binding also monitors this cancel record independently.
 		observe();
+	} });
+	// The only exit from "effect unknown". The operator inspects the effects first;
+	// the request is closed as interrupted and is never resumed or replayed.
+	pi.registerCommand("hub-reconcile", { description: "Close an interrupted Durable Hub request (effect unknown) by its exact request ID, without replaying it", handler: async id => {
+		const directory = dir, requestId = id.trim();
+		if (!directory || !requestId) return;
+		const key = digest(requestId);
+		const command = readRecord<HubDurableCommand>(commandPath(directory, key));
+		if (command?.requestId !== requestId) { show("hub-durable-error", "Unknown Durable request ID in this session."); return; }
+		if (command.worktreeIdentity !== worktreeIdentity(ctx!.cwd)) {
+			show("hub-durable-error", "Cannot reconcile a request from a replaced worktree.");
+			return;
+		}
+		if (durableState(directory, key, readRecord<HubDurableReceipt>(receiptPath(directory, key)), readFleetPhase(directory, key)) !== "effect_unknown" || readRecord(join(directory, "active.json")) !== key) {
+			show("hub-durable-error", "Only an interrupted request with an unknown effect can be reconciled.");
+			return;
+		}
+		publishRecord(reconcilePath(directory, key), { requestId, ...command.fleetTask, requestedAt: Date.now() });
+		const child = spawn(process.execPath, [...process.execArgv.filter(arg => ["--preserve-symlinks", "--preserve-symlinks-main", "--experimental-strip-types"].includes(arg)), hostScript, directory, key, "reconcile"], { cwd: ctx?.cwd, stdio: "ignore", detached: true });
+		const failed = () => { if (dir === directory) show("hub-durable-error", "Durable Hub could not reconcile the request; it remains unknown and nothing was replayed."); };
+		child.on("error", failed);
+		child.on("exit", code => {
+			if (code !== 0) { failed(); return; }
+			if (dir !== directory) return;
+			show("hub-durable-reconciled", "Interrupted request closed without replay. Its earlier effects were not verified or undone; existing worker reservations may still apply.", { requestId });
+			observe();
+		});
+		child.unref();
 	} });
 	pi.on("session_start", (_event, next) => {
 		revoke();

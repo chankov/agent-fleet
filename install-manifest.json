@@ -616,6 +616,7 @@
             ".pi/agent-fleet/scripts/lib/flow-maintenance.ts",
             ".pi/agent-fleet/scripts/lib/herdr-layout.ts",
             ".pi/agent-fleet/scripts/lib/hermes-bridge-core.ts",
+            ".pi/agent-fleet/scripts/lib/hub-backend.ts",
             ".pi/agent-fleet/scripts/lib/monitor-env.ts",
             ".pi/agent-fleet/scripts/lib/peer-launch.ts",
             ".pi/agent-fleet/scripts/lib/peer-target.ts",

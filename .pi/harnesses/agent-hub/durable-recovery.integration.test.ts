@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cancelPath, digest, durableState, processInstance, publishRecord, receiptPath, stoppedPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
+import { worktreeIdentity, cancelPath, digest, durableState, processInstance, publishRecord, receiptPath, stoppedPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
@@ -14,6 +15,7 @@ test('changed worktree fences activation of the original pending command', {time
 test('crash after published result: UI and racing starts reuse the receipt', {timeout:180_000}, t=>exercise(t,false,'result'));
 test("host crash after external commit before receipt: observation is passive and restart cannot replay", {timeout:180_000}, t=>exercise(t,false,true));
 
+test('public reconcile closes cancellation interrupted after stop confirmation and permits the next input', {timeout:180_000}, t=>exercise(t,false,'stopped-without-receipt'));
 test('reattached UI sees original pending decision and cancellation fences late approval', {timeout:180_000}, t=>exercise(t,false,'decision'));
 test('read time budget expires before delayed approval; no protected content delivered', {timeout:180_000}, t=>exercise(t,false,'expiry'));
 test('Herdr panel observes original decision passively after UI death', {timeout:180_000}, t=>exercise(t,false,'panel'));
@@ -49,6 +51,8 @@ test('passive projection distinguishes all six states; a receipt alone is not Fl
     publishRecord(owner, { pid: process.pid, instance: 'reused:0' });
     expect('effect_unknown');
     publishRecord(stoppedPath(dir, key), { confirmedAt: Date.now() });
+    publishRecord(join(dir, "active.json"), key);
+    expect("effect_unknown"); // killed after stop confirmation, before its receipt
     expect('stopped', success, phase);
 });
 
@@ -113,4 +117,43 @@ test("after refused TUI input, the next input waits for the original receipt and
     await following;
     assert.deepEqual(commands().map(command => command.content).sort(), ["first", "following"]);
     assert.equal(errors.length, 1);
+});
+
+test("reconciliation needs the operator's record and a dead owner; otherwise the store is untouched", t => {
+    const store = mkdtempSync(join(tmpdir(), "af-reconcile-"));
+    t.after(() => rmSync(store, { recursive: true, force: true }));
+    const host = new URL("./durable-entry-host.ts", import.meta.url).pathname;
+    const key = digest("interrupted");
+    const checkout = join(store, "checkout");
+    mkdirSync(checkout);
+    const put = (name: string, value: unknown) => writeFileSync(join(store, name), JSON.stringify(value), { mode: 0o600 });
+    put(`${key}.command.json`, { requestId: "interrupted", content: "x", inputDigest: digest(JSON.stringify("x")), worktreeIdentity: worktreeIdentity(checkout), instructions: "", model: { provider: "p", modelId: "m" }, display: true, admittedAt: 1 });
+    put("active.json", key);
+    const run = () => spawnSync(process.execPath, [host, store, key, "reconcile"], { cwd: checkout, stdio: "ignore" }).status;
+    const untouched = () => { assert.equal(JSON.parse(readFileSync(join(store, "active.json"), "utf8")), key); assert.throws(() => readFileSync(receiptPath(store, key))); };
+
+    put(`${key}.owner.json`, { pid: 2 ** 22 + 1, instance: "old-boot:1" });
+    assert.equal(run(), 1, "no operator record");
+    untouched();
+
+    put(`${key}.reconcile.json`, { requestId: "interrupted" });
+    unlinkSync(join(store, `${key}.owner.json`));
+    put(`${key}.owner.json`, { pid: process.pid, instance: processInstance(process.pid) });
+    assert.equal(run(), 1, "live owner");
+    untouched();
+    assert.equal(spawnSync(process.execPath, [host, store, key, "resume"], { stdio: "ignore" }).status, 1, "unknown mode");
+    untouched();
+
+    unlinkSync(join(store, `${key}.owner.json`));
+    put(`${key}.owner.json`, { pid: process.pid, instance: "old-boot:1" });
+    renameSync(checkout, checkout + "-original");
+    mkdirSync(checkout);
+    assert.equal(run(), 1, "same path with a different physical checkout cannot reconcile");
+    untouched();
+    rmSync(checkout,{recursive:true});
+    renameSync(checkout + "-original", checkout);
+    assert.equal(run(), 0);
+    assert.equal(JSON.parse(readFileSync(receiptPath(store, key), "utf8")).failure, "interrupted_reconciled");
+    assert.throws(() => readFileSync(join(store, "active.json")));
+    assert.equal(run(), 1, "already settled");
 });

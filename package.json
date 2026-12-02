@@ -169,6 +169,7 @@
     "docs/system1-damage-guard.md",
     "!.pi/harnesses/**/node_modules/**",
     "!.pi/harnesses/**/fixtures/**",
+    "!.pi/harnesses/**/*.fixture.ts",
     "!.pi/harnesses/**/*.test-support.ts",
     "!.pi/harnesses/agent-hub/damage-guard-test-tsconfig.json",
     "!.pi/harnesses/agent-hub/file-discovery/*.test-support.ts"

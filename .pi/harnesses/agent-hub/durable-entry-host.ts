@@ -7,10 +7,58 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { getAgentDir, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { AssistantEntry, CompactionEntry, Harness, createRegistry } from "@earendil-works/pi-durable";
 import { checkConversationSchema, checkStoreDefinition, openCompatibleConversation } from "./durable-format.ts";
-import { cancelPath, stoppedPath, findFleetBinding, claimGeneration, processInstance, admissionPath, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
+import { cancelPath, reconcilePath, stoppedPath, findFleetBinding, claimGeneration, processInstance, admissionPath, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
 import { createDurableDispatchExtension, createDurableReadExtension, createDurableResearchExtension } from "./durable-entry-tools.ts";
 import { requestSubmissionDispatch, requestSubmissionRead, requestSubmissionResearch } from "./durable-read-channel.ts";
+
+/**
+ * Close a request whose host died without a receipt. The operator asked for it
+ * by exact request ID after inspecting the effects. Nothing is resumed: the
+ * registry has no tools, every model request is refused, and the conversation
+ * is aborted before any other call can start the scheduler.
+ */
+async function reconcile(dir: string, key: string): Promise<void> {
+	process.umask(0o077);
+	privateDirectory(dir);
+	checkStoreDefinition(dir);
+	if (!/^[a-f0-9]{64}$/.test(key)) throw Error("Invalid command key");
+	const command = readRecord<HubDurableCommand>(commandPath(dir, key));
+	if (!command || digest(command.requestId) !== key) throw Error("Missing admitted command");
+	const lock = new DatabaseSync(join(dir, "owner.sqlite"));
+	try {
+		// A live owner holds this lock for its whole run. Never wait for it.
+		lock.exec("BEGIN IMMEDIATE");
+		const active = join(dir, "active.json");
+		const owner = readRecord<{ pid: number; instance: string | null }>(join(dir, `${key}.owner.json`));
+		const decision = readRecord<{requestId:string; requestedAt?:number}>(reconcilePath(dir, key));
+		if (command.worktreeIdentity !== worktreeIdentity(process.cwd())) throw Error("Worktree identity changed");
+		if (readRecord(receiptPath(dir, key)) || readRecord<string>(active) !== key || decision?.requestId !== command.requestId ||
+			(owner?.instance && owner.instance === processInstance(owner.pid))) throw Error("Nothing to reconcile");
+		let conversationUsage: HubDurableReceipt["conversationUsage"];
+		if (checkConversationSchema(dir) !== undefined) {
+			const refused = new Proxy({}, { get: (_target, name) => typeof name === "symbol" || name === "then" ? undefined
+				: () => { throw Error("Reconciliation never calls a model"); } }) as unknown as ModelRuntime;
+			const harness = await Harness.open(await openCompatibleConversation(dir), {
+				models: refused, registry: createRegistry(), settings: { retry: { maxRetries: 0 } },
+			}, context);
+			try {
+				const root = await harness.root(context);
+				await root.abort(context, { background: true });
+				const notice = `The operator closed interrupted request ${command.requestId}. Earlier effects are unknown. Do not retry the interrupted action. Existing worker reservations may still apply.`;
+				const marker = await root.submit({type: "write", requestId: "fleet-reconcile:" + key, entry: {
+					kind: "fleet.reconciled", data: {requestId: command.requestId},
+					model: [{role: "user", content: notice, timestamp: decision.requestedAt ?? command.admittedAt}],
+				}}, context);
+				if ((await marker.wait(context)).status !== "done") throw Error("Reconciliation marker was not recorded");
+				conversationUsage = await harness.usage(context);
+			} finally { await harness.close(context); }
+		}
+		const admission = readRecord<{ submissionId?: number }>(admissionPath(dir, key));
+		publishRecord(receiptPath(dir, key), { failure: readRecord(stoppedPath(dir, key)) ? "cancelled" : "interrupted_reconciled", submissionId: admission?.submissionId, conversationUsage } satisfies HubDurableReceipt);
+		unlinkSync(active);
+	} finally { lock.close(); }
+}
 
 async function run(dir: string, key: string): Promise<void> {
 	process.umask(0o077);
@@ -192,5 +240,5 @@ async function run(dir: string, key: string): Promise<void> {
 
 // Unexpected errors leave the active marker untouched so a later input cannot
 // implicitly resume an unclassified effect. Provider errors above are settled.
-const [dir, key] = process.argv.slice(2);
-await run(dir, key).catch(() => { process.exitCode = 1; });
+const [dir, key, mode] = process.argv.slice(2);
+await (mode === "reconcile" ? reconcile(dir, key) : mode === undefined ? run(dir, key) : Promise.reject(Error("Unknown host mode"))).catch(() => { process.exitCode = 1; });

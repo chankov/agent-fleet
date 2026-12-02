@@ -18,7 +18,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'compare' | 'group-pty' | 'coms' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-replaced' | 'editor-overwritten' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'group-pty' | 'coms' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-replaced' | 'editor-overwritten' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-before-claim' | 'recover-after-claim'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -193,6 +193,15 @@ if (${recoverProbe} && process.argv.includes('rpc')) {
   if (${crash === 'recover-after-claim'}) link(src, dst);
   writeFileSync(fault, String(dst), {flag:'wx',flush:true});
   process.kill(process.pid,'SIGKILL');
+ };
+ (await import('node:module')).syncBuiltinESMExports();
+}
+if (${crash === 'stopped-without-receipt'} && process.argv[1]?.endsWith('/durable-entry-host.ts')) {
+ const link = fs.linkSync;
+ fs.linkSync = (src, dst) => {
+  const result = link(src, dst);
+  if (String(dst).endsWith('.stopped.json')) process.kill(process.pid,'SIGKILL');
+  return result;
  };
  (await import('node:module')).syncBuiltinESMExports();
 }
@@ -1201,7 +1210,11 @@ globalThis.fetch = (input, init) => {
         const active=()=>JSON.parse(readFileSync(join(store,'active.json'),'utf8')) as string;
         const key=active(); const effect=()=>readFileSync(join(dir,'effect.journal'),'utf8');
         assert.equal(effect(),'applied\n'); assert.ok(!existsSync(receiptPath(store,key)));
-        process.kill(pid,'SIGKILL');
+        if(crash==='stopped-without-receipt') {
+            const command = JSON.parse(readFileSync(commandPath(store,key),'utf8'));
+            await ui.rpc('prompt',{message:'/hub-cancel '+command.requestId});
+            await until(()=>existsSync(join(store,key+'.stopped.json')) || undefined,ui.diagnostics);
+        } else process.kill(pid,'SIGKILL');
         await until(()=>{try{process.kill(pid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return true;throw e;}});
         // Simulate reuse by an existing process whose instance differs from the recorded host.
         const ownerFile=join(store,`${key}.owner.json`); const owner=JSON.parse(readFileSync(ownerFile,'utf8'));
@@ -1220,7 +1233,33 @@ globalThis.fetch = (input, init) => {
         assert.deepEqual(exits.map(([code])=>code),[0,0]);
         assert.deepEqual(starts().sort(),[String(pid),...retries.map(child=>String(child.pid))].sort());
         assert.equal(active(),key); assert.ok(!existsSync(receiptPath(store,key)));
-        assert.equal(calls.length,1); assert.equal(effect(),'applied\n'); return;
+        assert.equal(calls.length,1); assert.equal(effect(),'applied\n');
+        // Another input cannot pass the interrupted owner, and a wrong ID reconciles nothing.
+        await attached.rpc('prompt',{message:'Blocked behind the interrupted request'});
+        await message(attached,'hub-durable-failure','Durable Hub: previous_host_interrupted');
+        await attached.rpc('prompt',{message:'/hub-reconcile '+'00000000-0000-4000-8000-000000000000'});
+        await message(attached,'hub-durable-error','Unknown Durable request ID in this session.');
+        assert.equal(active(),key); assert.equal(calls.length,1);
+        // The operator closes it by exact ID: no model request, no replay, and the session accepts input again.
+        const hostsBefore=starts().length;
+        await attached.rpc('prompt',{message:'/hub-reconcile '+unknown.details.requestId});
+        await message(attached,'hub-durable-reconciled');
+        assert.equal(JSON.parse(readFileSync(receiptPath(store,key),'utf8')).failure,crash==='stopped-without-receipt'?'cancelled':'interrupted_reconciled');
+        assert.ok(!existsSync(join(store,'active.json')));
+        assert.equal(starts().length,hostsBefore+1);
+        assert.equal(calls.length,1,'reconciliation must not call the model'); assert.equal(effect(),'applied\n');
+        allowReply=true;
+        await attached.rpc('prompt',{message:'Continue after reconciliation'});
+        await until(()=>calls[1]);
+        const history = calls[1].messages as Array<{role:string;content:unknown}>;
+        const indexOfText = (text:string) => history.findIndex(m => JSON.stringify(m.content).includes(text));
+        const interrupted = indexOfText('Apply fixture operation once');
+        const decision = indexOfText('Earlier effects are unknown');
+        assert.ok(interrupted >= 0 && interrupted < decision && decision < indexOfText('Continue after reconciliation'));
+        assert.match(JSON.stringify(history[decision].content), new RegExp(unknown.details.requestId));
+        await until(()=>attached.events.filter(event=>event.type==='message_end'&&event.message?.customType==='hub-durable-result').at(-1)?.message);
+        assert.equal(calls.length,2,'the interrupted model request is not retried');
+        return;
     }
     const invalid = open('--hub-durable-sesion', 'typo');
 	assert.notEqual((await invalid.exited)[0], 0);

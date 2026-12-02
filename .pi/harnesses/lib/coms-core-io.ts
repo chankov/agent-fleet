@@ -60,6 +60,7 @@ export interface Envelope {
 export type InstructionTag = { version: 1; owner: { project: string; peer: string; sessionId: string; startedAt: string } };
 export interface PromptEnvelope extends Envelope {
 	delivery_version?: 1;
+ delivery_binding?: string;
 	review_protocol?: "v1";
  instruction?: InstructionTag;
 	type: "prompt";
@@ -103,6 +104,7 @@ export interface Pong {
 export interface PendingReply {
 	deliveryOwner?: string;
 	delivery_version?: 1;
+ delivery_binding?: string;
 	review_protocol?: "v1";
 	resolve: (value: any) => void;
 	reject: (err: Error) => void;
@@ -133,6 +135,7 @@ export interface InboundContext {
 
 export interface ComsIdentity {
 	delivery_version?: 1;
+ delivery_binding?: string;
  baseProject?:string;
  targetId?:string;
 	session_id: string;

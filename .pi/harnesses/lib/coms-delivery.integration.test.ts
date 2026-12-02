@@ -22,13 +22,12 @@ test('a reattached Pi Hub recovers out-of-order Pi and Claude replies after a dr
 		'../../agent-fleet/scripts/coms-claude-bridge.ts'
 	);
 	const journal = deliveryJournal(root, project);
-	async function start(name: string) {
-		const branch: any[] = [];
+	async function start(name: string, branch: any[] = [], session = name) {
 		const ctx = {
 			cwd: root,
 			getContextUsage: () => null,
 			model: { id: 'local' },
-			sessionManager: { getBranch: () => branch, getSessionId: () => name },
+			sessionManager: { getBranch: () => branch, getSessionId: () => session },
 			ui: {},
 		} as any;
 		const pi = {
@@ -147,6 +146,26 @@ test('a reattached Pi Hub recovers out-of-order Pi and Claude replies after a dr
 	assert.equal((await restored.peer.list()).deliveries?.length, 2);
 	assert.equal(receiver.branch.filter((row) => row.type === 'custom_message').length, 1);
 
+	// The successor reads the exact persisted turn; a same-name unrelated session cannot settle it.
+	const recoveringPeer = await start('proof');
+	const claimed = await restored.peer.send({target:'proof',prompt:'perform once'});
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(recoveringPeer.branch.length, 1);
+	recoveringPeer.branch.push({type:'message', message:{role:'assistant',stopReason:'stop',content:'original final'}});
+	await recoveringPeer.peer.shutdown();
+	const impostor = await start('proof', recoveringPeer.branch, 'other-session');
+	assert.equal(restored.peer.get(claimed.msg_id).status,'pending');
+	await impostor.peer.shutdown();
+	const verified = await start('proof', recoveringPeer.branch);
+	assert.equal(restored.peer.get(claimed.msg_id).response,'original final');
+	assert.equal(verified.branch.length,2,'no new model turn');
+	verified.peer.setTurnState('working');
+	const prepared = await restored.peer.send({target:'proof',prompt:'queued before restart'});
+	await verified.peer.shutdown();
+	const successor = await start('proof', verified.branch);
+	await restored.peer.updateScope('--resume '+prepared.msg_id);
+	assert.equal(successor.branch.at(-1)?.details?.msg_id,prepared.msg_id);
+	assert.equal(successor.branch.length,3);
 	receiver.peer.setTurnState('working');
 	const cancelled = await restored.peer.send({ target: 'pi', prompt: 'queued' });
 	await restored.peer.updateScope('--cancel ' + cancelled.msg_id);
@@ -197,3 +216,78 @@ for (const boundary of ['before', 'after'])
 		assert.deepEqual(journal.prepared('hub'), []);
 		assert.equal(existsSync(marker) ? readFileSync(marker, 'utf8') : '', boundary === 'after' ? 'one' : '');
 	});
+
+test('a journaled send to an endpoint with no listener is withdrawn, so a fallback cannot race a late claim', async (t) => {
+	const root = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'afcom-'));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const project = 'unreachable';
+	const prior = process.env.PI_COMS_DIR;
+	process.env.PI_COMS_DIR = root;
+	t.after(() => {
+		if (prior === undefined) delete process.env.PI_COMS_DIR;
+		else process.env.PI_COMS_DIR = prior;
+	});
+	const { createComsPeer, writeRegistryAtomic } = await import(`./coms-core.ts?unreachable=${Date.now()}`);
+	const ctx = {
+		cwd: root,
+		getContextUsage: () => null,
+		model: { id: 'local' },
+		sessionManager: { getBranch: () => [], getSessionId: () => 'hub' },
+		ui: {},
+	} as any;
+	const pi = {
+		getFlag: (flag: string) => ({ name: 'hub', project }[flag as 'name' | 'project']),
+		getSessionName() {},
+		appendEntry() {},
+		sendMessage() {},
+	} as any;
+	const hub = createComsPeer({ pi, getContext: () => ctx });
+	await hub.connect({ ctx, defaultNamePrefix: 'fixture', defaultPurpose: '' });
+	t.after(() => hub.shutdown());
+	const gone = {
+		delivery_version: 1 as const,
+		session_id: 'gone-A',
+		endpoint: join(root, 'gone.sock'),
+		started_at: new Date().toISOString(),
+		name: 'gone',
+		cwd: root,
+		pid: process.pid,
+		version: 1 as const,
+		explicit: false,
+		color: '#123456',
+		model: 'fixture',
+		purpose: 'fixture',
+	};
+	writeRegistryAtomic(gone, project);
+	await assert.rejects(hub.send({ target: 'gone', prompt: 'never submitted', require_delivery_v1: true }), /ENOENT|ECONNREFUSED/);
+	const [record] = (await hub.list()).deliveries!;
+	assert.equal(record.state, 'cancelled');
+	assert.deepEqual(hub.get(record.id), { status: 'complete', error: 'cancelled before submission' });
+	assert.equal(hub.pendingReplies.has(record.id), false);
+});
+
+test('replacement Claude bridge settles only the exact claimed turn from a correlated Stop receipt', async t => {
+	const { driveClaude, recoverClaudeDelivery } = await import('../../agent-fleet/scripts/coms-claude-bridge.ts');
+	const root = mkdtempSync(join(tmpdir(),'af-rebind-'));
+	t.after(() => rmSync(root,{recursive:true,force:true}));
+	const journal = deliveryJournal(root,'p');
+	const original = {session_id:'old', endpoint:'socket1', started_at:'1', delivery_binding:'receipt:fixture'};
+	const successor = {...original, session_id:'new',endpoint:'socket2',started_at:'2'};
+	const env = {delivery_version:1 as const,delivery_binding:original.delivery_binding,type:'prompt' as const,msg_id:'ABC01', sender_name:'hub',sender_cwd:root,sender_session:'hub-id', sender_endpoint:'hub.sock', hops:0, timestamp:new Date().toISOString(), prompt:'one turn'};
+	journal.prepare('hub',original,env);
+	assert.equal(journal.claim(original,env),'claimed');
+	let answer = '';
+	await driveClaude(env,{paneId:'pane',replyTimeoutMs:1000,hookSeen:()=>true,markHookSeen(){},now:()=>1,sleep:async()=>{},
+		paneStatus:async()=>'idle',readPane:async()=>'',sendEnter:async()=>{},
+		sendText:async prompt=>{answer='original answer\n'+prompt.match(/<<COMS_DONE:[^>]+>>/)![0];},
+		readHook:()=>answer ? {mtime:2,raw:JSON.stringify({text:answer})}:null});
+	const hook=JSON.stringify({session_id:'session',text:answer});
+	assert.equal(recoverClaudeDelivery(journal,successor,hook,'wrong-session'),false);
+	assert.equal(recoverClaudeDelivery(journal,{...successor,delivery_binding:'other'},hook),false);
+	assert.equal(recoverClaudeDelivery(journal,successor,hook.replace(/\.[a-f0-9]{64}/,'.'+'0'.repeat(64))),false);
+	assert.equal(journal.observe('hub',env.msg_id)?.deliveryState,'claimed');
+	assert.equal(recoverClaudeDelivery(journal,successor,hook,'session'),true);
+	assert.equal(journal.observe('hub',env.msg_id)?.response,'original answer');
+	assert.equal(recoverClaudeDelivery(journal,successor,hook),false);
+	assert.equal(journal.finish(original,env.msg_id,{response:'late original',error:null}),false);
+});
