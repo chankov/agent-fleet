@@ -71,7 +71,7 @@ import {
 	exemptionsFilePath, type AccessRequest,
 } from "../lib/damage-control-shared.ts";
 import { applyModelOverride, clampDelegateDepth, fallbackModelFor, isReadOnlyToolList, MAX_DELEGATE_DEPTH, normalizeAgentInput, safeAgentKey, safePathWithin, taskFingerprint } from "./helpers.ts";
-import { addTaskClockWait, basePersonaName, checkScopePersonaGate, createTaskClock, isReviewPersona, openTaskClock } from "./run-budget.js";
+import { addTaskClockWait, basePersonaName, checkScopePersonaGate, createTaskClock, isReviewPersona } from "./run-budget.js";
 import { checkDocsLane, docsLaneNotice } from "./docs-lane.js";
 import { confirmsExternalBlockerInChat, externalBlockerQuestionError } from "./external-blocker.js";
 import { DEFAULT_RUN_HISTORY_KEEP, normalizeRunHistoryKeep } from "./run-namespace.js";
@@ -182,17 +182,12 @@ import { createCompletionPresentation } from "./input/completions.ts";
 import { createResearchControls } from "./research/controls.ts";
 import { currentPiRuntimeVersion } from "./context-continuity-compat.ts";
 import { createContextPressureLifecycle, createContextPressureRootState } from "./lifecycle/context-pressure.ts";
-import { createTurnLifecycleHandlers, registerTurnPresence, registerTurnSettlement } from "./lifecycle/turn-handlers.ts";
-import { createRunPromptDelivery } from "./lifecycle/run-prompt.ts";
 import { createMonitorSession } from "./lifecycle/monitor-session.ts";
 import { applySessionOverrides, registerSessionOrchestration, resetHubSession } from "./lifecycle/session-orchestration.ts";
 import { openZoom, type TimelineEntry, type Zoomable } from "./ui/zoom.ts";
 import { openHistory } from "./ui/history.ts";
 import { createExecutionHistoryStore, type HistoryEntry } from "./ui/history-store.ts";
-import { createHistoryProjectionMemo, projectCoordinationHistory } from "./history-projection.ts";
 import { isTaskContinuation, latestAcceptedTaskInput, TASK_INPUT_ENTRY_TYPE, TASK_INPUT_MAX_CHARS } from "./task-continuation.ts";
-import { registerOperatorWatchdog } from "./operator-watchdog.ts";
-import type { DriftJudgeInput } from "./dispatch-coms.ts";
 import { createDispatchComs, createDispatchNative, createDispatchObservability, type DelegationChild } from "./dispatch-core.ts";
 import type { FleetRow } from "../lib/fleet-read-model.ts";
 import { gridColumnsForSize } from "../lib/fleet-dashboard-ops.ts";
@@ -219,7 +214,7 @@ import { createRosterPolicy } from "./policy/roster.ts";
 import { createWorkModePolicy } from "./policy/work-mode.ts";
 import { catalogSnapshot, latestPersistedToolCatalog, toolCatalogNotice, TOOL_CATALOG_ENTRY_TYPE, type ToolCatalogDelta } from "./tool-catalog-state.ts";
 import { createToolCatalogRuntime } from "./tool-catalog-runtime.ts";
-import { createUnknownToolCounter, latestPersistedUnknownToolCounter, observeUnknownToolCalls, restoreUnknownToolCounter, unknownToolNotice, UNKNOWN_TOOL_COUNTER_ENTRY_TYPE } from "./unknown-tool-counter.ts";
+import { createUnknownToolCounter, latestPersistedUnknownToolCounter, restoreUnknownToolCounter } from "./unknown-tool-counter.ts";
 import { buildProjectDocsProtocol, buildProjectRulesProtocol, nativeResearchSystemPrompt } from "../lib/context-budget-child-prompt.ts";
 import { join, resolve } from "path";
 import * as fs from "node:fs";
@@ -285,14 +280,14 @@ export default function (extensionApi: ExtensionAPI) { return registerHub(extens
 export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFactory, hostScript?: string, persistBinding?: (binding:unknown)=>void, provideStats?: (get: ReturnType<typeof createDurableEntry>["stats"])=>void) {
 	// One Durable request is one operator turn. The goal loop settles after it exactly as it
 	// does after agent_settled, which a Durable Hub never emits (the UI's own agent takes no turn).
-	let operatorRunStartedAt: number | undefined;
 	const executionHistory = createExecutionHistoryStore();
 	const durableGoalTurns: DurableTurnEvents = {
 		display: () => refreshFleetUi?.(),
 		// The turn ended without reading a message sent meanwhile: it is the human's next input, with all that implies.
 		undelivered: (ctx, text) => { void handleHubInput({ type: "input", text, source: "interactive" }, ctx); },
-		started: text => { goalLoop.agentStart(); goalLoop.requestStarted(text); },
+		started: text => { startMonitorTurn(); goalLoop.agentStart(); goalLoop.requestStarted(text); },
 		settled: (ctx, outcome) => {
+			finishMonitorTurn(outcome.cancelled ? "cancelled" : outcome.state === "effect_unknown" ? "failed" : "completed");
 			goalLoop.beginSettle(false);
 			try {
 				// Durable owns recovery: an unknown effect is never repeated by the goal.
@@ -304,11 +299,9 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			finally { goalLoop.endSettle(); queueMicrotask(coms.dispatchReady); }
 		},
 	};
-	const durable = process.env.AGENT_FLEET_HUB_DURABLE === "1"
-		? createDurableEntry(extensionApi, async () => { await assessHubInput(); return buildHubSystemPrompt().systemPrompt; }, grant, hostScript, () => accessTaskIdentity(), persistBinding, () => durableFleetPhase(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() })), () => DURABLE_FLEET_CALL_MS, () => sessionDir, durableGoalTurns, executionHistory)
-		: undefined;
-	if (durable) provideStats?.(durable.stats);
-	const pi = durable?.api ?? extensionApi;
+	const durable = createDurableEntry(extensionApi, async () => { await assessHubInput(); return buildHubSystemPrompt().systemPrompt; }, grant, hostScript, () => accessTaskIdentity(), persistBinding, () => durableFleetPhase(processState, evaluateProcessObligations(processState, { writable: true, currentRevision: currentProcessRevision, privateUse: privateProofUse() })), () => DURABLE_FLEET_CALL_MS, () => sessionDir, durableGoalTurns, executionHistory);
+	provideStats?.(durable.stats);
+	const pi = durable.api;
 	pi.registerFlag("fleet-session", { description: "Reattach a Durable Hub session by id", type: "string" });
 	// ── Embedded coms: identity CLI flags ──
 	// Registered here (factory load time) so pi's CLI parser accepts them. Because
@@ -330,11 +323,11 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
  const refreshConnections=()=>{void codexControls.refresh();};
 	const coms = createComsPeer({
 		pi,
-		getDeliveryOwner: () => durable?.comsOwner,
+		getDeliveryOwner: () => durable.comsOwner,
 		getContext: () => currentCtx,
 		instructionReceipts: true,
-		submitDurableInstruction: durable?.submitInstruction,
-		durableInstructionBusy: durable?.busy,
+		submitDurableInstruction: durable.submitInstruction,
+		durableInstructionBusy: durable.busy,
 		onPeersChanged: () => refreshFleetUi(),
 		handleCustomStream: (socket, envelope, buffered) => codexControls.control.handleStream(socket, envelope, buffered),
 		handleCustomEnvelope: (socket, envelope) => {
@@ -369,6 +362,12 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	let monitorLifecycle: ReturnType<typeof createMonitorLifecycle> | null = null;
 	let monitorHubId: string | null = null;
 	let monitorTurnId: string | null = null;
+	// The Hermes monitor sees each Durable request as one Hub turn, the parent of the agents it dispatches.
+	function finishMonitorTurn(status: "completed" | "cancelled" | "failed") { if (monitorBridge && monitorTurnId) { monitorBridge.finishParent(monitorTurnId, status); monitorTurnId = null; } }
+	function startMonitorTurn() {
+		finishMonitorTurn("completed");
+		if (monitorBridge && monitorHubId) { monitorTurnId = `hub-turn-${monitorHubId}-${crypto.randomUUID()}`; monitorBridge.startParent({ id: monitorTurnId, hubInstanceId: monitorHubId, checkoutId: currentCtx?.cwd || process.cwd() }); }
+	}
 	let monitorBridge: ReturnType<typeof createMonitorSessionBridge> | null = null;
 	let monitorOwnerId: string | undefined;
 
@@ -552,7 +551,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	let pendingTaskTransition = false;
 	let transitionDiversions = 0;
 	let transitionHintDelivered = false;
-	let transitionBatchRefused = false;
 	const processBlock = () => treeRestoreFailure ? { reason: "process_state_corrupt", message: `The Hub did not finish restoring its state from this branch of the session tree (${treeRestoreFailure}); dependent effects remain refused. Ask the human to move in the tree again or resume the session. Never edit session JSONL or reset obligations.` } : goalSwitchFailure ? { reason: "process_state_corrupt", message: `The Hub recorded a confirmed new goal and its task but did not finish switching to them (${goalSwitchFailure}); dependent effects remain refused. Ask the human to resume the session or move in the tree, which restores the new task from its record. Never edit session JSONL or reset obligations.` } : processPersistenceBlocked ? { reason: "process_state_corrupt", message: "Process persistence is blocked; dependent effects remain refused. Ask the human to run /af-task-triage-recover for a checked in-session append/readback; if it refuses, inspect or resume a valid session. Never edit session JSONL or reset obligations." } : pendingTaskTransition ? { reason: "task_transition_pending", message: taskTransitionRecoveryHint } : null;
 	function durableFleetPhase(state: ProcessObligationState, verdict: ProcessVerdict) {
 		const revision = state.acceptance.revision;
@@ -566,7 +564,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	const persistProcessVerdict = (state: ProcessObligationState, verdict: ProcessVerdict) => {
 		try { pi.appendEntry("agent-hub-process-state", processAuditRecord(state, verdict)); }
 		catch { processPersistenceBlocked = true; return; }
-		try { durable?.recordFleetPhase(durableFleetPhase(state, verdict)); }
+		try { durable.recordFleetPhase(durableFleetPhase(state, verdict)); }
 		catch { /* Projection failure never changes the authoritative verdict. */ }
 	};
 	// Duplicate-dispatch guard: fingerprints of (agent, task) already dispatched
@@ -629,12 +627,8 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	let unknownToolCounter = createUnknownToolCounter({ limit: 3 });
 	const toolCatalogRuntime = createToolCatalogRuntime(catalogSnapshot("operator", []));
 	let latestToolCatalogDelta: ToolCatalogDelta | null = null;
-	let latestUnknownToolNotice = "";
-	const seenUnknownToolCalls = new Set<string>();
 	const resetUnknownToolCounterForCurrentTask = () => {
 		unknownToolCounter.resetForNewTask(noProgress.taskId());
-		seenUnknownToolCalls.clear();
-		latestUnknownToolNotice = "";
 	};
 	const budgetCtx = createBudgetContext({
 		getBudgetOverrides: () => budgetOverrides,
@@ -824,13 +818,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			}
 		}
 	});
-	pi.on('before_provider_request', async (_event,ctx) => {
-		const active=readActiveProfile();
-		if(!ctx.model || !active || !hasExplicitDispatcher(active.profile)) return;
-		try { assertProfileModel(`${ctx.model.provider}/${ctx.model.id}`,active); }
-		catch(error) {ctx.abort();ctx.ui.notify(String(error),'error');}
-	});
-
 	function appendDeclaredScope(task: string, scopeGlobs: string[]): string {
 		if (!scopeGlobs || scopeGlobs.length === 0) return task;
 		return task + `\n\n## Declared scope — advisory guardrail\nStay within these paths/globs when changing files; changes outside them will be flagged to the dispatcher for a human decision, not auto-reverted.\n${scopeGlobs.map(s => `- ${s}`).join("\n")}`;
@@ -912,8 +899,8 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	});
 	let fleetActions: ReturnType<typeof createFleetActions<AgentState, ResearchState>> | null = null;
 	let fleetUiGeneration = 0;
-	// A Durable Hub's turn runs in its host; otherwise it is Pi's own run. One source for every view.
-	const operatorView = (): OperatorView | null => durable ? durable.operator() : goalController.pending() ? { state: "waiting", label: "confirm the goal" } : goalLoop.runActive() ? { state: "working", startedAt: operatorRunStartedAt } : null;
+	// The operator's turn runs in the Durable host. One source for every view.
+	const operatorView = (): OperatorView | null => durable.operator();
 	const gridUI = createGridUI({
 		getWidgetContext: () => widgetCtx,
 		getRows: now => fleetSource.rows(now, { showFinished: true }),
@@ -998,7 +985,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		spawnPiAgent,
 	});
 	const { dispatchViaComs, runDriftJudge, runReturnExtraction } = dispatchComs;
-	registerOperatorWatchdog(pi, { setting: () => watchdogSetting, taskId: () => noProgress.taskId(), task: () => hubTaskText, runDriftJudge: (input, ctx) => runDriftJudge(input as unknown as DriftJudgeInput, ctx as ExtensionContext) });
 
 	const nativeDispatch = createDispatchNative({
 		traceNative: (owner, actor) => createNativeExecutionTrace(executionTrace, owner, actor),
@@ -1280,7 +1266,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 				pendingTaskTransition = false;
 				transitionDiversions = 0;
 				transitionHintDelivered = false;
-				transitionBatchRefused = false;
 				try { pi.appendEntry(TASK_TRANSITION_ENTRY_TYPE, { pending: false }); } catch { processPersistenceBlocked = true; }
 				return next;
 			},
@@ -1340,7 +1325,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
  // Both the slash command and the registered tool enter here. Even when the
  // saved specialist is a peer, continuation first needs a local researcher.
  const continueTask: typeof runContinuation = async (id, request, signal, onUpdate, ctx) => {
-  if (!durable) return runContinuation(id, request, signal, onUpdate, ctx);
   const refuse = (reason: string, text: string) => ({
    content: [{ type: 'text' as const, text: 'Durable local continuation refused: ' + text }],
    details: { status: 'recovery_refused', reason, started: false, exitCode: 1 },
@@ -1469,7 +1453,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			return { ok: false, reason: "goal_persistence_failed", message: `The new goal and task could not be saved to the session journal (${error instanceof Error ? error.message : String(error)}); nothing changed.` };
 		}
 		try {
-			pendingTaskTransition = false; transitionDiversions = 0; transitionHintDelivered = false; transitionBatchRefused = false;
+			pendingTaskTransition = false; transitionDiversions = 0; transitionHintDelivered = false;
 			processState = state;
 			taskIdentityReset.run(newTaskId, () => resetTaskWindow(at, true, hubTaskText ?? ""));
 			bindSemanticScope(newTaskId, hubTaskText ? createHash("sha256").update(hubTaskText).digest("hex") : "");
@@ -1550,9 +1534,9 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		// Pi refuses a prompt while compaction runs, before any input handler sees it; a
 		// queued recovery turn (continuation or replayed input) already carries the task on.
 		compacting: ctx => pressureRootState.automaticPending || pressureRootState.automaticRunning || pressureLifecycle.recoveryTurnPending() || !ctx.isIdle(),
-		// A Durable Hub's turn runs in its host: Pi itself stays idle while a request is in flight.
-		idle: ctx => ctx.isIdle() && !durable?.busy(),
-		// Under Durable the input handler admits the follow-up and submits it as the next request.
+		// The operator's turn runs in the Durable host: Pi itself stays idle while a request is in flight.
+		idle: ctx => ctx.isIdle() && !durable.busy(),
+		// Submitted as the next Durable request; durableGoalTurns.started marks it as the goal's turn.
 		send: message => pi.sendUserMessage(message),
 		notify: (ctx, message, level) => { try { ctx.ui.notify(message, level); } catch { /* print mode */ } },
 		humanInput: () => { if (achievedGoalShown) { achievedGoalShown = null; refreshGoalView(); } },
@@ -1591,11 +1575,10 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		afterActivation: ctx => goalLoop.activated(ctx),
 	});
 	// Set when a Hermes watchdog request starts or joins the run; cleared when it settles.
-	let goalWatchdogTurn = false;
 	registerGoalTools(pi, {
 		// The source comes from what started the turn, never from the tool's arguments.
 		propose: async ({ condition, checklist }, ctx, signal) => {
-			const origin = goalProposalSource({ watchdogTurn: goalWatchdogTurn, inbound: coms.servingInbound });
+			const origin = goalProposalSource({ watchdogTurn: false, inbound: coms.servingInbound });
 			if ("refused" in origin) return { status: "refused", reason: "watchdog_turn", message: origin.refused };
 			if (checklist === undefined) return goalController.propose({ condition, source: origin.source }, ctx, signal);
 			// The same rules as set_assertions: every row names its source.
@@ -1635,12 +1618,12 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 					isolatedWriterAgents.has(key) || effectiveProcessStage(processState, 'confirmation')) return undefined;
 				const route = resolveDispatchBackend({ agentName: key, policy: dispatchPolicy, livePeerNames: peersInScope().map(peer => peer.name) });
 				// Pin a live peer: disappearance or a later peer gate must not fall through
-				// to an unowned Legacy child. The peer-required wait already has no fallback.
+				// to an unowned local child. The peer-required wait already has no fallback.
 				return route.backend === 'coms' ? 'coms' as const : route.backend === 'await-coms' ? 'auto' as const : undefined;
 			};
 			const refuseLocalRestart = () => ctx.ui.notify('Durable local restart refused: no live command owner is bound to a new worker attempt. No local restart started.', 'warning');
 			let backend: 'auto' | 'coms' = 'auto';
-			if (durable) {
+			{
 				if (state.proc || (state.status === 'running' && state.lastBackend !== 'coms')) { refuseLocalRestart(); return; }
 				const peer = peerRestart();
 				if (!peer) {
@@ -1684,7 +1667,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 				else await cancelLocalWaitOnly({ abort: state.comsAbort, monitorBridge, monitorKey: monitorKeyForAgent(state.def.name, state.dispatchId ?? state.runCount), event: { kind: "restart" } });
 				await terminated;
 			}
-			if (durable && backend === 'auto') {
+			if (backend === 'auto') {
 				const peer = peerRestart();
 				if (!peer) { refuseLocalRestart(); return; }
 				backend = peer;
@@ -2211,11 +2194,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		openFleetConfig: ctx => openFleetConfig(ctx),
 	});
 
-	// Root owns subscription order; lifecycle modules own handler bodies.
-	registerTurnPresence(pi, {
-		beforeAgentPresence: () => { operatorRunStartedAt = Date.now(); pressureLifecycle.agentStart(); goalLoop.agentStart(); turnHandlers.beforeAgentPresence(); refreshFleetUi?.(); },
-	});
-
 	// /af-handoff <peer> — hand the session off to a coms peer. Per decision G1 we do NOT
 	// extract the compaction summary; instead we ask the dispatcher LLM (next turn) to
 	// compose a SELF-CONTAINED brief and coms_send it, then await + relay the reply.
@@ -2246,7 +2224,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		if (block && !statusRead && !goalProposal && toolName !== "set_risk_scope" && toolName !== "ask_user") {
 			const decision = transitionToolDecision(transitionHintDelivered, transitionDiversions, block.message);
 			transitionDiversions = decision.nextCount;
-			transitionBatchRefused = true;
 			if (decision.terminate) ctx?.abort?.();
 			finishPolicy({ status: "blocked" });
 			return { block: true, terminate: decision.terminate, reason: decision.reason };
@@ -2284,7 +2261,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		} catch (error) { finishPolicy({ status: "failed" }); throw error; }
 		finally { finishPolicy({ status: "allowed" }); }
 	});
-	pi.on("tool_execution_start", async event => turnHandlers.toolStart(event));
 	observeAskUserResults(({ params, result, phase }) => {
 		const pack = capabilityConfirmationPack(params.context);
 		if (!pack) return;
@@ -2298,8 +2274,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		}
 	});
 
-	pi.on("tool_execution_end", async event => turnHandlers.toolEnd(event));
-
 	// ── System Prompt Override ───────────────────
 
 
@@ -2309,7 +2283,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		getArtifactRoot: () => sessionDir ? artifactsRoot() : null,
 		getCapabilityResolution,
 		getActiveTools: () => pi.getActiveTools(),
-		getToolCatalogNotice: () => [latestToolCatalogDelta ? toolCatalogNotice(latestToolCatalogDelta) : "", latestUnknownToolNotice].filter(Boolean).join("\n"),
+		getToolCatalogNotice: () => latestToolCatalogDelta ? toolCatalogNotice(latestToolCatalogDelta) : "",
 		getAgents: () => dispatchableAgentDefs().map(def => ({
 			name: def.name,
 			displayName: displayName(def.name),
@@ -2362,38 +2336,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		return { systemPrompt: `${built.systemPrompt}\n\nTask-triage (experimental, uncertain): ${JSON.stringify(taskTriage?.status ?? { status: "skipped", detail: "consumer_off" })}. This does not change limits or authorize effects.${processPersistenceBlocked || treeRestoreFailure || goalSwitchFailure ? ` BLOCKED: ${processBlock()!.message}` : pendingTaskTransition ? ` ${taskTransitionPromptNotice}` : ""}${missingRoles ? ` ${missingRoles} Never substitute an unrelated role.` : ""}${additions ? ` ${additions}` : ""}` };
 	}
 
-	const turnHandlers = createTurnLifecycleHandlers({
-		setTurnState: state => coms.setTurnState(state),
-		finishMonitorTurn: () => { if (monitorBridge && monitorTurnId) { monitorBridge.finishParent(monitorTurnId, "completed"); monitorTurnId = null; } },
-		startMonitorTurn: () => { if (monitorBridge && monitorHubId) { monitorTurnId = `hub-turn-${monitorHubId}-${crypto.randomUUID()}`; monitorBridge.startParent({ id: monitorTurnId, hubInstanceId: monitorHubId, checkoutId: currentCtx?.cwd || process.cwd() }); } },
-		startAskUser: id => executionHistory.startAskUser(id), endAskUser: (id, at) => executionHistory.endAskUser(id, at),
-		getExternalBlockerMarker: () => externalBlockerMarker, acknowledgeExternalBlocker,
-		addAskUserWait: waitMs => { if (waitMs > 0) taskClock = addTaskClockWait(taskClock, waitMs); },
-		applyWorkMode: applyWorkModeTools, closeTurnActiveTime, openTaskClock: at => { taskClock = openTaskClock(taskClock, at); }, startHistoryTurn: at => executionHistory.startTurn(at),
-		resetTurnBudgetState: () => {
-			turnDispatchCount = 0; turnResearchCount = 0; turnDispatchFingerprints.clear();
-			if (turnReport.dispatches.length > 0 || turnReport.research > 0 || turnReport.refusals > 0) { lastTurnReport = turnReport; sessionTotals.turns++; }
-			turnReport = freshTurnReport();
-		},
-		buildPrompt: buildHubSystemPrompt, endHistoryTurn: at => executionHistory.endTurn(at),
-		unaddressedPeerWarning: () => unaddressedPeerSweep(Array.from(hubSpawnedPeers.values()))?.message ?? null,
-		settlePeerTurn: ctx => coms.settleTurn(ctx, { dispatchQueued: false }),
-		settlePressure: ctx => pressureLifecycle.agentSettled(ctx),
-		dispatchQueuedPeerTurn: () => coms.dispatchQueued(),
-		// The Hub's own abort for compaction is not an interruption of the goal.
-		beginGoalTurn: () => goalLoop.beginSettle(pressureLifecycle.ownInterrupt()),
-		goalSettleFailed: (ctx, error) => goalLoop.settleFailed(ctx, error),
-		settleGoal: (ctx, aborted) => goalLoop.settle(ctx, aborted),
-		endGoalTurn: () => { goalWatchdogTurn = false; goalLoop.endSettle(); },
-	});
-	// Pi 1.1.0 skips before_agent_start for custom-message runs; build the same Hub prompt for them at agent_start.
-	const runPromptDelivery = createRunPromptDelivery({ startUnannouncedRun: () => turnHandlers.beforeUnannouncedRun() });
-	pi.on("agent_start", () => runPromptDelivery.agentStart());
-	pi.on("context_with_system", event => {
-		const messages = runPromptDelivery.project(event.messages);
-		return messages ? { messages } : undefined;
-	});
-	pi.on("agent_settled", () => runPromptDelivery.settle());
 	async function assessHubInput() {
 		if (taskTriageTestTransportActive && process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD) {
 			try { fs.appendFileSync(process.env.AGENT_HUB_TASK_TRIAGE_FAKE_STATE_RECORD, JSON.stringify({ pid: process.pid, phase: "before_agent_start", consumerPresent: !!taskTriage, consumerStatus: taskTriage?.status.status ?? null, consumerDetail: taskTriage?.status.detail ?? null, calls: taskTriage?.calls ?? null, processPersistenceBlocked, rosterBlocked: false, pendingTaskTransition }) + "\n"); } catch { /* diagnostic only */ }
@@ -2421,14 +2363,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		// Assessment can open a plan/review lease after input resolved its original packs.
 		if (taskTriage) workModePolicy.refreshCapabilities();
 	}
-	pi.on("before_agent_start", async () => {
-		runPromptDelivery.announce();
-		await assessHubInput();
-		const result = turnHandlers.beforeAgentStart();
-		toolCatalogRuntime.beginTurn();
-		return result;
-	});
-
 	const pressureLifecycle = createContextPressureLifecycle({
   continuity: { pi, runtimeVersion: currentPiRuntimeVersion(), taskIdentity: (() => { let token: object | undefined, revision=0; return () => { const next=noProgress.taskToken(); if(next!==token){token=next;revision++;} return {task:noProgress.taskId(),revision}; }; })() },
 		getState: () => pressureRootState,
@@ -2448,41 +2382,12 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
             restoredTaskInput = undefined;
             if (resumedInput) text = resumedInput;
             else if (text.length <= TASK_INPUT_MAX_CHARS) { try { pi.appendEntry(TASK_INPUT_ENTRY_TYPE, { text }); } catch { /* restore aid only */ } }
-			if (evaluatedTaskTriageInputChanged(taskTriage?.current ?? null, text)) { pendingTaskTransition = true; transitionDiversions = 0; transitionHintDelivered = false; transitionBatchRefused = false; try { pi.appendEntry(TASK_TRANSITION_ENTRY_TYPE, { pending: true }); } catch { processPersistenceBlocked = true; } }
+			if (evaluatedTaskTriageInputChanged(taskTriage?.current ?? null, text)) { pendingTaskTransition = true; transitionDiversions = 0; transitionHintDelivered = false; try { pi.appendEntry(TASK_TRANSITION_ENTRY_TYPE, { pending: true }); } catch { processPersistenceBlocked = true; } }
 			hubTaskText = text;
             executionTrace.input(crypto.randomUUID());
             try { noProgress.persistTaskIdentity(); acceptDamageGuardInput(pi, text); bindSemanticScope(noProgress.taskId(), createHash("sha256").update(text).digest("hex")); } catch { processPersistenceBlocked = true; }
 			taskTriage?.input(text, "interactive");
 		},
-	});
-	pi.on("message_start", event => { const message = (event as { message?: { role?: string; customType?: string } }).message; goalLoop.messageStart(message); if (message?.role === "custom" && message.customType === "hermes-watchdog-invoke") goalWatchdogTurn = true; });
-	pi.on("message_end", async (event, ctx) => {
-		const diagnostics = observeUnknownToolCalls({ message: event.message, catalog: toolCatalogRuntime.catalogForMessage(), taskId: unknownToolCounter.snapshot().activeTaskId || noProgress.taskId(), counter: unknownToolCounter, seenCallIds: seenUnknownToolCalls });
-		for (const diagnostic of diagnostics) {
-			latestUnknownToolNotice = unknownToolNotice(diagnostic);
-			try { pi.appendEntry(UNKNOWN_TOOL_COUNTER_ENTRY_TYPE, { snapshot: unknownToolCounter.snapshot(), diagnostic }); } catch {}
-		}
-  if (event.message.role === 'toolResult' && noProgress.hasRecoverableOperations() !== pi.getActiveTools().includes('recover_task')) applyWorkModeTools();
-		pressureLifecycle.messageEnd(event, ctx);
-	});
-	pi.on("turn_start", event => { toolCatalogRuntime.beginModelRequest(); hubCapture.start(event.turnIndex); });
-	pi.on("turn_end", async (event, ctx) => {
-		if (transitionBatchRefused && pendingTaskTransition) transitionHintDelivered = true;
-		transitionBatchRefused = false;
-		await pressureLifecycle.turnEnd(ctx);
-		const text = event.message.role === "assistant" ? event.message.content.filter(c => c.type === "text").map(c => c.text).join("") : "";
-		hubCapture.end(event.turnIndex, text);
-	});
-	// Stable historical views keep the provider prompt cache valid between turns.
-	const historyProjection = createHistoryProjectionMemo();
-	pi.on("context", async (event, ctx) => {
-        const projection=projectCoordinationHistory(event.messages,sessionDir,historyProjection);
-        if(projection.added)try{pi.appendEntry("agent-hub-context-projection",{projected:projection.projected,added:projection.added,savedBytes:projection.savedBytes});}catch{/* diagnostics cannot alter the model view */}
-		pressureLifecycle.context(ctx);
-		const context = hubCapture.hubContext();
-		const text = context && proactiveRuntime?.feedback?.take("hub", "direct", context);
-		if (text) { proactiveHubDeliveries++; return { messages: [...projection.messages, { role: "custom" as const, customType: "agent-fleet.proactive-advisory", content: text, display: false, timestamp: Date.now() }] }; }
-        if(projection.projected)return {messages:projection.messages};
 	});
 	pi.on("session_compact", async (event, ctx) => {
 		// A goal continuation submitted during the compaction was refused before input;
@@ -2515,7 +2420,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		// While a Durable request runs, what the human types steers it and interrupts nothing: the task and
 		// its input revision stay as they are, so the running request keeps its leases and its agents keep
 		// working. /hub-stop is the interrupt. Commands, images and Hub-generated input take the usual path.
-		if (durable?.busy() && event.source !== "extension" && typeof event.text === "string" && event.text.trim() && !event.text.trimStart().startsWith("/") && !event.images?.length && durable.steer(ctx, event.text)) {
+		if (durable.busy() && event.source !== "extension" && typeof event.text === "string" && event.text.trim() && !event.text.trimStart().startsWith("/") && !event.images?.length && durable.steer(ctx, event.text)) {
 			goalLoop.onInput(event.text, event.source, "handled", ctx);
 			try { pi.appendEntry(TASK_STEER_ENTRY, { text: event.text.slice(0, TASK_INPUT_MAX_CHARS) }); } catch { /* audit aid only */ }
 			return { action: "handled" };
@@ -2523,12 +2428,9 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		const outcome = pressureLifecycle.input(event, ctx);
 		// The goal recognises its own follow-up and drops it if the goal stopped meanwhile.
 		const action = goalLoop.onInput(event.text ?? "", event.source, outcome.action, ctx);
-		if (durable && action !== "handled") {
-			await durable.input(ctx, event.text, event.images);
-			return { action: "handled" };
-		}
-		if (clipboard.images.length && action === "continue") return { action: "transform", text: event.text, images: event.images };
-		return { action };
+		// Pi never takes the turn: whatever was not consumed above is the next Durable request.
+		if (action !== "handled") await durable.input(ctx, event.text, event.images);
+		return { action: "handled" };
 	};
 	pi.on("input", handleHubInput);
 
@@ -2577,7 +2479,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		pendingTaskTransition = restoredTransition !== false;
 		transitionDiversions = 0;
 		transitionHintDelivered = false;
-		transitionBatchRefused = false;
 		try { processState = latestProcessState(sessionEntries); processPersistenceBlocked = restoredTransition === "corrupt" || view.corrupt; }
 		catch { processState = createProcessState(); processPersistenceBlocked = true; }
 		taskTriage?.restore(sessionEntries);
@@ -2661,7 +2562,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	 * own journal: a command is anchored to the file it was admitted in.
 	 */
 	function importAttachedState(ctx: ExtensionContext): void {
-		const file = durable?.previousJournal();
+		const file = durable.previousJournal();
 		if (!file || attachAlreadyImported(journalEntries(ctx), file)) return;
 		let copied = 0;
 		try {
@@ -2822,7 +2723,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		restoreRoster: async (_ctx) => {
 			await restoreJournalState(_ctx, restoreEntries ?? journalEntries(_ctx), "start");
 			// The history of an attached Durable session is rebuilt from its receipts, after this start's reset.
-			try { durable?.restoreHistory(); } catch { /* the history starts empty */ }
+			try { durable.restoreHistory(); } catch { /* the history starts empty */ }
 		},
 		resolveCapabilities: async (_ctx) => {
 			// Probe for `ask_user` (registered by the `pi-ask-user` companion package
@@ -2922,7 +2823,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		// its own work is in flight, then rebuilds from the target branch.
 		state: () => ({
 			// A Durable request in flight is the operator's turn in progress.
-			settling: turnHandlers.settling() || durable?.busy() === true,
+			settling: durable.busy(),
 			compaction: pressureRootState.automaticPending || pressureRootState.automaticRunning || pressureLifecycle.recoveryTurnPending(),
 			// After a failed restore the guard may still hold the previous branch's operations;
 			// moving again is the way out, so they do not block it.
@@ -2943,18 +2844,6 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	}, () => {
 		// Also when a step threw: Pi keeps the session, so capability changes must be journaled again.
 		restoreEntries = null; capabilityPersistenceHeld = false;
-	});
-
-	// Ledger and process tools change the goal rows; file edits show at turn end.
-	const GOAL_REFRESH_TOOLS = new Set(["set_assertions", "update_assertion", "set_risk_scope", "dispatch_agent", "recover_task"]);
-	pi.on("tool_execution_end", event => { goalStateMemo = null; if (goalViewCache && GOAL_REFRESH_TOOLS.has(String((event as { toolName?: unknown }).toolName))) refreshGoalView(); });
-	pi.on("agent_end", async (_event, ctx) => {
-		if (goalViewCache) refreshGoalView();
-		toolCatalogRuntime.endTurn();
-		await turnHandlers.agentEnd(ctx);
-	});
-	registerTurnSettlement(pi, {
-		agentSettled: (ctx, aborted) => turnHandlers.agentSettled(ctx, aborted),
 	});
 
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {registerFixturePeer,fixturePeerTurn} from './durable-coms.fixture.ts';
 import { groupFixture } from './durable-group.fixture.ts';
@@ -19,7 +19,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'group-pty' | 'coms' | 'codex-inbound' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'a1-command-recover-legacy' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'group-pty' | 'coms' | 'codex-inbound' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -318,25 +318,27 @@ globalThis.fetch = (input, init) => {
 
 	if (crash==='compare') {
 		allowReply=true;
-		for (const backend of ['legacy','durable'] as const) {
-			Object.assign(childEnv, { AGENT_FLEET_DURABLE_ENABLED: backend === 'legacy' ? '0' : '1' });
+		{
 			const ui=open();
-			const state=await ui.rpc('get_state');
-			const sid=backend==='durable' ? (await message(ui,'hub-durable-session')).details.sessionId : state.sessionId;
+			const sid=(await message(ui,'hub-durable-session')).details.sessionId;
 			const initial=calls.length;
 			await ui.rpc('prompt',{message:'Return the single comparison answer.'});
 			const answer='fixture-original-'+(initial+1);
-			if (backend==='durable') await message(ui,'hub-durable-result',answer);
-			else await until(()=>ui.events.some(e=>e.type==='agent_end')||undefined,ui.diagnostics);
+			await message(ui,'hub-durable-result',answer);
 			assert.equal(calls.length-initial,1);
 			await ui.stop();
 			const begin=performance.now();
-			const restored=backend==='durable' ? open('--fleet-session',sid) : open('--session',state.sessionFile);
-			if(backend==='durable') await message(restored,'hub-durable-result',answer);
-			else assert.match(JSON.stringify(await restored.rpc('get_messages')),new RegExp(answer));
-			t.diagnostic(JSON.stringify({backend,reattachMs:Math.round(performance.now()-begin),requests:calls.length-initial,restoredReplies:1}));
+			const restored=open('--fleet-session',sid);
+			await message(restored,'hub-durable-result',answer);
+			t.diagnostic(JSON.stringify({reattachMs:Math.round(performance.now()-begin),requests:calls.length-initial,restoredReplies:1}));
 			assert.equal(calls.length-initial,1);
 			await restored.stop();
+			// The removed backend and Pi's own history flags are refused before anything starts.
+			for (const [args, reason] of [[['--hub-backend','legacy'], /Legacy Hub backend was removed/], [['--session','x'], /--fleet-session <id>/], [['--no-session'], /persistent session/]] as const) {
+				const refused=spawnSync('just',['fleet','hub',...args,'--mode','rpc'],{cwd,env:{...process.env,...childEnv},encoding:'utf8',timeout:30000});
+				assert.notEqual(refused.status,0);
+				assert.match(refused.stderr,reason);
+			}
 		}
 		return;
 	}
@@ -611,8 +613,7 @@ globalThis.fetch = (input, init) => {
 		await observer.stop();
 		return;
 	}
-	if (crash === 'a1-command-recover' || crash === 'a1-command-recover-legacy') {
-		const legacy = crash === 'a1-command-recover-legacy';
+	if (crash === 'a1-command-recover') {
 		execFileSync('git', ['init', '-q', cwd]);
 		// Use the pinned SDK's real session switch and Fleet journal restoration.
 		const { SessionManager } = await import('@earendil-works/pi-coding-agent');
@@ -627,8 +628,8 @@ globalThis.fetch = (input, init) => {
 
 		const path = manager.getSessionFile()!;
 		writeFileSync(path, [manager.getHeader(), ...manager.getEntries()].map(row => JSON.stringify(row)).join('\n') + '\n');
-		const ui = open('--hub-backend', legacy ? 'legacy' : 'durable');
-		if (!legacy) await message(ui, 'hub-durable-session');
+		const ui = open('--hub-backend', 'durable');
+		await message(ui, 'hub-durable-session');
 		await ui.rpc('switch_session', { sessionPath: path });
 		const notices = (from: number) => ui.events.slice(from).filter(event => event.method === 'notify').map(event => event.message).join('\n');
 		const beforeInspect = ui.events.length;
@@ -639,9 +640,7 @@ globalThis.fetch = (input, init) => {
 		const rows = recoveryRows();
 
 		await ui.rpc('prompt', { message: `/af-recover continue ${ticket.operationId} ${ticket.attemptId}` });
-		// Legacy still reaches its real research port, which refuses this fixture's
-		// intentionally uninstalled researcher, rather than the Durable owner fence.
-		assert.match(notices(before), legacy ? /researcher did not produce a completed result.*unknown_agent/ : /Durable local continuation refused.*live.*owner/, ui.diagnostics());
+		assert.match(notices(before), /Durable local continuation refused.*live.*owner/, ui.diagnostics());
 		assert.deepEqual(recoveryRows(), rows, 'no attempt or grant was recorded');
 		assert.equal(calls.length, 0, 'no recovery model work');
 		assert.ok(!ui.events.slice(before).some(event => event.method === 'select' || event.method === 'confirm'));
@@ -1294,12 +1293,5 @@ globalThis.fetch = (input, init) => {
  assert.doesNotMatch(JSON.stringify(toolResults),/NEVER-TRANSMIT-FIXTURE/);
  await message(passive,"hub-durable-result","fixture-original-10");
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
-	const legacy = open("--hub-backend", "legacy");
-	await legacy.rpc("prompt", { message: "A legacy prompt uses native Pi." });
-	await until(() => legacy.events.find(event => event.type === "agent_end"));
-	assert.equal(calls.length, 11);
-	assert.notEqual(calls[10].pid, calls[1].pid);
-	assert.equal(legacy.events.some(event => event.message?.customType === "hub-durable-session"), false);
 	assert.deepEqual(readdirSync(storeRoot), [store]);
-	assert.equal(readdirSync(join(storeRoot, store)).filter(file => file.endsWith(".command.json")).length, 11);
 }

@@ -698,8 +698,7 @@ fallback stream keeps the legacy zoom controls. Both overlays size to the termin
 execution **tree**:
 
 - **Operator turns** — each locally started Durable request has an `Operator (model name)` row, even
-  without workers. Reattaching does not backfill timings from old receipts. Legacy turns still show
-  `Dispatcher (dispatcher)` only when they launched a worker.
+  without workers. Reattaching does not backfill timings from old receipts.
 - **Dispatched specialists and research helpers** nest one level beneath the turn that launched them;
   **delegate sub-sub-agents** nest one level deeper still under the specialist that spawned them — in
   start order at every level.
@@ -730,7 +729,7 @@ history is rebuilt from the Durable receipts: each settled request with the agen
 called, laid out one after another (a receipt keeps a call's duration, not its start, and not an
 agent's own helpers). The operator line shows what the
 operator's own turn is doing (`⬘ operator  thinking · turn 4 · 38s`, with the call in flight when the
-terminal is wide enough) on a Durable and on a Legacy Hub alike. Its mark turns (`⬘ ⬗ ⬙ ⬖`) only while
+terminal is wide enough). Its mark turns (`⬘ ⬗ ⬙ ⬖`) only while
 something runs: in the accent colour while the operator works, dim as `operator  waiting for agents`
 while only agents work, and it stops as `◆ operator  needs you` when the human is awaited. A turn
 that has reported nothing for 30 seconds says `quiet <time>` instead of only animating. With
@@ -1316,8 +1315,8 @@ under `~/.pi/coms/projects/<project>/agents/<name>.json` and is created at runti
   to your project and excluding private peers; the LLM cannot widen it (see
   [Pool scope is the reach boundary](#pool-scope-is-the-reach-boundary)).
 - `coms_send` — send a prompt to a peer **in your pool**; returns a `msg_id`
-- `coms_await` — **block** until that `msg_id`'s reply lands (default 30 min,
-  `PI_COMS_TIMEOUT_MS`). Under Durable Hub the default is 2 minutes and
+- `coms_await` — **block** until that `msg_id`'s reply lands. In the Hub the default is 2 minutes
+  (30 minutes, `PI_COMS_TIMEOUT_MS`, for a standalone coms peer) and
   a wait never holds the request's other calls: waits for several peers run side by side,
   and one that ends `pending` leaves the reply readable later by the same `msg_id`
 - `coms_get` — **non-blocking** poll of a `msg_id` (status `pending|complete|error`)
@@ -1534,13 +1533,7 @@ lease or socket loss and must never persist or log the token.
 just fleet
 just fleet --project myrepo
 just fleet --herdr --project myrepo
-
-# equivalent direct guarded launch
-pi -e .pi/harnesses/damage-control-continue/index.ts -e .pi/harnesses/ask-user-remote/index.ts -e .pi/harnesses/agent-hub/index.ts
-pi -e .pi/harnesses/damage-control-continue/index.ts -e .pi/harnesses/ask-user-remote/index.ts -e .pi/harnesses/agent-hub/index.ts --name hub-private --explicit
-
-# direct unguarded launch, only when you intentionally want to skip damage-control
-pi -e .pi/harnesses/agent-hub/index.ts
+just fleet --name hub-private --explicit
 ```
 
 Identity flags: `--name`, `--purpose`, `--project`, `--color`, `--explicit`.
@@ -1897,9 +1890,16 @@ on every refresh.
 
 ### Durable Hub sessions
 
-`just fleet` opens a new Durable Hub by default on Linux (x64 or arm64) with procfs and a working `bwrap` user-namespace sandbox. On any other platform, and with `--no-session` or `--api-key`, an unspecified backend starts a Legacy Hub and the launcher prints the reason. `--hub-backend durable` is honoured or refused, never replaced: it starts without the sandbox (reviewer and editor dispatch then report it before launch) and stops with an error where Durable cannot run. To choose the legacy backend for a new session, use `just fleet --hub-backend legacy`. Normal Pi history flags such as `--continue` and `--session` keep the legacy history and its recorded native/coms routes. Use `just fleet --fleet-session <id>` to attach to an existing Durable conversation from its original worktree, project and Pi agent directory.
+The Hub runs on the Durable backend only. `just fleet` opens a new Durable Hub; it needs Linux (x64 or arm64) with procfs, a persistent session and configured Pi credentials. Where it cannot start, the launcher stops with the reason and starts nothing else:
 
-Set `AGENT_FLEET_DURABLE_ENABLED=0` in the launching environment to select Legacy for new Hubs and disable new Durable assignments. Restart the launcher for the new setting to apply. An explicit attachment can still inspect an existing Durable receipt, cancel a pending request with `/hub-cancel <requestId>`, or cancel its pending decision with `/hub-cancel-decision <decisionId>`. Reattachment never authorizes an earlier permission prompt. Existing processes retain their launch configuration.
+- On any other platform the Hub does not start.
+- `--no-session` and `--api-key` are refused: a Hub has to persist its session and uses your configured Pi credentials.
+- Pi's own history flags (`--continue`, `--resume`, `--session`, `--fork`, `--session-id`) are refused: a Hub has no Pi history to reopen. Use `just fleet --fleet-session <id>` to attach to an existing Hub conversation from its original worktree, project and Pi agent directory. The Hub prints that command when it starts and when it exits.
+- Without a working `bwrap` user-namespace sandbox the Hub and its researchers still run, the launcher says so, and reviewer and editor dispatch is refused before launch.
+- `--hub-backend durable` is still accepted and changes nothing. `--hub-backend legacy` is refused: the Legacy backend was removed.
+- Loading `.pi/harnesses/agent-hub/index.ts` with a plain `pi -e` is not a supported way to start a Hub.
+
+Set `AGENT_FLEET_DURABLE_ENABLED=0` in the launching environment to refuse new Hub sessions and new assignments. Restart the launcher for the new setting to apply. An explicit attachment can still inspect an existing Durable receipt, cancel a pending request with `/hub-cancel <requestId>`, or cancel its pending decision with `/hub-cancel-decision <decisionId>`. Reattachment never authorizes an earlier permission prompt. Existing processes retain their launch configuration.
 
 The terminal keeps the full input, answer and failure message in scrollable chat history. Use Page Up to read earlier lines and `/session` for the Durable session ID, message counts and recorded token usage. Fleet marks acceptance from its persisted review decision. A completed model turn alone does not establish acceptance.
 

@@ -54,7 +54,12 @@
     "af-task-triage-recover",
     "af-task-triage-waive",
     "af-watchdog",
-    "af-zoom"
+    "af-zoom",
+    "hub-cancel",
+    "hub-cancel-decision",
+    "hub-compact",
+    "hub-reconcile",
+    "hub-stop"
   ],
   "flags": [
     "color",

@@ -30,7 +30,6 @@ const { createFleetSource } = await import("./ui/fleet-source.ts");
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 const shortcutSource = readFileSync(new URL("./input/shortcuts.ts", import.meta.url), "utf8");
 const poolSource = readFileSync(new URL("./ui/pool.ts", import.meta.url), "utf8");
-const turnLifecycleSource = readFileSync(new URL("./lifecycle/turn-handlers.ts", import.meta.url), "utf8");
 const dashboardSource = readFileSync(new URL("./ui/fleet-dashboard.ts", import.meta.url), "utf8");
 const fleetSource = readFileSync(new URL("./ui/fleet-source.ts", import.meta.url), "utf8");
 const fleetActions = readFileSync(new URL("./ui/fleet-actions.ts", import.meta.url), "utf8");
@@ -305,9 +304,7 @@ test("agent hub wires Fleet Dashboard, detail, stable selection, confirmation, a
 	assert.match(ops, /until: now \+ 2000/);
 });
 
-test("task lifecycle closes at agent_end and task-reset mutations are auditable", () => {
-	assert.match(source, /pi\.on\("agent_end"[\s\S]*?turnHandlers\.agentEnd\(ctx\)/);
-	assert.match(turnLifecycleSource, /const endedAt = Date\.now\(\);[\s\S]*?ports\.closeTurnActiveTime\(endedAt\);[\s\S]*?ports\.endHistoryTurn\(endedAt\);/);
+test("task-reset mutations are auditable", () => {
 	assert.match(historyStoreSource, /endTurn\(endedAt = now\(\)\)[\s\S]*?turnActive = false;[\s\S]*?currentTurnStartedAt = 0;/);
 	assert.match(budgetSource, /setTaskClock\(resetTaskClock\(state\.getTaskClock\(\), now\)\)/);
 	assert.doesNotMatch(source + budgetSource, /appendEntry\("agent-hub-mode"/);

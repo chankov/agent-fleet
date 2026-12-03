@@ -162,8 +162,6 @@ pi -e .pi/harnesses/damage-control-continue/index.ts
 just fleet
 just fleet --no-coms
 
-# direct continue-guarded hub launch
-pi -e .pi/harnesses/damage-control-continue/index.ts -e .pi/harnesses/agent-hub/index.ts
 ```
 
 ## Upstream changes

@@ -5,7 +5,6 @@ import { workModePrompt } from "./work-mode.ts";
 import { assembleHubSystemPrompt, namedHubLedgerParts, recordHubLedger } from "../lib/context-budget-hub-prompt.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-const turnLifecycleSource = readFileSync(new URL("./lifecycle/turn-handlers.ts", import.meta.url), "utf8");
 const contextUiSource = readFileSync(new URL("./ui/context-budget.ts", import.meta.url), "utf8");
 const promptSource = readFileSync(new URL("./prompts/system-prompt.ts", import.meta.url), "utf8");
 const contextCommandSource = readFileSync(new URL("./commands/context-command.ts", import.meta.url), "utf8");
@@ -86,16 +85,13 @@ test("live Hub and af-context use the same extracted prompt and ledger before a 
 	assert.match(promptSource, /const ledger = recordHubLedger\(systemPrompt, namedHubLedgerParts\(/);
 	assert.match(source, /function buildHubSystemPrompt\(\): \{ systemPrompt: string \} \{[\s\S]*assembleHubPrompt\(hubPromptCtx\)[\s\S]*lastHubLedger = built\.ledger/);
 	assert.match(contextUiSource, /deps\.buildHubSystemPrompt\(\);[\s\S]*ledger: deps\.getPromptLedger\(\)/);
-	assert.match(source, /before_agent_start"[\s\S]*turnHandlers\.beforeAgentStart/);
-	assert.match(turnLifecycleSource, /beforeAgentStart\(\) \{ resetTurn\(true\); return ports\.buildPrompt\(\); \}/);
+	// Every Durable request (compactions included) carries the same Hub prompt.
+	assert.match(source, /createDurableEntry\(extensionApi, async \(\) => \{ await assessHubInput\(\); return buildHubSystemPrompt\(\)\.systemPrompt; \}/);
 	assert.doesNotMatch(source, /return \{ systemPrompt: built\.systemPrompt,[\s\S]{0,40}ledger/);
 });
 
-test("turn resets stay lifecycle-owned and af-context remains side-effect free", () => {
+test("af-context remains side-effect free", () => {
 	assert.doesNotMatch(promptSource, /applyWorkModeTools|closeTurnActiveTime|openTaskClock|startTurn|turnDispatchCount\s*=|pendingBudgetContinuation|freshTurnReport|updateModeStatus/);
-	for (const required of ["ports.applyWorkMode()", "ports.closeTurnActiveTime(startedAt)", "ports.openTaskClock(startedAt)", "ports.startHistoryTurn(startedAt)", "ports.resetTurnBudgetState()"])
-		assert.ok(turnLifecycleSource.includes(required), `turn reset preserves ${required}`);
-	assert.match(source, /resetTurnBudgetState: \(\) => \{[\s\S]*turnDispatchCount = 0[\s\S]*turnResearchCount = 0[\s\S]*turnDispatchFingerprints\.clear\(\)[\s\S]*turnReport = freshTurnReport\(\)/);
 	const contextCommand = contextUiSource.slice(contextUiSource.indexOf("async function openContextBudget"));
 	assert.match(contextCommand, /buildHubSystemPrompt\(\)/);
 	assert.doesNotMatch(contextCommand, /resetHubPromptTurn/);

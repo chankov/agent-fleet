@@ -14,7 +14,6 @@ try{
  const {durable, forwarded, notice} = selectHubBackend(options, hub, process.env);
  if (notice) console.error(`fleet: ${notice}`);
  const launch = buildSessionLaunch([...forwarded, ...tail]);
- launch.env = { ...launch.env, AGENT_FLEET_HUB_DURABLE: durable ? '1' : '0' };
  if (durable) {
   // Resolve from the Hub resource, not the target cwd or an unrelated global Pi.
   const hubPath = launch.args.find((arg, i) => i > 0 && ['-e', '--extension'].includes(launch.args[i-1]) && arg.endsWith('/agent-hub/index.ts'))!;

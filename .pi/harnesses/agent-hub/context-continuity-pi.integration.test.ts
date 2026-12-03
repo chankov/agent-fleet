@@ -187,36 +187,6 @@ test("cancelled eligibility never sends a continuation", async () => {
   assert.equal(events.filter(e=>e.event==="cancelled").length,1);
 });
 
-test("production Hub resumes pressure-interrupted work without a new user turn", async t => {
-  const {result,events,effect,runtimeEntries}=await run(false,true);
-  assert.equal(result.error,undefined,JSON.stringify({events,error:String(result.error),stderr:result.stderr}));
-  assert.equal(result.status,0,result.stderr);
-  assert.equal(effect,"write-once\n");
-  assert.equal(events.filter(e=>e.event==="restored").length,1,JSON.stringify(events));
-  assert.equal(events.filter(e=>e.event==="provider" && e.continuation).length,1,JSON.stringify(events));
-  assert.equal(events.filter(e=>e.event==="before_agent_start").length,expectedAgentStarts(1));
-  const monitor=runtimeEntries.filter(e=>e.customType==="agent-hub-compaction-monitor").map(e=>e.data);
-  assert.deepEqual(monitor.slice(0,3).map(e=>e.phase),["started","restored","continuation_requested"]);
-  assert.ok(monitor[0].beforePercent>=70 && monitor[0].beforePercent<=80,JSON.stringify(monitor));
-  assert.equal(monitor[0].targetPercent,70);
-  assert.ok(monitor.some(e=>e.phase==="continued" && e.measurement==="first_post_compaction"),JSON.stringify(monitor));
-  t.diagnostic(JSON.stringify({scenario:"deterministic-target",beforePercent:monitor[0].beforePercent,phases:monitor.slice(0,3).map(e=>e.phase),effects:1}));
-  assert.match(result.stdout,/D7_FINAL/);
-});
-
-test("low-pressure explicit request_compaction remains available through reads via real Pi symlink launcher", async () => {
-  const {result,events,effect}=await run(false,true,true);
-  assert.equal(result.error,undefined,JSON.stringify({events,error:String(result.error),stderr:result.stderr}));
-  assert.equal(result.status,0,result.stderr);
-  assert.equal(effect,"write-once\n");
-  assert.equal(events.find(e=>e.event==="provider" && e.call===2)?.compactionToolAvailable,true,JSON.stringify(events));
-  assert.equal(events.filter(e=>e.event==="tool_result" && e.name==="request_compaction" && !e.error).length,1,JSON.stringify(events));
-  assert.equal(events.filter(e=>e.event==="restored").length,1,JSON.stringify(events));
-  assert.equal(events.filter(e=>e.event==="provider" && e.continuation).length,1,JSON.stringify(events));
-  assert.equal(events.filter(e=>e.event==="before_agent_start").length,expectedAgentStarts(1));
-  assert.match(result.stdout,/D7_FINAL/);
-});
-
 test("native physical spawn adapter compacts and continues write-once in the same attempt", async()=>{
  const {result,events,effect}=await run(false,false,false,true);
  assert.equal(result.error,undefined,JSON.stringify({events,error:String(result.error),stderr:result.stderr}));
@@ -246,81 +216,8 @@ test("local deterministic child recovery works with no parent context channel or
  assert.match(result.stdout,/D7_FINAL/);
 });
 
-test("two requests in one Pi session: a classification keeps the current explicit compaction and resumes once", async t=>{
- const dir=mkdtempSync(join(tmpdir(),"d7-task-reset-"));
- t.after(()=>rmSync(dir,{recursive:true,force:true}));
- mkdirSync(join(dir,"agent"));writeFileSync(join(dir,"package.json"),'{"type":"module"}');writeFileSync(join(dir,"README.md"),"Read-only test fixture.\n");writeFileSync(join(dir,"probe.ts"),fixture);
- writeFileSync(join(dir,"agent/settings.json"),JSON.stringify({compaction:{enabled:false,keepRecentTokens:100,reserveTokens:2000}}));
- const launcher=join(dir,"pi");symlinkSync(join(runtime,"dist/bundle/cli.js"),launcher);
- const child=spawn(launcher,["--mode","rpc","--no-extensions","-e",join(root,".pi/harnesses/agent-hub/index.ts"),"-e",join(root,".pi/extensions/compact-and-continue/index.ts"),"-e",join(dir,"probe.ts"),"--solo","--session-dir",join(dir,"sessions"),"--model","d7-fixture/m"],{cwd:dir,env:{PATH:process.env.PATH,TMPDIR:tmpdir(),HOME:dir,PI_CODING_AGENT_DIR:join(dir,"agent"),PI_OFFLINE:"1",D7_EVENTS:join(dir,"events.jsonl"),D7_HUB:"1",D7_EXPLICIT:"1",D7_TASK_RESET:"1",NODE_OPTIONS:`--import=${join(root,"bin/test/helpers/system1-no-network.js")}`},stdio:["pipe","pipe","pipe"]});
- let buffer="",stderr="";const messages:any[]=[];let closed=false;
- child.stdout.setEncoding("utf8");child.stdout.on("data",chunk=>{buffer+=chunk;const lines=buffer.split("\n");buffer=lines.pop()!;for(const line of lines){try{const message=JSON.parse(line);messages.push(message);if(message.type==="extension_ui_request" && message.method==="select" && message.title?.startsWith("Authorize one-time abandonment") && message.options?.includes("Yes — supersede once"))child.stdin.write(JSON.stringify({type:"extension_ui_response",id:message.id,value:"Yes — supersede once"})+"\n");}catch{}}});
- child.stderr.setEncoding("utf8");child.stderr.on("data",chunk=>{stderr+=chunk;});child.on("error",error=>{stderr+=String(error);closed=true;});child.on("close",()=>{closed=true;});
- const events=()=>existsSync(join(dir,"events.jsonl"))?readFileSync(join(dir,"events.jsonl"),"utf8").trim().split("\n").filter(Boolean).map(line=>JSON.parse(line)):[];
- const wait=async(predicate:()=>boolean)=>{const end=Date.now()+20000;while(!predicate()){assert.ok(!closed,stderr);assert.ok(Date.now()<end,JSON.stringify({messages:messages.slice(-8),events:events(),stderr}));await new Promise(resolve=>setTimeout(resolve,20));}};
- try {
-  child.stdin.write(JSON.stringify({type:"prompt",id:"task-a",message:"Read README.md only, then return D7_TASK_A_FINISHED."})+"\n");
-  await wait(()=>messages.some(m=>m.type==="response" && m.id==="task-a") && events().filter(e=>e.event==="settled").length>=1);
-  assert.equal(messages.find(m=>m.type==="response" && m.id==="task-a").success,true);
-  child.stdin.write(JSON.stringify({type:"prompt",id:"task-b",message:"This is a different specialist lifecycle test (do not dispatch). Classify it with set_risk_scope, risk low, scope read-only. Read README.md once, use request_compaction, continue by reading package.json once, and finish with D7_TASK_RESET_FINISHED. No writes or shell commands."})+"\n");
-  await wait(()=>messages.some(m=>m.type==="response" && m.id==="task-b") && events().filter(e=>e.event==="settled").length>=3);
-  assert.equal(messages.find(m=>m.type==="response" && m.id==="task-b").success,true);
-  const records=events();
-  assert.equal(records.find(e=>e.event==="provider" && e.call===4)?.compactionToolAvailable,true,JSON.stringify(records));
-  assert.equal(records.filter(e=>e.event==="tool_result" && e.name==="set_risk_scope" && !e.error).length,1,JSON.stringify({records,messages:messages.filter(m=>m.type==="tool_execution_end")}));
-  assert.equal(records.filter(e=>e.event==="tool_result" && e.name==="request_compaction" && !e.error).length,1);
-  assert.equal(records.filter(e=>e.event==="restored").length,1);
-  assert.equal(records.filter(e=>e.event==="provider" && e.continuation).length,2); // read and final output within one continuation
-  assert.equal(records.filter(e=>e.event==="before_agent_start").length,expectedAgentStarts(2),"two accepted user runs plus the runtime-specific continuation event");
-  assert.equal(records.filter(e=>e.event==="tool_result" && e.name==="read" && !e.error).length,3,JSON.stringify({records,results:messages.filter(m=>m.type==="tool_execution_end")}));
-  assert.ok(JSON.stringify(messages).includes("D7_TASK_RESET_FINISHED"));
- } finally {child.kill("SIGTERM");if(!closed)await new Promise<void>(resolve=>{const timer=setTimeout(()=>{child.kill("SIGKILL");resolve();},1000);child.once("close",()=>{clearTimeout(timer);resolve();});});}
-});
-
-test("default Pi retention: small explicit request is honestly skipped and continues without compaction",async()=>{
- const {result,events,effect,runtimeEntries}=await run(false,true,true,false,false,false,true);
- assert.equal(result.error,undefined,result.stderr);assert.equal(result.status,0,result.stderr);assert.equal(effect,"write-once\n");
- assert.equal(events.filter(e=>e.event==="restored").length,0);
- assert.equal(events.filter(e=>e.event==="provider" && e.summary).length,0);
- assert.equal(events.filter(e=>e.event==="provider" && e.continuation).length,1);
- assert.equal(events.filter(e=>e.event==="before_agent_start").length,expectedAgentStarts(1));
- assert.ok(runtimeEntries.some(e=>e.customType==="agent-hub-context-continuity" && e.data.phase==="skipped"));
- assert.ok(!runtimeEntries.some(e=>e.type==="compaction" || e.customType==="agent-hub-context-pressure" && e.data.phase==="failed"));
- assert.match(result.stdout,/D7_FINAL/);
-});
-
-test("delayed System1 hook compacts within 60–70% with default Pi reserve",async t=>{
- const {result,events,runtimeEntries,fakeCalls}=await run(false,true,false,false,false,false,false,true);
- assert.equal(result.error,undefined,result.stderr);assert.equal(result.status,0,result.stderr);
- assert.ok(fakeCalls.some(e=>e.questions.includes("boundary") && e.questions.includes("retention")),JSON.stringify({events,diagnostics:runtimeEntries.filter(e=>e.customType==="agent-hub-context-assessment")}));
- assert.equal(events.filter(e=>e.event==="tool_result" && e.name==="request_compaction").length,0);
- assert.equal(events.filter(e=>e.event==="restored").length,1,JSON.stringify(events));
- const accepted=runtimeEntries.find(e=>e.customType==="agent-hub-context-assessment" && e.data.status==="accepted");
- assert.ok(accepted,JSON.stringify(runtimeEntries.filter(e=>e.customType==="agent-hub-context-assessment")));
- assert.equal(accepted.data.responseReservedTokens,16384);assert.ok(accepted.data.percent>=60 && accepted.data.percent<=70);assert.equal(accepted.data.inferenceRequested,true);
- const workRequests=events.filter(e=>e.event==="provider" && !e.summary);
- assert.equal(workRequests.at(-1)?.continuation,true,"early assessment must finish before the next work request, then continue after real compaction");
- t.diagnostic(JSON.stringify({scenario:"delayed-semantic",percent:accepted.data.percent,boundaryConfidence:accepted.data.boundaryConfidence,compactions:events.filter(e=>e.event==="restored").length}));
- assert.ok(runtimeEntries.some(e=>e.customType==="agent-hub-context-continuity" && e.data.phase==="compacting"));
- assert.match(result.stdout,/D7_FINAL/);
-});
-
-
-test("automatic Hub does not compact below 50%, while a tool-result overshoot above 80% recovers before another work request",async()=>{
- const low=await run(false,true,false,false,false,false,false,false,25000);
- assert.equal(low.result.status,0,low.result.stderr);
- assert.equal(low.events.filter(e=>e.event==="restored").length,0);
- const high=await run(false,true,false,false,false,false,false,false,52000);
- assert.equal(high.result.status,0,high.result.stderr);assert.equal(high.effect,"write-once\n");
- assert.equal(high.events.filter(e=>e.event==="restored").length,1);
- assert.equal(high.events.filter(e=>e.event==="provider" && e.continuation).length,1);
- const start=high.runtimeEntries.find(e=>e.customType==="agent-hub-compaction-monitor" && e.data.phase==="started");
- assert.equal(start?.data.ceilingExceeded,true);
- const work=high.events.filter(e=>e.event==="provider" && !e.summary);
- assert.equal(work.length,2);assert.equal(work[1].continuation,true,"no ordinary work request before recovery");
-});
-
-for(const owner of ["hub","child"])test(`real ${owner} cancellation at compaction boundary never auto-continues`,async()=>{
+// The Hub never compacts its own Pi transcript (Durable compacts the request history), so only a child is checked.
+for(const owner of ["child"])test(`real ${owner} cancellation at compaction boundary never auto-continues`,async()=>{
  const {result,events,effect}=await run("during",owner==="hub",false,false,false,owner==="child");
  assert.equal(result.error,undefined,result.stderr);assert.equal(result.status,0,result.stderr);
  assert.equal(effect,"write-once\n");

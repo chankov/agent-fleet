@@ -177,13 +177,13 @@ The operator cannot activate, resume, clear or complete a goal.
 - Your input resets the no-progress count.
 - No model tool starts a new task: `set_risk_scope` classifies the current one, and only a new goal the human confirms starts another.
 
-## Under a Durable Hub
+## Turns are Durable requests
 
-A Durable Hub runs the operator's turn in its own host process, so Pi itself never reports a turn there. The goal follows the Durable request instead:
+The Hub runs the operator's turn in its own host process, so Pi itself never reports a turn. The goal follows the Durable request:
 
-- One Durable request is one turn. When its receipt arrives, the goal is evaluated exactly as after a Legacy turn, and the follow-up is submitted as the next request.
+- One Durable request is one turn. When its receipt arrives, the goal is evaluated, and the follow-up is submitted as the next request.
 - A follow-up that the goal drops (the goal was paused or replaced meanwhile) never reaches the Durable host.
-- Cancelling the request (`/hub-stop`, or `/hub-cancel <requestId>`) pauses the goal, as Esc does on Legacy.
+- Cancelling the request (`/hub-stop`, or `/hub-cancel <requestId>`) pauses the goal.
 - What you type while a goal's turn runs steers that turn (it arrives with the operator's next tool result) and does not stop it; it resets the goal's no-progress count like any human message.
 - A request whose host never started did nothing. The Hub restarts that host once and, if it still does not start, records the request as not started by itself; the goal then pauses with that reason instead of sending a follow-up into the same failure.
 - Durable owns recovery. A request that ends with an unknown effect pauses the goal and is never repeated; inspect it, close it with `/hub-reconcile <requestId>`, then `/af-goal resume`.

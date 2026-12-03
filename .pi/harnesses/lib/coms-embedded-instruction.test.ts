@@ -28,7 +28,7 @@ function productionFactory(dependencies: Record<string, unknown>): any {
     const body = `function make(deps:any) {
         const {pi,currentCtx,refreshFleetUi,createComsPeer,modelWorkBlockedByRosterRecovery,
             handleObservationEnvelope,handleInstructionReceipt,handleQuestionEnvelope,
-            questionChannel,accessApprovalRouter}=deps;
+            questionChannel,accessApprovalRouter,durable,codexControls,connectionControl,permissionRelay,handlePermissionEnvelope}=deps;
         const coms=${declarations[0].initializer!.getText(ast)};
         ${owners[0].getText(ast)}
         return coms;
@@ -73,7 +73,10 @@ test('embedded S6a actual factory: capability, admission, receipts and unchanged
         sendMessage: (message: any) => { delivered.push(message.details.msg_id); append({ type: 'custom_message', customType: message.customType, details: message.details }); },
     };
     let blocked = false;
-    peer = productionFactory({ pi, currentCtx: ctx, createComsPeer, refreshFleetUi() {},
+    // No Durable submission port: the factory falls back to coms-core's own turn route, which this exercises.
+    peer = productionFactory({ pi, currentCtx: ctx, createComsPeer, refreshFleetUi() {}, durable: { comsOwner: undefined, submitInstruction: undefined, busy: () => false },
+        codexControls: { control: { handleStream: () => false } }, connectionControl: { handle: () => false },
+        permissionRelay: { summary: () => ({}) }, handlePermissionEnvelope: () => false,
         modelWorkBlockedByRosterRecovery: () => blocked, handleObservationEnvelope, handleInstructionReceipt,
         questionChannel: { list: () => ({ status: 'available', partial: false, questions: [], resolved: [], nextCursor: null }) },
         handleQuestionEnvelope: (socket: any, envelope: any) => {
@@ -120,12 +123,8 @@ test('embedded S6a actual factory: capability, admission, receipts and unchanged
         assert.equal(question.route, 'question'); assert.equal(access.route, 'access'); assert.deepEqual(routed, ['question', 'access']);
         assert.deepEqual(delivered, [wire]);
     });
-    await t.test('existing roster recovery refusal and legacy prompt behavior remain', async () => {
-        blocked = true;
-        await assert.rejects(() => sendEnvelope(peer.identity.endpoint, { ...base, type: 'prompt', msg_id: 'blocked', prompt: 'blocked fixture' }), /roster recovery/);
-        await assert.rejects(() => sendEnvelope(peer.identity.endpoint, { ...base, type: 'prompt', msg_id: 'd'.repeat(64), prompt: 'blocked native fixture', instruction: { version: 1, owner } }), /roster recovery/);
-        assert.deepEqual(delivered, [wire]);
-        blocked = false;
+    // The roster recovery gate was removed with the orchestrator work mode; a plain prompt is still delivered.
+    await t.test('a plain prompt keeps its delivery route', async () => {
         await sendEnvelope(peer.identity.endpoint, { ...base, type: 'prompt', msg_id: 'legacy', prompt: 'legacy fixture' });
         assert.deepEqual(delivered, [wire, 'legacy']);
     });

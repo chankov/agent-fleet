@@ -45,10 +45,6 @@ test('A1: Durable UI refuses local continuation but preserves passive inspection
 	await exercise(t, false, 'a1-command-recover');
 });
 
-test('A1: disabled Durable selection keeps the Legacy continuation port', { timeout: 110_000 }, async t => {
-	await exercise(t, false, 'a1-command-recover-legacy');
-});
-
 test('A1: normal Durable ingress runs spawn_research on the native researcher catalog', { timeout: 110_000 }, async t => {
 	await exercise(t, false, 'a1-research');
 });

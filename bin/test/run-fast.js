@@ -25,9 +25,7 @@ export const fastTestFiles = [
   ".pi/harnesses/agent-hub/operator-current-state.test.ts",
   ".pi/harnesses/agent-hub/operator-review-reconciliation.test.ts",
   ".pi/harnesses/agent-hub/context/assertion-journal.test.ts",
-  ".pi/harnesses/agent-hub/assertion-ledger-reload.integration.test.ts",
   ".pi/harnesses/agent-hub/hub-system-prompt-pi.integration.test.ts",
-  ".pi/harnesses/agent-hub/lifecycle/run-prompt.test.ts",
   "bin/test/pi-runtime.test.js",
   "bin/test/overrides.test.js",
   "bin/test/catalogue-accepted.test.js",
@@ -141,14 +139,12 @@ export const fastTestFiles = [
   ".pi/harnesses/agent-hub/specialist-result.test.ts",
   ".pi/harnesses/agent-hub/tool-catalog-runtime.test.ts",
   ".pi/harnesses/agent-hub/policy/work-mode.test.ts",
-  ".pi/harnesses/agent-hub/history-projection.test.ts",
   ".pi/harnesses/agent-hub/execution-trace.test.ts",
   ".pi/harnesses/damage-control-continue/false-positive-regressions.test.js",
   ".pi/harnesses/damage-control-continue/bash-policy-safety-review.test.js",
   ".pi/harnesses/damage-control-continue/bash-policy-lexical-review.test.js",
   ".pi/harnesses/damage-control-continue/bash-policy-analysis.test.ts",
   ".pi/harnesses/agent-hub/task-continuation.test.ts",
-  ".pi/harnesses/agent-hub/operator-watchdog.test.ts",
   ".pi/harnesses/agent-hub/assertion-ledger.test.js",
   ".pi/harnesses/agent-hub/provider-semaphore.test.js",
   ".pi/harnesses/agent-hub/tools/poll-panel.test.ts",
@@ -183,8 +179,6 @@ const deadlineSensitiveFiles = new Set([
   ".pi/harnesses/lib/system1/worktree-consumers.test.ts",
   ".pi/agent-fleet/scripts/lib/session-launch.test.ts",
   ".pi/agent-fleet/scripts/lib/worktree-flow.test.ts",
-  // Spawns real Pi processes over RPC for reload/resume.
-  ".pi/harnesses/agent-hub/assertion-ledger-reload.integration.test.ts",
   // Spawns the real Pi CLI with the production Hub (custom-message prompt delivery).
   ".pi/harnesses/agent-hub/hub-system-prompt-pi.integration.test.ts",
 ]);

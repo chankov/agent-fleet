@@ -432,3 +432,51 @@ test("a pi peer declares read_only only when its own tool state proves it, and h
 	const seen = Object.fromEntries(quiet.peersInScope().map((entry: any) => [entry.name, entry.read_only]));
 	assert.deepEqual(seen, { "asked-ro": undefined, "unfixed-ro": undefined, "chatty-ro": undefined, "reviewer-ro": true });
 });
+
+test("a Durable Hub answers a plain peer message from its request receipt, one request at a time", async t => {
+	const root = fixtureComsRoot, previousComsDir = process.env.PI_COMS_DIR, previousHerdr = process.env.HERDR_ENV;
+	process.env.PI_COMS_DIR = root; process.env.HERDR_ENV = "0";
+	const { createComsPeer } = await import(`./coms-core.ts?durable=${Date.now()}`);
+	const project = `durable-${Date.now()}`;
+	const make = (name: string, durable?: { submit: (wire: string, content: string) => Promise<{ text: string; sourceEntryId: string }>; busy: () => boolean }) => {
+		const turns: string[] = [];
+		const pi = {
+			getFlag: (flag: string) => flag === "name" ? name : flag === "project" ? project : undefined,
+			getSessionName: () => undefined, appendEntry() {},
+			sendMessage(message: any) { turns.push(message.details.msg_id); },
+		} as any;
+		const ctx = { cwd: root, model: { id: "m" }, hasUI: false, getContextUsage: () => null, sessionManager: { getBranch: () => [] }, ui: { notify() {}, setWidget() {}, setStatus() {} } } as any;
+		const peer = createComsPeer({ pi, getContext: () => ctx, ...(durable ? { submitDurableInstruction: durable.submit, durableInstructionBusy: durable.busy } : {}) });
+		return { peer, ctx, turns };
+	};
+	const submitted: string[] = [];
+	let busy = false, release!: () => void;
+	const hub = make("hub", {
+		busy: () => busy,
+		submit: async (_wire, content) => {
+			submitted.push(content); busy = true;
+			if (content.includes("first")) await new Promise<void>(resolve => { release = resolve; });
+			busy = false;
+			return { text: content.includes("schema") ? '{"n":5}' : `answer to ${content.split("\n\n")[1]}`, sourceEntryId: "e" };
+		},
+	});
+	const sender = make("sender");
+	t.after(async () => {
+		await Promise.all([sender.peer.shutdown(), hub.peer.shutdown()]);
+		if (previousComsDir === undefined) delete process.env.PI_COMS_DIR; else process.env.PI_COMS_DIR = previousComsDir;
+		if (previousHerdr === undefined) delete process.env.HERDR_ENV; else process.env.HERDR_ENV = previousHerdr;
+	});
+	await hub.peer.connect({ ctx: hub.ctx, defaultNamePrefix: "agent", defaultPurpose: "" });
+	await sender.peer.connect({ ctx: sender.ctx, defaultNamePrefix: "agent", defaultPurpose: "" });
+	const first = await sender.peer.send({ target: "hub", prompt: "first" });
+	const second = await sender.peer.send({ target: "hub", prompt: "with schema", response_schema: { type: "object" } });
+	await new Promise(resolve => setTimeout(resolve, 100));
+	// The Hub's Pi never takes a turn: nothing goes through sendMessage, and the second waits for the first.
+	assert.deepEqual(hub.turns, []);
+	assert.equal(submitted.length, 1);
+	release();
+	assert.deepEqual(await sender.peer.await(first.msg_id, 5000), { status: "complete", response: "answer to first" });
+	assert.deepEqual(await sender.peer.await(second.msg_id, 5000), { status: "complete", response: { n: 5 } });
+	assert.equal(submitted.length, 2);
+	assert.match(submitted[0]!, /^\[from sender @ .*\]\n\nfirst$/);
+});

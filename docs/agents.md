@@ -33,7 +33,7 @@ practices.
 
 ### Local Durable worker permissions
 
-On a Durable Hub every role runs on the native runtime, as on Legacy: the researcher with `read`, `grep`, `find` and `ls`; the reviewer with its read-only catalog, plus `bash` for `review_mode: "run-checks"`; the editor with its full catalog. Damage Control guards every call. Durable adds the assignment ledger and the bound operation: if the Hub stops while a subagent runs, the outcome is reported as unknown and the run is never started again automatically, and `/af-recover continue` refuses to continue it. Peers and standalone workflow scripts have their own execution paths.
+Every role runs on the native runtime: the researcher with `read`, `grep`, `find` and `ls`; the reviewer with its read-only catalog, plus `bash` for `review_mode: "run-checks"`; the editor with its full catalog. Damage Control guards every call. Durable adds the assignment ledger and the bound operation: if the Hub stops while a subagent runs, the outcome is reported as unknown and the run is never started again automatically, and `/af-recover continue` refuses to continue it. Peers and standalone workflow scripts have their own execution paths.
 
 A pasted clipboard image reaches the operator as an image, and a copy is kept in the session artifacts under `clipboard/`. The operator can name that file in a subagent's task; subagents read it with `read`.
 

@@ -70,18 +70,15 @@ let prompt='';process.stdin.on('data',b=>prompt+=b);process.stdin.on('end',async
  registerHooks({resolve(specifier,context,next){if(specifier==='@mariozechner/pi-coding-agent')return {url:'data:text/javascript,'+encodeURIComponent(stub),shortCircuit:true};if(specifier==='@mariozechner/pi-tui')return {url:'data:text/javascript,'+encodeURIComponent(tui),shortCircuit:true};return next(specifier,context)}});
  const {default:net}=await import('node:net');const {syncBuiltinESMExports}=await import('node:module');let servers=0;const createServer=net.createServer;net.createServer=(...args)=>{servers++;return createServer(...args)};syncBuiltinESMExports();
  const {default:register}=await import(${JSON.stringify(new URL('./index.ts',import.meta.url).href)});assert.equal(servers,0,'root import must not start sockets');
- import {prepareDamageGuardNative} from ${JSON.stringify(new URL('./damage-guard-hub.ts',import.meta.url).href)};
  const handlers=new Map(),commands=new Map(),tools=new Map(),entries=[];let asks=0,failInput=false;
  const {readFileSync}=await import('node:fs');
  const pi=new Proxy({events:{on(){return ()=>{}},emit(){}},on(name,fn){const rows=handlers.get(name)||[];rows.push(fn);handlers.set(name,rows)},registerCommand(name,value){commands.set(name,value)},registerTool(value){tools.set(value.name,value)},appendEntry(customType,data){if(failInput&&customType==='damage-guard-input')throw Error('synthetic disk failure');entries.push({customType,data})},getFlag(name){return name==='work-mode'?'operator':undefined},getActiveTools(){return ['read','bash','edit','write']},getAllTools(){return []},setActiveTools(){},getThinkingLevel(){return 'off'}},{get(target,key){return key in target?target[key]:()=>{}}});
- const ctx={cwd:process.cwd(),model:{provider:'fake',id:'worker',contextWindow:100000},hasUI:false,isIdle:()=>true,getContextUsage:()=>undefined,sessionManager:{getEntries:()=>entries,getSessionId:()=> 'root-fixture',getSessionFile:()=>undefined,getBranch:()=>entries,getLeafId:()=>null},ui:{select:async()=>{asks++;return 'Allow once'},notify(){},setStatus(){},setWidget(){},setFooter(){},setEditorText(){},getEditorText:()=>'',setWorkingMessage(){},setTitle(){}}};
+ const ctx={cwd:process.cwd(),model:{provider:'fake',id:'worker',contextWindow:100000},hasUI:false,isIdle:()=>true,getContextUsage:()=>undefined,sessionManager:{getEntries:()=>entries,getSessionId:()=> '01a238f3-0000-7000-8000-00000000f8f8',getSessionFile:()=>undefined,getBranch:()=>entries,getLeafId:()=>null},ui:{select:async()=>{asks++;return 'Allow once'},notify(){},setStatus(){},setWidget(){},setFooter(){},setEditorText(){},getEditorText:()=>'',setWorkingMessage(){},setTitle(){}}};
  register(pi);
  const emit=async(name,event)=>{for(const fn of handlers.get(name)||[])await fn(event,ctx)};
- assert.throws(()=>prepareDamageGuardNative(pi,{ownerId:'prestart',cwd:ctx.cwd,tools:['bash'],admit:()=>true}));
  await emit('session_start',{type:'session_start'});
  await emit('input',{text:'Synthetic authoritative user input',source:'interactive'});
- const registration=prepareDamageGuardNative(pi,{ownerId:'root-specialist',cwd:ctx.cwd,tools:['bash'],admit:()=>true});
- assert.equal(registration,null,'disabled optional D6 must not register physical launches');
+ // The Hub registers its guard on its Durable API, not on this raw one: the launches below show that disabled D6 registers none.
  assert.ok(entries.some(row=>row.customType==='damage-guard-input'));
  const classified=await tools.get('set_risk_scope').execute('classify',{risk:'low',scope:'small',reason:'Synthetic fixture needs the existing nested-launch budget'},undefined,undefined,ctx);assert.notEqual(classified.isError,true,JSON.stringify(classified));
  ctx.ui.select=async(_prompt,options)=>options.find(option=>option.startsWith('fake/primary'));await commands.get('af-agent-model').handler('editor',ctx);
@@ -99,7 +96,7 @@ let prompt='';process.stdin.on('data',b=>prompt+=b);process.stdin.on('end',async
  const {damageActionHashes}=await import(${JSON.stringify(new URL('../lib/damage-action-hash.ts',import.meta.url).href)});
  const accepted=entries.filter(row=>row.customType==='damage-guard-input').at(-1).data,input={command:'echo denied original input'};
  entries.push({customType:'damage-guard-denial',data:{schema:'damage-denial/v1',taskId:accepted.taskId,inputRevision:accepted.revision,operation:'bash',target:damageActionHashes('bash',input).target,cwd:ctx.cwd,decision:'deny'}});
- await emit('session_start',{type:'session_start'});assert.equal(registration,null);
+ await emit('session_start',{type:'session_start'});
  const {assessDamageCall}=await import(${JSON.stringify(new URL('../lib/damage-guard-port.ts',import.meta.url).href)});
  const event={toolName:'bash',toolCallId:'resumed-deny',input},baseline={cwd:ctx.cwd,revalidateBaseline:()=>true};
  assert.equal((await assessDamageCall(event,baseline)).block,true);assert.equal(asks,0);
@@ -116,7 +113,7 @@ let prompt='';process.stdin.on('data',b=>prompt+=b);process.stdin.on('end',async
  `;
  try{for(const d9 of ['absent','off']){
   if(d9==='off'){writeFileSync(join(root,'.ai','agent-fleet.json'),JSON.stringify({features:{system1:true}}));writeFileSync(join(root,'.ai','system1.json'),JSON.stringify({...document,consumers:{damageGuard:{mode:'off'},fileDiscovery:{mode:'off'}}}));rmSync(join(root,'report'),{force:true});rmSync(join(root,'retry.once'),{force:true});}
-  const result=spawnSync(process.execPath,['--experimental-transform-types','--input-type=module','--eval',source],{cwd:root,env:{PATH:root+':'+process.env.PATH,HOME:root,NODE_OPTIONS:(process.env.NODE_OPTIONS??'')+' --experimental-transform-types',TERM:'dumb',TYPESAFE_API_KEY:'synthetic-secret',AF_D6_ASSIGNMENT:'synthetic-forged'},encoding:'utf8',timeout:20000});assert.equal(result.status,0,d9+': '+result.stderr+result.stdout);assert.match(result.stdout,/F8_ROOT_CALLBACKS_OK/);
+  const result=spawnSync(process.execPath,['--experimental-transform-types','--input-type=module','--eval',source],{cwd:root,env:{PATH:root+':'+process.env.PATH,HOME:root,PI_CODING_AGENT_DIR:mkdtempSync(join(tmpdir(),'d6-agent-')),NODE_OPTIONS:(process.env.NODE_OPTIONS??'')+' --experimental-transform-types',TERM:'dumb',TYPESAFE_API_KEY:'synthetic-secret',AF_D6_ASSIGNMENT:'synthetic-forged'},encoding:'utf8',timeout:20000});assert.equal(result.status,0,d9+': '+result.stderr+result.stdout);assert.match(result.stdout,/F8_ROOT_CALLBACKS_OK/);
  }}finally{rmSync(root,{recursive:true,force:true});}
 });
 

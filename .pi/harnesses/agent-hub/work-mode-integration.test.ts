@@ -21,7 +21,6 @@ const fleetDashboardSource = readFileSync(new URL("./ui/fleet-dashboard.ts", imp
 const contextBudgetUiSource = readFileSync(new URL("./ui/context-budget.ts", import.meta.url), "utf8");
 const shortcutSource = readFileSync(new URL("./input/shortcuts.ts", import.meta.url), "utf8");
 const pressureLifecycleSource = readFileSync(new URL("./lifecycle/context-pressure.ts", import.meta.url), "utf8");
-const turnLifecycleSource = readFileSync(new URL("./lifecycle/turn-handlers.ts", import.meta.url), "utf8");
 const researchControlsSource = readFileSync(new URL("./research/controls.ts", import.meta.url), "utf8");
 const handoffCommandSource = readFileSync(new URL("./commands/handoff.ts", import.meta.url), "utf8");
 const compoundCommandSource = readFileSync(new URL("./commands/compound.ts", import.meta.url), "utf8");
@@ -246,7 +245,7 @@ test("wiring contract: fleet actions reach their persona gate with no tier in be
 });
 
 test("wiring contract: Hub applies extracted work mode tools at startup and on refresh", () => {
-	const applications = (indexSource + pressureLifecycleSource + turnLifecycleSource).match(/applyWorkMode(?:Tools)?\(\)/g) ?? [];
+	const applications = (indexSource + pressureLifecycleSource).match(/applyWorkMode(?:Tools)?\(\)/g) ?? [];
 	assert.ok(applications.length >= 3, `expected startup, command, and lifecycle applications, got ${applications.length}`);
 	assert.match(workModePolicySource, /resolveWorkModeTools\(\{/);
 	assert.doesNotMatch(workModePolicySource, /async function (applySelection|openPicker)\(/);
@@ -273,30 +272,13 @@ test("T11 production wiring gates operator bash edit write before execution", ()
  assert.match(indexSource, /latestPendingTaskTransition\(sessionEntries\)/);
 });
 
-test("same-turn pressure aborts after a large tool result and compacts only after the run settles", () => {
-	assert.match(indexSource, /pi\.on\("message_end"[\s\S]*?pressureLifecycle\.messageEnd/);
-	assert.match(pressureLifecycleSource, /messageEnd\(event, ctx\)[\s\S]*?event\.message\.role !== "toolResult"[\s\S]*?observe\(ctx, "message_end", projected\)[\s\S]*?ctx\.abort\(\)/);
-	assert.match(indexSource, /pi\.on\("turn_end"[\s\S]*?pressureLifecycle\.turnEnd/);
-	assert.match(pressureLifecycleSource, /context\(ctx\)[\s\S]*?automaticPending[\s\S]*?ctx\.abort\(\)/);
-	assert.match(indexSource, /settlePressure: ctx => pressureLifecycle\.agentSettled\(ctx\)/);
- assert.match(indexSource, /registerTurnSettlement\(pi,\s*\{\s*agentSettled: \(ctx, aborted\) => turnHandlers\.agentSettled\(ctx, aborted\)/);
- assert.match(turnLifecycleSource, /events\.on\("agent_settled",[\s\S]*?handlers\.agentSettled\(ctx, event\?\.aborted === true\)/);
-	assert.match(pressureLifecycleSource, /const runCompaction[\s\S]*?ctx\.compact\(/);
-	assert.match(indexSource, /pi\.on\("session_compact", async[\s\S]*?toolCatalogRuntime\.compact\(\{[\s\S]*?retainCounter: \(\) => unknownToolCounter\.noteCompaction\(\)[\s\S]*?settle: restored => pressureLifecycle\.sessionCompact\(restored\)/);
-});
-
 test("T4 real lifecycle paths record mode deltas, unknown calls, compaction restore, and explicit new-task reset", () => {
 	assert.match(workModePolicySource, /ports\.setActiveTools\(requested\)[\s\S]*?ports\.recordToolCatalog/);
 	assert.match(indexSource, /recordToolCatalog: recordToolCatalogChange/);
-	assert.match(indexSource, /pi\.on\("before_agent_start"[\s\S]*?toolCatalogRuntime\.beginTurn\(\)/);
-	assert.match(indexSource, /pi\.on\("turn_start", event => \{ toolCatalogRuntime\.beginModelRequest\(\);/, "each model request judges calls against the tools it was offered");
 	assert.match(indexSource, /revisionOf: \(ctx, scopes\) => revisionOf\(ctx\.cwd \|\| process\.cwd\(\), \[\.\.\.scopes\]\)/, "update_assertion checks each stage over its recorded basis (D8)");
 	assert.match(indexSource, /currentRevision: cwd => scopes => revisionOf\(cwd, \[\.\.\.scopes\]\)/, "/af-recover reconciles over the original dispatch's basis");
 	assert.match(indexSource, /nestedRepositories: nestedRepositoriesInUse\(processState\)/, "the state capsule names the nested repositories the task uses (7.2)");
-	assert.match(indexSource, /pi\.on\("message_end"[\s\S]*?observeUnknownToolCalls\(\{ message: event\.message, catalog: toolCatalogRuntime\.catalogForMessage\(\)/);
 	assert.match(indexSource, /getToolCatalogVersion: \(\) => toolCatalogRuntime\.catalogForMessage\(\)\.catalogVersion/);
-	assert.match(indexSource, /pi\.on\("agent_end"[\s\S]*?toolCatalogRuntime\.endTurn\(\)/);
-	assert.match(indexSource, /UNKNOWN_TOOL_COUNTER_ENTRY_TYPE[\s\S]*?unknownToolCounter\.snapshot\(\)/);
 	assert.match(indexSource, /resetNoProgress: \(persistTaskIdentity\) => noProgress\.reset\(persistTaskIdentity\), resetUnknownToolCounter: resetUnknownToolCounterForCurrentTask/);
 	assert.match(indexSource, /resetTaskWindow: \(\) => resetTaskWindow\(Date\.now\(\), false\)/, "session setup must not append a new task event before restore");
 	assert.doesNotMatch(indexSource, /sendUserMessage\([^)]*unknown.tool|execute\([^)]*unknown.tool/i);
@@ -328,13 +310,8 @@ test("the orchestrator-only roster gate is gone; modules keep their own model-wo
 
 test("same-turn lifecycle has one pre-model surface assembly point for normal and resumed remote turns", () => {
 	assert.match(indexSource, /const handleHubInput = async[\s\S]*?pressureLifecycle\.input[\s\S]*?pi\.on\("input", handleHubInput\)/, "incoming normal and remote messages share Pi's input hook");
-	assert.match(indexSource, /pi\.on\("before_agent_start"[\s\S]*?turnHandlers\.beforeAgentStart/, "prompt() turns share the before_agent_start hook");
-	// Pi 1.1.0 starts sendMessage(triggerTurn) runs without before_agent_start (hub-system-prompt-pi.integration.test.ts).
-	assert.match(indexSource, /createRunPromptDelivery\(\{ startUnannouncedRun: \(\) => turnHandlers\.beforeUnannouncedRun\(\) \}\)/, "custom-message runs build the same Hub prompt at agent_start");
-	assert.match(indexSource, /pi\.on\("context_with_system", event => \{\s*const messages = runPromptDelivery\.project\(event\.messages\)/, "and every request of such a run carries it");
-	assert.match(indexSource, /pi\.on\("before_agent_start", async \(\) => \{\s*runPromptDelivery\.announce\(\);/, "a prompt() run stays on Pi's own forced prompt");
+	assert.match(indexSource, /createDurableEntry\(extensionApi, async \(\) => \{ await assessHubInput\(\); return buildHubSystemPrompt\(\)\.systemPrompt; \}/, "every Durable request carries the Hub prompt, assessed first");
 	assert.match(pressureLifecycleSource, /const text = incomingText\(event\);[\s\S]*?ports\.onAcceptedInput\?\.\(text, event\.source, replaying\);[\s\S]*?ports\.resolveCapabilities\(text\); ports\.applyWorkMode\(\)/);
-	assert.match(turnLifecycleSource, /const resetTurn[\s\S]*?ports\.applyWorkMode\(\)/);
 	assert.match(indexSource, /function buildHubSystemPrompt\(\): \{ systemPrompt: string \} \{[\s\S]*?assembleHubPrompt\(hubPromptCtx\)/);
 	assert.doesNotMatch(indexSource, /classification model|classify.*model request|sendMessage\([\s\S]{0,100}classif/i);
 });

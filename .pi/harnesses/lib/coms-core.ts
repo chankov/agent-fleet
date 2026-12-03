@@ -294,7 +294,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 			fulfilled: false,
    ...(native ? {instruction: structuredClone(envelope.instruction!)} : {}),
 		};
-  const admission = currentInbound || turnState !== 'idle' || dispatchPaused || native && deps.durableInstructionBusy?.() ? 'queued' : 'submitted';
+  const admission = currentInbound || turnState !== 'idle' || dispatchPaused || (native || !!deps.submitDurableInstruction) && deps.durableInstructionBusy?.() ? 'queued' : 'submitted';
   if(identity)try{publishFleetSourceEvent({kind:'message',owner:ownerOf(identity),sourceId:envelope.msg_id,createdAt:Date.parse(envelope.timestamp),deadline:null,contentDigest:fleetSourceDigest({prompt:envelope.prompt,sender:envelope.sender_session})});}catch{nack(socket,envelope.msg_id,'notification durable ingress unavailable');return;}
 		inboundQueue.set(envelope.msg_id, inbound);
   if(native&&identity)responses.begin(ownerOf(identity),envelope.msg_id);
@@ -318,7 +318,9 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 	function dispatchNextInbound(): void {
 		if (dispatchPaused) return;
 		const inbound = nextInboundForDispatch(inboundQueue.values(), turnState, currentInbound !== null);
-		if (!inbound || inbound.instruction && deps.durableInstructionBusy?.()) return;
+		// A Durable Hub answers every inbound message as a request of its own, one at a time.
+		const durableHub = !!deps.submitDurableInstruction;
+		if (!inbound || (inbound.instruction || durableHub) && deps.durableInstructionBusy?.()) return;
 		if (inbound.delivery && !inbound.finalReviewRequested && (!identity || !currentDeliveryBinding(inbound.delivery) || journal().claim(identity,inbound.delivery)!=='claimed')) {
 			inboundQueue.delete(inbound.msg_id);
 			queueMicrotask(dispatchNextInbound);
@@ -326,8 +328,8 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		}
 		currentInbound = inbound;
 		const content = `[from ${inbound.sender_name} @ ${inbound.sender_cwd}]\n\n${inbound.prompt}`;
-		if (inbound.instruction && deps.submitDurableInstruction) {
-			void finishDurableInstruction(inbound, content);
+		if (durableHub) {
+			void finishDurableInbound(inbound, content);
 			return;
 		}
 		try {
@@ -884,16 +886,26 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		await finishInbound(inbound, { response, error, sourceEntryId });
 	}
 
-	async function finishDurableInstruction(inbound: InboundContext, content: string) {
+	// The Durable Hub's own turn never settles in this process (Pi takes no turn there), so its
+	// answer comes from the request's receipt and is shaped here as settleTurn would shape it.
+	async function finishDurableInbound(inbound: InboundContext, content: string) {
 		let answer: ReturnType<typeof responseForInbound>;
 		try {
 			const { text, sourceEntryId } = await deps.submitDurableInstruction!(inbound.msg_id, content);
 			answer = { response: text, error: null, sourceEntryId };
+			if (!inbound.instruction && inbound.review_protocol === "v1") {
+				const frame = parseReview(text, inbound.msg_id);
+				if (frame.reason) answer = { response: null, error: `Review ended without a correlated final frame (${frame.reason}).` };
+				else if (inbound.delivery) answer.response = frame.report;
+			} else if (!inbound.instruction && inbound.response_schema) {
+				try { answer.response = JSON.parse(text); }
+				catch { answer = { response: null, error: "peer answer is not valid JSON for the requested response_schema" }; }
+			}
 		} catch {
 			answer = { response: null, error: "Durable Hub did not produce a final answer" };
 		}
 		if (shuttingDown || !identity || currentInbound !== inbound ||
-			!inbound.instruction || !sameOwner(ownerOf(identity), inbound.instruction.owner)) return;
+			inbound.instruction && !sameOwner(ownerOf(identity), inbound.instruction.owner)) return;
 		await finishInbound(inbound, answer);
 		dispatchNextInbound();
 	}

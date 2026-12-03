@@ -7,6 +7,6 @@ test(
 	(t) => exercise(t, true, 'group-pty')
 );
 
-test('same short input and passive reattachment on Legacy and Durable', { timeout: 120000 }, (t) =>
+test('a short input, passive reattachment, and the refused launches that Durable cannot serve', { timeout: 120000 }, (t) =>
 	exercise(t, false, 'compare')
 );

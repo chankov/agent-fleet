@@ -408,7 +408,6 @@ test("an answer to a confirmation asked before a tree move or session start does
 
 import { createGoalLoop } from "./goal-runtime.ts";
 import { evaluateGoal, goalFingerprint, GOAL_CONDITION_MAX_CHARS, GOAL_CONTINUATION_MARKER } from "./goal.ts";
-import { createTurnLifecycleHandlers, registerTurnSettlement } from "./lifecycle/turn-handlers.ts";
 
 function loopHarness(over: { failAppend?: boolean; sendThrows?: boolean; progress?: () => string; idle?: boolean; runtimeNotes?: () => string[] } = {}) {
 	const { s, appended } = store(over.failAppend);
@@ -515,20 +514,6 @@ test("loop: kick evaluates an idle Hub now and leaves a busy one to its settle",
 	assert.equal(busy.sent.length, 0);
 });
 
-test("settlement runs the goal last and passes whether the run was aborted", async () => {
-	const order: string[] = [];
-	const handlers = createTurnLifecycleHandlers({
-		finishMonitorTurn: () => order.push("monitor"), settlePeerTurn: async () => { order.push("peer"); }, settlePressure: async () => { order.push("pressure"); },
-		dispatchQueuedPeerTurn: () => order.push("queued"), settleGoal: (_ctx, aborted) => { order.push(`goal:${aborted}`); },
-	} as never);
-	const events = new Map<string, (...args: any[]) => unknown>();
-	registerTurnSettlement({ on: (name: string, fn: (...args: any[]) => unknown) => events.set(name, fn) }, handlers);
-	await events.get("agent_settled")!({ aborted: true }, {});
-	await events.get("agent_settled")!({ aborted: false }, {});
-	await events.get("agent_settled")!(undefined, {});
-	assert.deepEqual(order, ["monitor", "peer", "pressure", "queued", "goal:true", "monitor", "peer", "pressure", "queued", "goal:false", "monitor", "peer", "pressure", "queued", "goal:false"]);
-});
-
 // ── Pause, resume and the human (PLAN-af-goal task 10) ───────────────────────
 
 import { readFileSync } from "node:fs";
@@ -569,7 +554,7 @@ test("an automatic turn never lifts a no-progress fence: only human input reache
 	assert.ok(early > 0 && release > early, "extension input returns before the interrupt release");
 	// The goal admits or drops its follow-up first; only then may a Durable Hub submit it as a request.
 	const admitted = source.indexOf('const action = goalLoop.onInput(event.text ?? "", event.source, outcome.action, ctx);');
-	const submitted = source.indexOf('if (durable && action !== "handled") {', admitted);
+	const submitted = source.indexOf('if (action !== "handled") await durable.input(ctx, event.text, event.images);', admitted);
 	assert.ok(admitted > 0 && submitted > admitted, "a dropped follow-up never reaches the Durable host");
 });
 
@@ -661,9 +646,8 @@ test("the Hub recognises the watchdog's own message type and reads the source fr
 	const invoke = readFileSync(new URL("./monitor-invoke.ts", import.meta.url), "utf8");
 	const type = /const FOLLOW_UP_CUSTOM_TYPE = "([^"]+)";/.exec(invoke)?.[1];
 	assert.equal(type, "hermes-watchdog-invoke");
-	assert.match(index, new RegExp(`message\\?\\.role === "custom" && message\\.customType === "${type}"\\) goalWatchdogTurn = true;`));
-	assert.match(index, /goalProposalSource\(\{ watchdogTurn: goalWatchdogTurn, inbound: coms\.servingInbound \}\)/);
-	assert.match(index, /endGoalTurn: \(\) => \{ goalWatchdogTurn = false; goalLoop\.endSettle\(\); \}/, "reset in settlement's finally, whatever failed");
+	// The Hub's turn is a Durable request: a watchdog-invoked one is not told apart, and the inbound coms message decides the source.
+	assert.match(index, /goalProposalSource\(\{ watchdogTurn: false, inbound: coms\.servingInbound \}\)/);
 });
 
 // ── Review fixes ─────────────────────────────────────────────────────────────
@@ -716,17 +700,6 @@ test("the loop does not send while compaction is pending or running", () => {
 	compacting = false;
 	loop.settle({ isIdle: () => true } as never, false);
 	assert.equal(sent.length, 1);
-});
-
-test("settlement always clears what started the run, even when a step throws", async () => {
-	const order: string[] = [];
-	const handlers = createTurnLifecycleHandlers({
-		finishMonitorTurn: () => order.push("monitor"), settlePeerTurn: async () => { order.push("peer"); },
-		settlePressure: async () => { order.push("pressure"); throw new Error("pressure failed"); },
-		dispatchQueuedPeerTurn: () => order.push("queued"), settleGoal: () => { order.push("goal"); }, beginGoalTurn: () => order.push("begin"), endGoalTurn: () => order.push("end"),
-	} as never);
-	await assert.rejects(() => handlers.agentSettled({} as never, false), /pressure failed/);
-	assert.deepEqual(order, ["monitor", "begin", "peer", "pressure", "queued", "end"], "no goal step after a failure, but the turn origin is cleared");
 });
 
 test("session start does not refresh capabilities before the session's own restore", () => {
@@ -826,8 +799,7 @@ test("context pressure reports its own abort and the recovery turn it queued unt
 test("the Hub wires the goal around compaction and shows only a goal it achieved", () => {
 	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 	assert.match(source, /compacting: ctx => pressureRootState\.automaticPending \|\| pressureRootState\.automaticRunning \|\| pressureLifecycle\.recoveryTurnPending\(\) \|\| !ctx\.isIdle\(\),/);
-	assert.match(source, /beginGoalTurn: \(\) => goalLoop\.beginSettle\(pressureLifecycle\.ownInterrupt\(\)\),/);
-	assert.match(source, /endGoalTurn: \(\) => \{ goalWatchdogTurn = false; goalLoop\.endSettle\(\); \},/);
+	assert.match(source, /settled: \(ctx, outcome\) => \{\n\t\t\tfinishMonitorTurn\([^\n]*\n\t\t\tgoalLoop\.beginSettle\(false\);[\s\S]*?finally \{ goalLoop\.endSettle\(\); queueMicrotask\(coms\.dispatchReady\); \}/);
 	assert.match(source, /pi\.on\("session_compact", async \(event, ctx\) => \{\n(?:\t\t\/\/ [^\n]+\n)+\t\tgoalLoop\.compacted\(ctx, event\.willRetry === true\);/);
 	assert.match(source, /if \(!event\.aborted && !event\.willRetry && event\.errorMessage\) goalLoop\.compactionFailed\(ctx, event\.errorMessage\);\n\t\telse goalLoop\.compacted\(ctx, event\.willRetry === true\);/);
 	assert.match(source, /if \(pressureRootState\.pressure\.phase === "failed"\) return \{ reason: "compaction_failed",/);
@@ -959,7 +931,7 @@ test("the confirmation shows each row's commands and critical conditions", () =>
 
 test("the Hub counts runs for the goal and lets activation clear a missing follow-up", () => {
 	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-	assert.match(source, /beforeAgentPresence: \(\) => \{ operatorRunStartedAt = Date\.now\(\); pressureLifecycle\.agentStart\(\); goalLoop\.agentStart\(\); turnHandlers\.beforeAgentPresence\(\); refreshFleetUi\?\.\(\); \},/);
+	assert.match(source, /started: text => \{ startMonitorTurn\(\); goalLoop\.agentStart\(\); goalLoop\.requestStarted\(text\); \},/);
 	assert.match(source, /afterActivation: ctx => goalLoop\.activated\(ctx\),/);
 	assert.match(source, /assertions: \(\) => assertions,\n\t\tafterActivation:/);
 });
@@ -1096,30 +1068,6 @@ test("a failed settlement step pauses an active goal instead of leaving it idle"
 	h.loop.settleFailed(h.ctx, new Error("pressure exploded"));
 	assert.deepEqual([h.s.current()?.status, h.s.current()?.pause?.reason], ["paused", "blocked"]);
 	assert.match(h.s.current()!.pause!.detail, /Turn settlement failed \(pressure exploded\)/);
-	const order: string[] = [];
-	const handlers = createTurnLifecycleHandlers({
-		finishMonitorTurn() {}, settlePeerTurn: async () => { throw new Error("peer failed"); }, settlePressure: async () => {}, dispatchQueuedPeerTurn: () => order.push("queued"),
-		goalSettleFailed: (_ctx: unknown, error: Error) => order.push(`failed:${error.message}`), settleGoal: () => { order.push("goal"); }, endGoalTurn: () => order.push("end"),
-	} as never);
-	await assert.rejects(() => handlers.agentSettled({} as never, false), /peer failed/);
-	assert.deepEqual(order, ["failed:peer failed", "end"]);
-});
-
-test("the Hub reports that it is settling a turn until its agent_settled ends, also when a step throws", async () => {
-	// Pi already counts the session as idle while agent_settled runs; a tree move must wait for the Hub.
-	let release!: () => void, seen: boolean | null = null;
-	const handlers = createTurnLifecycleHandlers({
-		finishMonitorTurn() {}, settlePeerTurn: () => new Promise<void>(resolve => { release = resolve; }), settlePressure: async () => {}, dispatchQueuedPeerTurn() {},
-		settleGoal: () => { seen = handlers.settling(); },
-	} as never);
-	assert.equal(handlers.settling(), false);
-	const settled = handlers.agentSettled({} as never, false);
-	assert.equal(handlers.settling(), true);
-	release(); await settled;
-	assert.deepEqual([seen, handlers.settling()], [true, false]);
-	const failing = createTurnLifecycleHandlers({ finishMonitorTurn() { throw new Error("monitor gone"); } } as never);
-	await assert.rejects(() => failing.agentSettled({} as never, false), /monitor gone/);
-	assert.equal(failing.settling(), false);
 });
 
 test("a real compaction failure pauses an active goal; a cancelled one only re-checks", () => {
@@ -1151,7 +1099,7 @@ test("settlement observes the workspace afresh; the display may reuse its memo",
 	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 	assert.match(source, /evaluate: \(\) => goalState\(true\), block: goalBlock,/);
 	assert.match(source, /if \(!fresh && goalStateMemo && now - goalStateMemo\.at < 1000/);
-	assert.match(source, /goalSettleFailed: \(ctx, error\) => goalLoop\.settleFailed\(ctx, error\),/);
+	assert.match(source, /catch \(error\) \{ goalLoop\.settleFailed\(ctx, error\); \}/);
 });
 
 test("confirmed ids are unique ignoring case, like the ledger", async () => {
