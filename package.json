@@ -131,6 +131,7 @@
     "docs/getting-started.md",
     "docs/hermes-watchdog-supervisor.md",
     "docs/hub-goal.md",
+    "docs/durable-hub.md",
     "docs/hermes-desktop-plugins.md",
     "docs/workflows.md",
     "docs/session-worktree-targeting.md",

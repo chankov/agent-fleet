@@ -122,6 +122,11 @@ const ICON: Record<LiveStatus, string> = { running: '⋯', waiting: '◷', done:
 const PHASE: Record<LivePhase, string> = { model: 'writing', thinking: 'thinking', tools: 'running tools', retry: 'retrying', compacting: 'compacting' };
 const seconds = (ms: number) => `${Math.max(0, Math.round(ms / 1000))}s`;
 
+/** The operator's turn is waiting for the human: its call in flight is a question (ask_user). */
+export function liveWaitsForHuman(snapshot: LiveSnapshot): boolean {
+	return snapshot.activity.some(a => (a.status === 'running' || a.status === 'waiting') && a.tool === 'ask_user');
+}
+
 /** What the below-editor operator line shows of a running turn (lib/operator-view.ts). */
 export function liveOperator(snapshot: LiveSnapshot): { phase: string; turn: number; startedAt: number; updatedAt: number; label?: string } {
 	const call = [...snapshot.activity].reverse().find(a => a.status === 'running' || a.status === 'waiting');

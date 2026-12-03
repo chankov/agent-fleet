@@ -10,6 +10,12 @@ import type {ContextOwnerStatus} from "./context-continuity-owners.ts";
 import {estimatePromptTokens} from "./context-window.js";
 import {compactionResponseReserve} from "./context-compaction-runtime.ts";
 import {contextAssessmentMetadata} from "./context-compaction.ts";
+/** Sent once before an automatic compaction of a stopped run. Assistant text reaches the summary in full. */
+export const CHECKPOINT_PROMPT = "Context checkpoint before compaction. Do not call tools and do not finish the task in this reply. Write down, as short lines, everything you found or decided so far that the task needs: exact values, lines and names with the file or source each came from, which parts are done and which remain, and your next step. The run continues after the compaction.";
+
+/** Added to a tool result once a run passes 50% and again 60% of its window. */
+export const CHECKPOINT_NOTE = "\n\n[Fleet context checkpoint] This run will be compacted soon. In the same reply as your next tool call, also write one short line for every value found or decided so far that the task needs (the exact value with its source): what you write yourself is kept in full. This is not the end of the task: do not stop to report, keep working.";
+
 /** Trusted common physical-attempt adapter. Never receives System1 credentials. */
 export default function contextContinuityChild(pi:ExtensionAPI) {
  const channel=parseContextChannel(process.env[CONTEXT_CHANNEL_ENV]);
@@ -17,7 +23,15 @@ export default function contextContinuityChild(pi:ExtensionAPI) {
  const assignment=channel??{socket:"",owner:createHash("sha256").update(randomUUID()).digest("hex"),attempt:randomUUID(),token:""};
  const monitor=createCompactionMonitor(event=>{try{pi.appendEntry("agent-fleet-compaction-monitor",event);}catch{}});
  let ctx:ExtensionContext, pending=false,interrupted=false,restored=false,cancelled=false,running=false,armed=true,task="",turn=0;
- let instructions="Preserve the task, tool results, decisions, scope, permissions and next allowed step. Do not repeat side effects.";
+ // A compaction summary sees each tool result only in its first 2000 characters, so before compacting a
+ // run it stopped, the adapter asks for one checkpoint turn in which the model writes its findings down.
+ let checkpointing=false;
+ // Earlier still, while there is room: past 50% and again past 60% of the window, a note on the tool
+ // result asks the model to write its findings down. Results of one step are counted together, since
+ // parallel calls can carry a run far past the target before the adapter can stop it.
+ const notedLevels=new Set<number>();let stepResultTokens=0;
+ // The summary is all the continued run knows of what it already did: keep the findings verbatim.
+ let instructions="Preserve the task, every finding, value and line the task asks to report (verbatim, with the file or source it came from), which parts of the work are done and which remain, decisions, scope, permissions and the next allowed step. Do not repeat side effects.";
  // First measured usage after the last compaction: Pi reports none until the next response.
  let compacted:number|null=null,awaitingCompacted=false,ceilingNoticed=false;
  let waitingUser=false;
@@ -34,20 +48,31 @@ export default function contextContinuityChild(pi:ExtensionAPI) {
   compact:customInstructions=>new Promise<void>((resolve,reject)=>{monitor.record("started",ctx.getContextUsage());ctx.compact({customInstructions,onComplete:()=>resolve(),onError:reject});}),
   restore:async()=>{return restored;},
   replayUser:()=>false,
-  continueTask:()=>{monitor.record("continuation_requested",ctx.getContextUsage());status.phase="continued";pi.sendMessage({customType:"agent-fleet-context-continuation",content:"Continue the same authorized physical attempt after compaction. Do not repeat completed effects or open a new task.",display:false},{triggerTurn:true});},
+  continueTask:()=>{monitor.record("continuation_requested",ctx.getContextUsage());status.phase="continued";pi.sendMessage({customType:"agent-fleet-context-continuation",content:"Continue the same authorized physical attempt after compaction. The values you wrote down before it are in the summary: use them without checking them again. Do not repeat completed effects or open a new task.",display:false},{triggerTurn:true});},
  });
  pi.on("session_start",async(_event,context)=>{ctx=context;await publish("running");});
  pi.on("input",event=>{if(event.source!=="extension"){task=event.text;waitingUser=false;}});
  pi.on("tool_execution_start",(event:any)=>{if(event.toolName==="ask_user")waitingUser=true;});
  pi.on("tool_result",(event:any)=>{if(event.toolName==="ask_user" && !event.isError)waitingUser=false;});
- pi.on("message_end",async(event,context)=>{ctx=context;if(event.message.role==="assistant" && "usage" in event.message){const u=event.message.usage;status.input=u.input;status.output=u.output;status.cacheRead=u.cacheRead;status.cacheWrite=u.cacheWrite;}
+ pi.on("tool_result",(event:any,context:ExtensionContext)=>{
+  ctx=context;if(checkpointing)return;
+  const usage=ctx.getContextUsage();const window=usage?.contextWindow??ctx.model?.contextWindow;
+  if(usage?.tokens==null || !window)return;
+  stepResultTokens+=estimatePromptTokens(JSON.stringify(event.content??[]));
+  const percent=(usage.tokens+stepResultTokens)/window*100;
+  const level=percent>=COMPACTION_EARLY_PERCENT?COMPACTION_EARLY_PERCENT:percent>=COMPACTION_MIN_PERCENT?COMPACTION_MIN_PERCENT:0;
+  if(!level || notedLevels.has(level))return;
+  notedLevels.add(COMPACTION_MIN_PERCENT);notedLevels.add(level);monitor.record("checkpoint_note",usage);
+  return {content:[...(Array.isArray(event.content)?event.content:[]),{type:"text",text:CHECKPOINT_NOTE}]};
+ });
+ pi.on("message_end",async(event,context)=>{ctx=context;if(event.message.role==="assistant")stepResultTokens=0;if(event.message.role==="assistant" && "usage" in event.message){const u=event.message.usage;status.input=u.input;status.output=u.output;status.cacheRead=u.cacheRead;status.cacheWrite=u.cacheWrite;}
   if(event.message.role!=="toolResult")return;
   const usage=ctx.getContextUsage();const window=usage?.contextWindow??ctx.model?.contextWindow;
   if(usage?.tokens==null || !window)return;
   const projected=usage.tokens+estimatePromptTokens(JSON.stringify(event.message.content));
   measure(usage.tokens,window);
   if(projected/window<COMPACTION_EARLY_PERCENT/100)armed=true;
-  if(armed && projected/window>=COMPACTION_TARGET_PERCENT/100){pending=true;interrupted=true;await publish("pending");ctx.abort();}
+  if(armed && projected/window>=COMPACTION_TARGET_PERCENT/100 && !checkpointing){pending=true;interrupted=true;await publish("pending");ctx.abort();}
  });
  pi.on("context",(_event,context)=>{ctx=context;const usage=ctx.getContextUsage();
   if((usage?.percent??0)>=COMPACTION_MAX_PERCENT && !pending && !running){
@@ -57,8 +82,11 @@ export default function contextContinuityChild(pi:ExtensionAPI) {
    else if(compactionShortOfTarget(compacted,window)){if(!ceilingNoticed){ceilingNoticed=true;monitor.record("ceiling_exceeded",usage);}}
    else {monitor.record("ceiling_blocked",usage);ctx.abort();return;}
   }
-  if(pending){interrupted=true;ctx.abort();}});
- pi.on("session_compact",async()=>{restored=true;monitor.record("restored",ctx.getContextUsage());armed=false;pending=false;compacted=null;awaitingCompacted=true;ceilingNoticed=false;await publish("recovered");});
+  if(pending && !checkpointing){interrupted=true;ctx.abort();}});
+ // This adapter already stopped the run to compact it with its own instructions at settle. Pi's own
+ // threshold compaction, which can fall right behind ours, would summarize without them first.
+ pi.on("session_before_compact",(event:any)=>{if(pending && interrupted && !running && event?.reason==="threshold"){monitor.record("native_deferred",ctx?.getContextUsage());return {cancel:true};}});
+ pi.on("session_compact",async()=>{checkpointing=false;notedLevels.clear();stepResultTokens=0;restored=true;monitor.record("restored",ctx.getContextUsage());armed=false;pending=false;compacted=null;awaitingCompacted=true;ceilingNoticed=false;await publish("recovered");});
  pi.on("turn_end",async(_event,context)=>{
   ctx=context;turn++;const usage=ctx.getContextUsage();monitor.observe(usage);const tokens=usage?.tokens??null,window=usage?.contextWindow??ctx.model?.contextWindow??null;
   measure(tokens,window);
@@ -76,7 +104,28 @@ export default function contextContinuityChild(pi:ExtensionAPI) {
  });
  pi.on("agent_settled",async(event,context)=>{
   ctx=context;if(event.aborted && !interrupted){cancelled=true;coordinator.fence();await publish("cancelled");return;}
-  if(!pending || running || cancelled)return;running=true;pending=false;restored=false;armed=false;
+  // Pi compacted the history on its own after this adapter stopped the run for compaction (its
+  // threshold can fall right behind ours): the history is compacted already, so only the
+  // continuation is missing. Without it a print-mode child ends on the aborted request.
+  if(interrupted && restored && !pending && !running && !cancelled){
+   const capsule=coordinator.request("Continue current permitted step without replaying effects");status.episode=capsule.episode;
+   monitor.record("native_compaction",ctx.getContextUsage());
+   const ok=await coordinator.nativeCompacted();if(!ok)monitor.record("failed",ctx.getContextUsage());
+   await publish(ok?"continued":"failed");interrupted=false;return;
+  }
+  if(!pending || running || cancelled)return;
+  // The checkpoint turn: the model writes down what the summary would otherwise lose, then compaction runs.
+  // A checkpoint turn needs room: past the ceiling (parallel tool results can jump far beyond the
+  // target in one step) the history is compacted at once.
+  const roomForCheckpoint=(ctx.getContextUsage()?.percent??0)<COMPACTION_MAX_PERCENT;
+  if(interrupted && !checkpointing && !roomForCheckpoint)monitor.record("checkpoint_skipped",ctx.getContextUsage());
+  if(interrupted && !checkpointing && roomForCheckpoint){
+   checkpointing=true;monitor.record("checkpoint_requested",ctx.getContextUsage());
+   pi.sendMessage({customType:"agent-fleet-context-checkpoint",content:CHECKPOINT_PROMPT,display:false},{triggerTurn:true});
+   return;
+  }
+  checkpointing=false;
+  running=true;pending=false;restored=false;armed=false;
   const capsule=coordinator.request("Continue current permitted step without replaying effects");status.episode=capsule.episode;
   await publish("compacting");const ok=await coordinator.run(instructions);running=false;if(!ok)monitor.record("failed",ctx.getContextUsage());await publish(ok?(interrupted?"continued":"recovered"):"failed");interrupted=false;
  });

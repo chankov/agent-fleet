@@ -24,6 +24,11 @@ export interface HubDurableCommand {
 	admittedAt: number;
 	/** The operator's other active tools, forwarded to the attached session and its guards. */
 	operatorTools?: OperatorToolSpec[];
+	/** The registered description and schema of the Fleet tools the host runs itself (dispatch_agent,
+	 * spawn_research), so the operator sees each field's meaning and allowed values. */
+	fleetToolSpecs?: OperatorToolSpec[];
+	/** `request_compaction` is active: the host offers its own, which compacts the Durable conversation. */
+	compactionTool?: boolean;
 }
 
 /** Name, description and JSON Schema of an active session tool. Never a grant by itself. */
@@ -34,7 +39,7 @@ export interface CompactProjection { head: number; summary: string; retained: nu
 export type HubDurableReceipt = (
 	| { submissionId: number; inputEntry?: number; answerEntry?: number; text: string; usage: Usage; conversationUsage: UsageState }
 	| { submissionId: number; summary: string; conversationUsage: UsageState }
-	| { submissionId?: number; inputEntry?: number; failure: string; conversationUsage?: UsageState }) & { projection?: CompactProjection; activity?: ActivitySummary[] };
+	| { submissionId?: number; inputEntry?: number; failure: string; conversationUsage?: UsageState }) & { projection?: CompactProjection; activity?: ActivitySummary[]; compaction?: { requested: boolean; outcome: string; continued: boolean } };
 
 export function digest(value: string): string {
 	return createHash("sha256").update(value).digest("hex");

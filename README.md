@@ -41,7 +41,7 @@ flowchart TD
         Phone["<b>Hermes relay</b><br/>hub questions → Telegram<br/>answer from anywhere"]
     end
 
-    Hub["<b>agent-hub</b> — thin dispatcher<br/>owns the Verification Contract on disk"]
+    Hub["<b>agent-hub</b> — thin dispatcher on Pi Durable<br/>owns the Verification Contract on disk"]
 
     subgraph Roles["Runtime roles + practices"]
         Specialists["<b>editor</b> · <b>reviewer</b><br/>planning · implementation · testing<br/>independent-review · security · release …"]
@@ -62,7 +62,7 @@ flowchart TD
 
 | Layer | Job |
 | --- | --- |
-| **[agent-hub](#agent-hub-a-thin-context-dispatcher-for-pi)** | One **pi** runtime — direct operator work or thin-context orchestration under a Verification Contract |
+| **[agent-hub](#agent-hub-a-thin-context-dispatcher-for-pi)** | One **pi** runtime — direct operator work or thin-context orchestration under a Verification Contract. Each operator turn is a [Pi Durable](docs/durable-hub.md) request: recorded, never replayed after an interruption, continued after a restart; human-confirmed [goals](docs/hub-goal.md) drive it to done |
 | **[herdr](https://herdr.dev)** | Fleet control plane — Hub and peer panes, presence |
 | **coms** | Peer data plane — bidirectional messaging between agents (including Claude Code panes) |
 | **[Hermes Desktop plugin](#watch-the-fleet-from-your-desktop--the-hermes-plugin)** | Live fleet panel in the Hermes desktop app — every session, its state, what it is doing, and who is waiting on you |
@@ -75,6 +75,10 @@ flowchart TD
 ## Quick Start
 
 ### Install into a repository
+
+Requirements: Linux (x64 or arm64) for the Hub, Node.js 22.19 or newer, and Pi. A working `bwrap`
+sandbox lets the Hub run reviewers and editors. `just fleet deps` installs the pinned Pi and Pi Durable
+1.7.0 the Hub runs on. See [Durable Hub](docs/durable-hub.md#requirements).
 
 From the **target repository**. The first install goes through `npx` — `just
 fleet` does not exist yet, because the managed justfile region is one of the
@@ -97,7 +101,7 @@ Setup writes files but never runs commands, so finish with the npm steps it
 deliberately skipped — the workspace is not launchable until they run:
 
 ```bash
-just fleet deps     # npm install in .pi/extensions, .pi/harnesses, and scripts
+just fleet deps     # npm install in .pi/extensions, .pi/harnesses (incl. Pi + Pi Durable 1.7.0), and scripts
 just fleet doctor   # exit 0 = nothing to repair
 just fleet config   # read-only JSON report; inside a session: /af-config or Alt+,
 ```
@@ -109,7 +113,12 @@ just fleet                                      # Hub/operator with the editor, 
 just fleet --herdr --project af                 # the same Hub in a one-pane Herdr workspace
 just fleet peer claude-reviewer --runner claude-code --read-only --project af
                                                 # one addressable peer in a pane of its own
+just fleet --fleet-session <id> --project af    # continue a Hub conversation; the Hub prints this line
 ```
+
+Inside the Hub, type a task and the operator works on it. `/af-goal <condition>` sets a goal the
+Hub keeps working toward on its own after you confirm it. A message typed while the operator works
+steers the running turn; `/hub-stop` stops it.
 
 ### Deterministic flows and branch maintenance
 
@@ -221,7 +230,7 @@ Versioned with [semver](https://semver.org) — [CHANGELOG.md](CHANGELOG.md) · 
 
 Two consequences worth spelling out:
 
-- **Cross-model review is the point, not a party trick.** An `editor` on one lab's model and a `reviewer` on another's catches what a single model rationalizes past. The shipped `dispatch-policy.yaml` routes `reviewer` to a read-only **Claude Code peer** (`claude-reviewer`) for exactly this, with native fallback.
+- **Cross-model review is the point, not a party trick.** An `editor` on one lab's model and a `reviewer` on another's catches what a single model rationalizes past. A read-only **Claude Code peer** (`claude-reviewer`) serves exactly this: the Hub operator dispatches a reviewer to it with `backend: "coms"`, or asks it directly over coms.
 - **Cost lives on a ladder, not a switch.** Each role declares a default plus a switch list over a three-tier policy — *deep reasoning / workhorse / fast recon* — and can pick a different model per practice (`practice_models:`), swappable at runtime per role or practice (`/af-agent-model editor`, `/af-agent-model editor.planning`) or fleet-wide (`/af-models <profile>`). From Fleet Detail (`Alt+A`, Enter), **`m`** can choose any model Pi currently reports as available for that local specialist, research helper, or nested delegate's next run. From Fleet Dashboard itself, **`m`** opens a source/target picker that saves a session-wide substitution for current and future spawns; bare `/af-agent-models-substitute` opens that same flow. Recon sweeps run on the cheap tier or on your own hardware; only synthesis and verdicts spend the expensive one.
 
 ```bash
@@ -349,7 +358,9 @@ What makes it different is what it **doesn't** put in front of the dispatcher LL
 - **Research never enters the dispatcher context.** Specialists end their turn with `NEEDS_RESEARCH:` lines; the hub fans out read-only helpers, writes findings to disk, and resumes the specialist with file paths. The dispatcher sees a one-line notice — never the raw findings. Each local-disk research tool call has a parent-side 120-second watchdog (configurable as `recon-search-timeout-s` in `.ai/agent-fleet-overrides.md`), not a whole-agent deadline.
 - **The Verification Contract lives on disk.** A ledger of checkable acceptance assertions, built from the request *before* any editor runs, rendered as one status line (`Assertions: 2✓ 1○ 1✗ · open: A4`). A stated requirement is never silently dropped, and the contract survives compaction.
 - **Capability surfaces are automatic and bounded.** No activation command is needed: explicit task intent selects the needed pack, while a ready coms/Herdr runtime alone remains hidden from the model. Ambiguous fleet, peer, or workspace work asks once before its first side effect; packs persist for a task and reset only when a confirmed goal starts a new task.
-- **Authorized work continues under supervision.** Routine call-count, review-count and elapsed-time limits do not request budget renewals. Spend stays visible and the watchdog covers both direct operator work and managed children. Task size does not mandate a Planner or plan review; additional research and unresolved human decisions still use the existing research/ask-user paths. Genuinely different work starts with a new goal the human confirms.
+- **Authorized work continues under supervision.** Routine call-count, review-count and elapsed-time limits do not request budget renewals. Spend stays visible and the watchdog covers managed children; `/hub-stop` stops the operator's own turn. Task size does not mandate a Planner or plan review; additional research and unresolved human decisions still use the existing research/ask-user paths. Genuinely different work starts with a new goal the human confirms.
+- **Every operator turn is a Durable request.** The Hub runs on [Pi Durable](docs/durable-hub.md): the window you type into forwards each message to a separate host process that runs the operator's turn and records it. Tool calls come back to the window's guards. An interrupted request is never replayed (`/hub-reconcile` closes it after you inspect it), the session continues after a restart with `just fleet --fleet-session <id>`, and a message sent while a turn runs steers it instead of interrupting it; `/hub-stop` stops it. The former Legacy backend, where Pi ran the turn in the Hub process, was removed — see [what changed](docs/durable-hub.md#what-changed).
+- **Goals drive the work to done.** `/af-goal <condition>` — or plain words, which the operator turns into `propose_goal` — sets a completion condition with a checklist that you confirm once. A confirmed new goal starts a new task; its checklist stays above the prompt, and after every turn the Hub checks recorded state (no model judges completion) and submits the next turn itself until the goal is met, pausing when it needs you or makes no recorded progress. A read-only specialist that the watchdog stopped gets one automatic retry under the goal when the stop is proven safe. See [docs/hub-goal.md](docs/hub-goal.md).
 - **`/af-audit` explains recorded delays and refusals.** Its `executionTrace` correlates root/native tool requests, policy decisions, human waits and results, with overlapping time counted once. New trace rows contain metadata and hashed identifiers, excluding command, path, question, answer and output text. Missing, interrupted or truncated coverage remains explicit. See [execution tracing](docs/ARCHITECTURE.md#execution-tracing-and-baseline-policy-classification) for storage and limits.
 - **Specialists run `--no-extensions`.** Managed children receive replacement prompts with their role, practices, policy, and skill paths instead of inherited global skills/context; research helpers additionally run `--no-skills` and `--no-context-files`.
 
@@ -372,7 +383,7 @@ dispatch_agent({ agent: "reviewer", practices: ["independent-review", "security"
 spawn_research({ task: "Which clients call the export endpoint?" })
 ```
 
-Native roles are local headless Pi subprocesses; peers are separate Pi or Claude Code processes in sibling Herdr panes, each started on its own. `dispatch_agent(..., backend: "native")` always starts the local Pi role, `backend: "coms"` requires the live peer, and `backend: "auto"` follows `.pi/agents/dispatch-policy.yaml`, whose routes are keyed by role with a peer address (`reviewer: { peer: claude-reviewer }`). A read-only role reaches only a peer started with `--read-only`, and a reviewer never reaches a peer that changed a file it reviews.
+Native roles are local headless Pi subprocesses; peers are separate Pi or Claude Code processes in sibling Herdr panes, each started on its own. In the Hub, `dispatch_agent` starts the local Pi role (`backend: "auto"` or `"native"`); `backend: "coms"` sends a single reviewer to the live peer named by its route in `.pi/agents/dispatch-policy.yaml` (`reviewer: { peer: claude-reviewer }`), and other roles reach peers through `coms_send`. A read-only role reaches only a peer started with `--read-only`, and a reviewer never reaches a peer that changed a file it reviews.
 
 From a Hub pane, add a Claude reviewer with `herdr_spawn_peer({ name: "claude-reviewer", runner: "claude-code", read_only: true })`, then use `coms_send` + `coms_await`; the peer is locked to the Hub's project. `/af-handoff claude-reviewer` works when that peer is visible in the coms pool. Herdr operations require a live Herdr server; peer messaging/handoff require coms readiness. Unavailable capabilities refuse with remediation instead of disappearing.
 
@@ -407,6 +418,7 @@ Slash commands map to the development lifecycle; each activates the right skills
 | Simplify the code | `/af-code-simplify` | Clarity over cleverness |
 | Ship to production | `/af-ship` | Faster is safer |
 | Orchestrate agents | *agent-hub harness* | The operator dispatches roles with practices |
+| Work toward a confirmed goal | `/af-goal` *(agent-hub)* | Recorded state, not a model, decides when it is done |
 | Capture session lessons | `/af-compound` *(agent-hub)* | Every session improves the next |
 
 Under the hood are **33 skills** — each a structured workflow with steps, verification gates, and anti-rationalization tables (never vague advice). Skills also activate automatically from what you're doing: designing an API triggers `api-and-interface-design`, building UI triggers `frontend-ui-engineering`.
@@ -461,6 +473,8 @@ Discipline is the other half. AI coding agents default to the shortest path — 
 | [docs/PHILOSOPHY.md](docs/PHILOSOPHY.md) | Canonical project direction: deterministic methodology, proportional workflows, adaptive model assistance, and evidence-based completion |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Runtime layers, fleet hierarchy, module map, external dependencies |
 | [docs/getting-started.md](docs/getting-started.md) | First session walkthrough |
+| [docs/durable-hub.md](docs/durable-hub.md) | How the Hub runs on Pi Durable: requirements, requests, steering, stopping, continuing and recovering a session, and what changed from the removed Legacy backend |
+| [docs/hub-goal.md](docs/hub-goal.md) | Hub goals (`/af-goal`): confirmation, checklist, the loop after each turn, the one automatic retry |
 | [docs/skills-catalog.md](docs/skills-catalog.md) | All 33 skills with descriptions and triggers |
 | [docs/agents.md](docs/agents.md) | The three runtime roles and eleven practices: dispatch examples, models, peers, migration mapping |
 | [docs/pi-setup.md](docs/pi-setup.md) · [docs/pi-extensions.md](docs/pi-extensions.md) | pi install paths, harnesses, and utility extensions |

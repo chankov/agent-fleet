@@ -4,6 +4,11 @@ A pi extension that adds a single prompt command, `/af-btw`, plus an `Alt+'`
 shortcut, for spinning off a **side task** that inherits the full context of the
 current session and streams into a live full-screen panel — modeled on Claude Code's `/btw`.
 
+In the Agent Hub, the current session is the Hub window's Pi session. The operator's turns run in a
+Pi Durable host, so that session holds what the window shows (your inputs, the operator's results
+and activity summaries), not the operator's full model context. A side task forked there sees that
+transcript ([Durable Hub](../../../docs/durable-hub.md)).
+
 ## What it does
 
 `/af-btw <task>` forks the current session into an **in-process sub-session** and

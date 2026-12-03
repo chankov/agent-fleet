@@ -734,6 +734,10 @@ async function spawnPiAgentUnchecked(
 					toolResultText(event.result),
 					startedAt == null ? undefined : Math.max(0, Date.now() - startedAt),
 				);
+			} else if (event.type === "message_end" && event.message?.role === "custom" && event.message.customType === "agent-fleet-context-continuation") {
+				// The run continues after a compaction: what came before (its checkpoint notes included) is
+				// working text, and the result is what the continued run writes. The transcript keeps it all.
+				textChunks.length = 0; pendingMessageSeparator = false;
 			} else if (event.type === "message_end") {
 				// Defer the seam until more text arrives; preserve the final message bytes.
 				if (event.message?.role === "assistant") pendingMessageSeparator = textChunks.length > 0 && !textChunks.join("").endsWith("\n");

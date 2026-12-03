@@ -172,7 +172,7 @@ node bin/cli.js setup --workspace ~/projects/my-app --preset default \
   --features none --save-desired --yes
 ```
 
-Replace `none` with your complete remaining feature set. Restart/resume Hub,
+Replace `none` with your complete remaining feature set. Restart the Hub (or continue it with `--fleet-session`),
 cancel current work if necessary, and do not delete process records to roll
 back. The config stays intact; a source-scoped human waiver is a separate path.
 See [the exact task-triage config, thresholds, recovery and privacy contract](agent-fleet-setup.md#task-triage-active-experimental-off-by-default).
@@ -192,7 +192,7 @@ npx @chankov/agent-fleet@latest setup --allow-exec --yes
 …or run them afterwards through the recipe setup just installed:
 
 ```bash
-just fleet deps      # npm install in .pi/extensions, .pi/harnesses, and .pi/agent-fleet/scripts
+just fleet deps      # npm install in .pi/extensions, .pi/harnesses (incl. Pi + Pi Durable 1.7.0), and .pi/agent-fleet/scripts
 just fleet doctor    # confirm the workspace is whole
 ```
 
@@ -209,6 +209,10 @@ flag such as `--project`.
 just fleet doctor    # exit 0 = nothing to repair, 2 = repairable findings
 just fleet           # Hub/operator with the editor, researcher and reviewer roles
 ```
+
+The Hub runs on Pi Durable and needs Linux (x64 or arm64) and Node.js 22.19+; see
+[Durable Hub](durable-hub.md) for the requirements and for continuing a session with
+`just fleet --fleet-session <id>`.
 
 From here on `just fleet setup`, `just fleet doctor`, and `just fleet uninstall`
 are available as thin wrappers over `npx @chankov/agent-fleet@latest`. They are

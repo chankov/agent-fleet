@@ -2,9 +2,24 @@
 
 A Hub goal is a completion condition that a human confirmed. A new goal starts a new task; it is
 the only way a task changes besides a new session.
-While a goal is held, its checklist stays under the prompt. After every turn the
-Hub checks recorded state and, if the goal is not met, starts the next turn on its
-own. Recorded state decides; no model judges whether the goal is met.
+While a goal is held, its checklist stays above the prompt. After every operator turn (one
+[Durable request](durable-hub.md)) the Hub checks recorded state and, if the goal is not met,
+submits the next request on its own. Recorded state decides; no model judges whether the goal is
+met.
+
+What is new in this release:
+
+- `/af-goal`, `propose_goal` and `pause_goal`: the human confirms a goal once, the operator can
+  propose and pause, only the human resumes and clears.
+- A confirmed new goal starts a new task, with the proposed checklist as its ledger. The model
+  cannot start a task any other way (`set_task_tier` and its `new_task` are gone).
+- One automatic retry of a read-only specialist that the watchdog stopped, when the stop is proven
+  safe.
+- The goal works on Durable requests: it survives leaving and continuing the session, your messages
+  steer its turn instead of stopping it, and an interrupted request pauses it without repeating
+  anything.
+- The checklist above the prompt, the operator line below it, and `◎ goal N/M` in the Fleet
+  header.
 
 ## Setting a goal
 
@@ -97,44 +112,49 @@ The goal is **met** when all three hold:
 
 ## After each turn
 
-The goal step runs last in `agent_settled`, after peer settlement, context pressure and queued peer dispatch. The first rule that matches wins:
+A turn is one Durable request. When its receipt arrives, the Hub settles the goal, after the
+request's own bookkeeping and before a queued peer message is dispatched. The first rule that
+matches wins:
 
 1. The task changed → the goal is **superseded**.
 2. A confirmed row was removed or edited → **paused** (`checklist changed`).
 3. The goal is met → **achieved**, even while paused. A goal paused because its checklist changed is the exception: it completes only on a checklist you confirmed.
 4. The goal is paused → nothing more.
-5. The run was aborted (Esc, an abort, the watchdog) → **paused** (`interrupted`). The Hub's own abort for context compaction does not count: the goal waits for the compaction instead.
-6. The goal's previous follow-up has not started yet, context compaction is pending or running, or the compaction's recovery turn (its continuation or your replayed input) has not started yet → wait.
-7. A hold → **paused** (`blocked`), naming what lifts it. Holds are:
+5. The request was cancelled (`/hub-stop`, `/hub-cancel`) → **paused** (`interrupted`).
+6. The request ended with an unknown effect, or its host never started → **paused** (`blocked`),
+   naming what to do (`/hub-reconcile <requestId>` for an unknown effect, then `/af-goal resume`).
+   Nothing is repeated.
+7. The goal's previous follow-up has not started yet, or a compaction is pending or running → wait.
+8. A hold → **paused** (`blocked`), naming what lifts it. Holds are:
    - the task identity is not established;
    - process persistence is blocked;
    - a task transition is pending;
    - an external blocker awaits confirmation;
    - an operation awaits `/af-recover` (one the goal granted its automatic retry does not; see below);
-   - context compaction failed (the Hub's own, or any compaction that failed for a real error rather than being cancelled or retried).
-8. The current revision cannot be observed (not a Git repository, or a snapshot gap) → **paused** (`blocked`), since no row can be proven for it.
-9. Only `?` rows are left → **paused** (`needs you`).
-10. Two Hub-started turns in a row changed no row, process obligation or revision → **paused** (`no recorded progress`). A Hub-started turn that ends in a wait for compaction counts when the turn that continues it settles.
-11. Otherwise → one follow-up turn; the count goes into the journal.
-
-Pi refuses a prompt submitted while compaction runs, before any input handler sees it. So the goal does not send during compaction, and it stops waiting for a follow-up once a compaction ends or you type something. A compaction that ends or fails outside a turn's settlement is followed by one evaluation of the goal, unless Pi retries the prompt itself.
+   - a compaction failed for a real error rather than being cancelled or retried.
+9. The current revision cannot be observed (not a Git repository, or a snapshot gap) → **paused** (`blocked`), since no row can be proven for it.
+10. Only `?` rows are left → **paused** (`needs you`).
+11. Two Hub-started turns in a row changed no row, process obligation or revision → **paused** (`no recorded progress`).
+12. Otherwise → one follow-up request; the count goes into the journal.
 
 The follow-up is a user-role message that starts with `[Hub goal — not met]`:
 
-- It is sent with `sendUserMessage`, so the turn gets the operator prompt on every supported Pi. A custom message would not get it on Pi 1.1.0, the runtime minimum; Pi 1.7.0, which the tests run on, announces both (`agent-hub/goal-pi.integration.test.ts`).
+- It is submitted as the next Durable request, with the operator prompt like any request.
 - It lists the open rows and the process's next step.
-- It is input with `source: "extension"`. The Hub never treats such input as task text, never lifts a no-progress fence with it and never confirms an external blocker with it.
-- Its first line carries a number, `(follow-up N)`. Only the follow-up the Hub is waiting for, of the goal that is active now, is admitted. One that Pi delivers late, after the goal was replaced, paused and resumed, or the session moved in the tree, is dropped and the current goal is evaluated instead.
+- It counts as input from the Hub, not from you. The Hub never treats it as task text, never lifts a no-progress fence with it and never confirms an external blocker with it.
+- Its first line carries a number, `(follow-up N)`. Only the follow-up the Hub is waiting for, of the goal that is active now, is submitted. One the goal no longer wants (the goal was replaced, paused or resumed, or the session moved in the tree) never reaches the Durable host, and the current goal is evaluated instead.
 
-Pi starts the follow-up on its own schedule and reports a failure only to its error log. If the follow-up's own run has not started 30 seconds after it was sent and Pi is idle, the goal pauses as `blocked`. A run is the follow-up's own only when it shows the follow-up's message as its prompt. Another run (a queued peer turn) neither counts as started nor settles as the goal's turn, even when the follow-up failed after it reached input.
+While the follow-up's request runs, what you type steers it: it reaches the operator with the
+next tool result and resets the no-progress count. Typing never makes the goal think its own turn
+did not start.
 
 Other ways a goal could be left active with nothing running are closed the same way:
 
-- A recovery turn after compaction (its continuation or your replayed input) that has not started within 30 seconds no longer holds the goal: the goal is evaluated again. Each wait gets its own check, so a second wait within those 30 seconds is not lost.
+- If the follow-up's request does not start, the goal pauses as `blocked` instead of waiting.
 - If a settlement step before the goal's own fails, the goal pauses as `blocked` and names the failure.
 - An achievement counts only once it is in the journal. If the journal refuses it, the goal pauses as `blocked` instead.
 
-The settlement observes the workspace afresh each time. The checklist under the prompt may reuse an observation from the last second.
+The settlement observes the workspace afresh each time. The checklist above the prompt may reuse an observation from the last second.
 The no-progress count compares row statuses by row, not by ledger order, so reordering the ledger is not progress.
 
 There is no turn limit. The count of continuations and the elapsed time are shown as accounting.
@@ -161,7 +181,7 @@ A new goal's task keeps the request the human confirmed it for: a restart right 
 
 A grant is spent once for the whole session. Moving in the tree to a point before the retry, or resuming there, restores that branch's tasks and records but never makes a spent grant usable again.
 
-While the grant waits, the operation does not hold the goal. If the retry stops again, there is no second grant: the goal pauses as `blocked` and says that the automatic retry was used. Without a goal, a stop goes to `/af-recover` as before. A human stop (Esc, `/af-agents-kill`), a coms peer that stays `pending` and any missing proof go there too. `/af-audit` shows the grant as goal-authorized with the goal id, and `/af-recover inspect` shows `grantedBy`.
+While the grant waits, the operation does not hold the goal. If the retry stops again, there is no second grant: the goal pauses as `blocked` and says that the automatic retry was used. Without a goal, a stop goes to `/af-recover` as before. A human stop (`/af-agents-kill`, `/af-agents-restart`), a coms peer that stays `pending` and any missing proof go there too. `/af-audit` shows the grant as goal-authorized with the goal id, and `/af-recover inspect` shows `grantedBy`.
 
 ## Controls
 
@@ -229,6 +249,9 @@ The Hub runs the operator's turn in its own host process, so Pi itself never rep
 | `agent-hub/tools/goal.ts` | `propose_goal`, `pause_goal` |
 | `agent-hub/commands/goal.ts` | `/af-goal` |
 | `lib/goal-view.ts` | Pure checklist renderer and the Fleet badge |
-| `agent-hub/ui/grid.ts` | Composes the goal block above the agent strip |
+| `lib/operator-view.ts` | The operator line below the prompt |
+| `agent-hub/ui/grid.ts` | Places the checklist above the prompt and the operator line and agent strip below it |
+| `agent-hub/durable-entry.ts` | The Durable request events (`started`, `settled`) the goal follows, and steering |
+| `agent-hub/attach-import.ts` | Copies the goal and the Hub state from the previous journal when a session is continued |
 
 The design and its decisions are in the local PRD `docs/prds/PRD-af-goal.md`, which is not published.

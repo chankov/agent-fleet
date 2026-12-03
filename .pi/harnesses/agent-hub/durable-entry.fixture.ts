@@ -19,7 +19,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'group-pty' | 'coms' | 'codex-inbound' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'group-pty' | 'coms' | 'compaction-policy' | 'codex-inbound' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -27,6 +27,9 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	mkdirSync(join(cwd, "agents"), { recursive: true });
 	mkdirSync(agentDir);
 	if (!terminal) writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
+	const compactionPolicy = crash === 'compaction-policy';
+	// Pi's own reserve is small here, so only Fleet's 70% policy makes the operator compact (window 32000).
+	if (compactionPolicy) writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { reserveTokens: 1000 } }));
 	symlinkSync(join(root, "node_modules"), join(cwd, "node_modules"));
 	symlinkSync(join(root, "agents/editor.md"), join(cwd, "agents/editor.md"));
 	const dispatchDenied = crash === 'a1-dispatch-deny';
@@ -69,7 +72,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const researchProbe = crash === 'a1-research' || a3?.role === 'researcher';
 	const researchMode = crash === 'research' || researchProbe || researchBudget || researchCancel || researchJournalLost || researchJournalLostRunning;
 	const operatorProbe = crash === 'operator-tools';
-	let allowReply = operatorProbe || dispatchProbe || crash === 'batch' || crash === 'stale' || crash === 'before' || crash === 'result' || (researchMode && !researchJournalLost);
+	let allowReply = compactionPolicy || operatorProbe || dispatchProbe || crash === 'batch' || crash === 'stale' || crash === 'before' || crash === 'result' || (researchMode && !researchJournalLost);
 	const calls: { messages: unknown; pid: string | undefined; tools: unknown; entry: string | undefined; researchWorker?: boolean; reviewerWorker?: boolean }[] = [];
 	const server = createServer(async (req, res) => {
 		if (approvalProbe && req.url === '/v1/systemone') {
@@ -177,14 +180,14 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		if (terminal && messages.at(-1)?.content==='terminal-failure-probe') {res.writeHead(401).end('fixture refused');return;}
 		res.writeHead(200, { "Content-Type": "text/event-stream" });
 		const recoveryAnalysis = recoverProbe && !reviewerWorker && blob.includes('externalEffects');
-		const delta = crash === "coms" ? fixturePeerTurn(messages,number) : group ? await group.turn(number, toolNames.filter((name): name is string => typeof name === 'string'), messages) : recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : operatorTurn ?? editorTurn ?? a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
+		const delta = compactionPolicy ? compactionPolicyTurn(messages, number) : crash === "coms" ? fixturePeerTurn(messages,number) : group ? await group.turn(number, toolNames.filter((name): name is string => typeof name === 'string'), messages) : recoveryAnalysis ? { role: 'assistant', content: JSON.stringify({ completed: [], partial: [], remaining: ['Inspect marker.ts'], unknown: [], externalEffects: [] }) } : operatorTurn ?? editorTurn ?? a3Turn ?? reviewerTurn ?? dispatchTurn ?? researchTurn ?? (askRead ? { role: "assistant", tool_calls: ["safe.txt", "protected.txt"].map((path, index) => ({
 			index, id: `read-${index}`, type: "function", function: { name: "read", arguments: JSON.stringify({ path }) },
 		})) } : { role: "assistant", content: String(messages.at(-1)?.content).includes("terminal-tail-check") ? Array.from({length: 20}, (_, i) => `tail-line-${String(i).padStart(2, "0")}`).join("\n") + "\n\u001b]0;UNTRUSTED-TITLE\u0007tail-end" : `fixture-original-${number}`, // Enough hidden reasoning to cross Durable's default keep-recent budget, without padding the terminal history.
 			...(terminal && [2, 4].includes(number) ? { reasoning_content: "thinking ".repeat(14000) } : {}) });
 		for (const choice of [
 			{ index: 0, delta, finish_reason: null },
 			{ index: 0, delta: {}, finish_reason: askRead || 'tool_calls' in delta ? "tool_calls" : "stop" },
-		]) res.write(`data: ${JSON.stringify({ id: `fixture-${number}`, object: "chat.completion.chunk", created: 1, model: "offline", choices: [choice], usage: { prompt_tokens: terminal && number === 4 ? 31000 : 17, completion_tokens: 3, total_tokens: terminal && number === 4 ? 31003 : 20 } })}\n\n`);
+		]) res.write(`data: ${JSON.stringify({ id: `fixture-${number}`, object: "chat.completion.chunk", created: 1, model: "offline", choices: [choice], usage: { prompt_tokens: compactionPolicy ? Math.ceil(blob.length / 4) : terminal && number === 4 ? 31000 : 17, completion_tokens: 3, total_tokens: terminal && number === 4 ? 31003 : 20 } })}\n\n`);
 		res.end("data: [DONE]\n\n");
 	});
 	server.listen(0, "127.0.0.1");
@@ -517,6 +520,36 @@ globalThis.fetch = (input, init) => {
 		return;
 	}
 
+	if (compactionPolicy) {
+		for (let part = 0; part < 8; part++) writeFileSync(join(cwd, `part-${part}.txt`), `PART-${part}-START ` + 'x'.repeat(16000) + ` PART-${part}-END\n`);
+		const ui = open('--hub-backend', 'durable');
+		await message(ui, 'hub-durable-session');
+		const summarizer = (call: { messages: unknown }) => JSON.stringify(call.messages).includes('context summarization assistant');
+		await ui.rpc('prompt', { message: 'Fill the context: read part-0.txt to part-7.txt one at a time.' });
+		await message(ui, 'hub-durable-result', 'context-filled');
+		// The run crossed 70% of the 32000-token window after a few parts: the next model request waited
+		// for one Durable compaction (Pi's own reserve of 1000 tokens would not have started one), and the
+		// same request then continued without any new input.
+		const first = calls.findIndex(summarizer);
+		assert.ok(first > 0, 'the operator conversation was compacted');
+		const after = calls.slice(first + 1).find(call => !summarizer(call));
+		assert.ok(after, 'the run continued after the compaction');
+		assert.match(JSON.stringify(after.messages), /compacted into the following summary/);
+		assert.doesNotMatch(JSON.stringify(after.messages), /PART-0-START/);
+		const answered = calls.filter(call => !summarizer(call));
+		assert.ok(answered.every(call => Math.ceil(JSON.stringify(call.messages).length / 4) < 32000 * 0.8), 'no request came near the window');
+		assert.equal(ui.events.filter(e => e.type === 'message_end' && e.message?.customType === 'hub-durable-input').length, 1, 'no continuation input was needed');
+		// request_compaction: the host compacts after the turn and continues the same request by itself.
+		const before = calls.filter(summarizer).length;
+		await ui.rpc('prompt', { message: 'Use request_compaction now, then say continued-after-compaction.' });
+		const done = await until(() => ui.events.find(e => e.type === 'message_end' && e.message?.customType === 'hub-durable-result' && String(e.message.content).includes('continued-after-compaction'))?.message, ui.diagnostics);
+		assert.match(done.content, /compaction-requested[\s\S]*continued-after-compaction/);
+		assert.equal(calls.filter(summarizer).length, before + 1);
+		assert.ok(calls.some(call => JSON.stringify(call.tools ?? []).includes('request_compaction')), 'the operator was offered request_compaction');
+		assert.equal(ui.events.filter(e => e.type === 'message_end' && e.message?.customType === 'hub-durable-input').length, 2);
+		await ui.stop();
+		return;
+	}
 	if (operatorProbe) {
 		const ui = open('--hub-backend', 'durable');
 		await message(ui, 'hub-durable-session');
@@ -1294,4 +1327,21 @@ globalThis.fetch = (input, init) => {
  await message(passive,"hub-durable-result","fixture-original-10");
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
 	assert.deepEqual(readdirSync(storeRoot), [store]);
+}
+
+/** Operator turns for the compaction-policy scenario: read the parts, or ask for a compaction. */
+function compactionPolicyTurn(messages: any[], number: number) {
+	const tool = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `policy-${number}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+	const parts = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].map(match => Number(match[1]));
+	const blob = JSON.stringify(messages);
+	if (blob.includes('context summarization assistant')) return { role: 'assistant', content: `SUMMARY-POLICY-77: read through part ${Math.max(-1, ...parts(blob, /PART-(\d)-END/g), ...parts(blob, /read through part (\d)/g))}.` };
+	const latest = messages.map(m => m.role).lastIndexOf('user');
+	const asked = JSON.stringify(messages[latest]?.content ?? '');
+	if (asked.includes('[After compaction]')) return { role: 'assistant', content: 'continued-after-compaction' };
+	const results = messages.slice(latest + 1).filter(m => m.role === 'tool');
+	if (asked.includes('request_compaction')) return results.length ? { role: 'assistant', content: 'compaction-requested' }
+		: tool('request_compaction', { reason: 'fixture', continuationPrompt: 'Say continued-after-compaction.' });
+	// After a compaction the summary names the last part read before it.
+	const next = Math.max(-1, ...parts(blob, /PART-(\d)-END/g), ...parts(blob, /read through part (\d)/g)) + 1;
+	return next < 8 ? tool('read', { path: `part-${next}.txt` }) : { role: 'assistant', content: 'context-filled' };
 }

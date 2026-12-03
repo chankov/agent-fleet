@@ -44,14 +44,17 @@ is disabled. Project instructions are read as explicitly requested project data.
 In an interactive session, `/af-worktree status` and `/af-worktree verify` show the binding,
 namespace, and configuration state. The base project is preserved, but the effective
 project includes the physical target identity: matching peer names in two targets do not
-connect them. Resume requires the same workspace and physical roots.
+connect them. Resume requires the same workspace and physical roots; a Hub is continued with
+`just fleet --fleet-session <id>`, run from the original worktree with the same project and Pi
+agent directory ([Durable Hub](durable-hub.md#continuing-a-session)).
 A removed/replaced target, mismatched history, or missing mandatory workspace
 policy causes a refusal, not a fallback to main. After such a change, start
 a new session with an explicit selector. There is no live target switch in an existing session.
 
 Fleet evidence and workflow state are partitioned by target under `af`.
 Interactive Pi history retains its standard global, cwd-scoped location;
-its custom entries carry an immutable binding. Native specialists use
+its custom entries carry an immutable binding. A Hub's Durable store lives under
+`~/.pi/agent/fleet-durable/`, keyed by worktree, project and session. Native specialists use
 workspace-owned session artifacts. These different kinds of state are not permissions.
 
 ## System 1: separate consent for each consumer
@@ -92,7 +95,7 @@ the root contract with arbitrary symlinks or just `cd`.
 ## Regression runtime
 
 `npm run test:full` uses the project's Pi SDK from `devDependencies` (currently
-1.1.0), not a version inferred from `PATH` or the Node executable's directory.
+1.7.0, the version the Hub runtime pins), not a version inferred from `PATH` or the Node executable's directory.
 The separate interactive launcher may point to another installation.
 `CONTEXT_CONTINUITY_PI_RUNTIME` is an explicit test-only override pointing to an SDK directory;
 an invalid override is refused without silent fallback. This does not change production

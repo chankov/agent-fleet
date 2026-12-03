@@ -1892,16 +1892,15 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			const lines = Array.from(agentStates.values()).map(s => {
 				const key = s.def.name.toLowerCase();
 				const route = policyRoute(dispatchPolicy, key);
-				if (!prefersComsRoute(key)) return `${displayName(s.def.name)}: native`;
-				const peer = String(route?.peer || basePersonaName(key)).toLowerCase();
-				const fb = route?.fallback === "none" ? "coms-required" : "coms, fallback native";
-				return `${displayName(s.def.name)}: ${fb} — peer ${peer} ${live.has(peer) ? "LIVE" : "not in pool"}`;
+				if (!route || !isReviewerRole(key)) return `${displayName(s.def.name)}: native`;
+				const peer = String(route.peer || basePersonaName(key)).toLowerCase();
+				return `${displayName(s.def.name)}: native; backend:"coms" (one reviewer, no parallel/after) — peer ${peer} ${live.has(peer) ? "LIVE" : "not in pool"}`;
 			});
 			const policyPath = join(ctx.cwd || process.cwd(), ".pi", "agents", "dispatch-policy.yaml");
 			const src = existsSync(policyPath) ? ".pi/agents/dispatch-policy.yaml" : "(no dispatch-policy.yaml — all native)";
 			ctx.ui.notify(
 				`Dispatch backends — ${src}, default: ${dispatchPolicy.default}\n${lines.join("\n") || "(no dispatchable role installed)"}\n` +
-				`Routing is decided per dispatch against the live coms pool (/af-coms to refresh).`,
+				`On the Durable Hub backend:"auto" runs every role natively; other roles reach peers through coms_send (/af-coms to refresh the pool).`,
 				"info",
 			);
 		},
@@ -2755,14 +2754,12 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			const fleetLabel = herdrFleetReady
 				? "herdr — spawn/read/close panes + notify (herdr_* tools active)"
 				: "off (not inside a herdr pane, or no herdr server)";
-			// Role-keyed routes (D11): each route shows the coms address that serves the role.
-			const routes = ROLE_NAMES.flatMap(role => {
-				const route = policyRoute(dispatchPolicy, role);
-				return route ? [`${role} → ${route.peer || role} (${route.prefer}${route.fallback === "none" ? ", required" : ""})`] : [];
-			});
-			const dispatchLabel = routes.length > 0 || dispatchPolicy.default === "coms"
-				? `default ${dispatchPolicy.default}${routes.length ? `; ${routes.join(", ")}` : ""} — a live peer on a coms route wins (/af-dispatch-policy for status)`
-				: "all native (no routes in .pi/agents/dispatch-policy.yaml)";
+			// The operator's dispatches run natively on a Durable Hub; a reviewer route serves only an
+			// explicit backend:"coms" request (durable-hub.md, "Differences for the operator").
+			const reviewerRoute = policyRoute(dispatchPolicy, "reviewer");
+			const dispatchLabel = reviewerRoute
+				? `native; backend:"coms" sends a single reviewer to ${reviewerRoute.peer || "reviewer"} (/af-dispatch-policy for status)`
+				: "native";
 			_ctx.ui.notify(buildSessionStartNotice({
 				workMode: getWorkMode(),
 				roles: roster.roles,

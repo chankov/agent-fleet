@@ -103,10 +103,11 @@ AF_TEST_CONCURRENCY=2 npm run test:full
 `AF_TEST_RETRIES` (0-3; default 1 under CI, 0 locally) sets how many times the
 fast and portability lanes rerun failed tests.
 
-The repository tests run on the Pi in `devDependencies` (1.7.0), while Fleet
-supports any Pi from 1.1.0 up. The real-Pi lifecycle probes (goal, `/tree`, the
-Hub prompt, specialist results, context continuity, watchdog silence) therefore
-run on both. `npm run test:pi-probes:min` installs Pi 1.1.0 into
+The repository tests run on the Pi in `devDependencies` (1.7.0). The Hub runs on
+the Pi and Pi Durable 1.7.0 pinned in `.pi/harnesses` (Linux, Node.js 22.19+; see
+[docs/durable-hub.md](docs/durable-hub.md)), while native children and peers accept
+any Pi from 1.1.0 up. The real-Pi lifecycle probes (goal, `/tree`, specialist
+results, context continuity, watchdog silence) therefore run on both. `npm run test:pi-probes:min` installs Pi 1.1.0 into
 `bin/test/pi-min/` (a separate package, so it never replaces
 `node_modules/.bin/pi`) and points `CONTEXT_CONTINUITY_PI_RUNTIME` at it:
 

@@ -180,7 +180,9 @@ records `agent-hub-context-assessment` status/reason/measurement metadata and th
 free-form summary or raw provider extras. Missing diagnostics on the model's tool
 surface is not a reason to stop the permitted task.
 
-Useful live prompts:
+Useful live prompts (D7 runs in a Pi process that takes its own turns, such as a native
+specialist or a standalone Pi session; the Hub operator's turns run in a Pi Durable host that
+compacts on its own, see [Durable Hub](durable-hub.md#compaction)):
 
 > **Short explicit test:** Read README.md once, then use `request_compaction` with
 > a continuation that reads package.json once. Do not edit files or run shell.

@@ -18,7 +18,14 @@ import { currentRecoveryAttempt, normalizeResearchContract, withNoProgress } fro
 import { beginDurableAssignment, latestDurableDependency, readDurableAssignments, type AssignmentContract } from '../durable-assignment-ledger.ts';
 import { currentDurableLocalRole, durableLocalRoleForToolCall, type DurableLocalRoleCall } from '../durable-local-role-context.ts';
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
+
+/** `worktree` names the checkout the session already works in (after resolving symlinks). */
+export function sameCheckout(cwd: string, worktree: string): boolean {
+	if (!worktree.trim()) return true;
+	try { return realpathSync(resolvePath(cwd, worktree)) === realpathSync(cwd); } catch { return false; }
+}
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { checkScopePersonaGate, isReviewPersona, parallelInstanceName } from "../run-budget.js";
 import { checkDocsLane } from "../docs-lane.js";
@@ -762,6 +769,9 @@ export function createDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		finally { assignments.settle(routed.params.agent, taskToken, result); routed.release(); assignments.notify(); }
 	};
  return (id,params,signal,onUpdate,ctx)=>{
+  // A worktree that is the session's own checkout (".", the cwd) names no linked checkout: some
+  // models fill every optional field, and the field's presence alone selects the linked-checkout review.
+  if(typeof params.worktree==="string" && sameCheckout(ctx.cwd,params.worktree))params={...params,worktree:undefined};
   if(params.worktree===undefined)return execute(id,params,signal,onUpdate,ctx);
   const reject=(message:string)=>refusal(d,params.agent,params.task,"worktree_review_refused",message);
   if(!isReviewerRole(normalizeAgentInput(params.agent)) || params.backend!=="native" ||

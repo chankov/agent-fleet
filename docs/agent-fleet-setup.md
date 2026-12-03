@@ -37,11 +37,15 @@ large.
 ## Unified Fleet runtime configuration
 
 A Pi workspace has one public runtime entry point. Bare Fleet loads Fleet Core
-plus Agent Hub with its one **operator**, in the current terminal:
+plus Agent Hub with its one **operator**, in the current terminal. The Hub runs on
+Pi Durable: each operator turn is a request that a separate host process runs and
+records ([Durable Hub](durable-hub.md)). It needs Linux (x64 or arm64), Node.js
+22.19+ and `just fleet deps`:
 
 ```bash
 just fleet
 just fleet --project af
+just fleet --fleet-session <id> --project af   # continue a Hub; the Hub prints this line
 
 # The Hub alone in a one-pane Herdr workspace, and one addressable peer.
 just fleet --herdr --project af
@@ -77,7 +81,9 @@ For deterministic routing, `backend: "native"` always starts the local Pi
 specialist even if a peer is visible. `backend: "coms"` requires the live peer
 the role's route names and refuses without native fallback. The default
 `backend: "auto"` follows `dispatch-policy.yaml` and preserves its configured
-fallback behavior. See [peers serving a role](#coms-peers-serving-a-role).
+fallback behavior. In the Durable Hub, the operator's dispatches run natively:
+`auto` does not follow a peer route, and `coms` is accepted only for a single
+reviewer. See [peers serving a role](#coms-peers-serving-a-role).
 
 Capability packs load automatically—do not run an activation command. Explicit task intent activates the matching ready surface; readiness alone never exposes coms or Herdr tools to the model. Ambiguous fleet/peer/workspace intent gets one confirmation before its first side effect, and active task packs persist until a confirmed goal starts a new task.
 
@@ -103,28 +109,21 @@ Peer groups are gone: any other `just fleet team <name>`, `snapshot`, `down` and
 
 ### Resume and recovery
 
-The Hub distinguishes the **pre-turn surface** (stable replacement prompt, volatile state capsule,
-and active tool schemas) from **intra-turn pressure** (conversation and tool results accumulated in
-the live model window). `/af-context` shows both. At 60% live usage the Hub warns and transiently makes
-compaction support available; at 70% it blocks the next provider continuation and requests a
-single automatic compaction after the current result is persisted. A prompt submitted during
-startup/recovery is retained in memory and replayed once after success. At the 80% ceiling, work stops
-only after a failed recovery or when even the compacted baseline is at or above 80%; see
+The Hub's conversation lives in its Durable store, and the operator's turns run in the Durable
+host. Pi Durable compacts the conversation there when the next model request would exceed the
+model's window minus the reserve from Pi's compaction settings; `/compact` and
+`/hub-compact [instructions]` ask for a compaction at once. `/af-context` shows the pre-turn surface
+every request carries (stable replacement prompt, volatile state capsule, active tool schemas).
+Specialists and research helpers keep their own pressure recovery; see
 [context continuity](system1-context-continuity.md#automatic-compaction-monitoring).
 
-If automatic recovery fails, the prompt remains retained. Pi's built-in command is the bare-runtime
-fallback:
+To leave and come back, run the line the Hub prints at start and on exit:
+`just fleet --fleet-session <id> --project <name>`, from the same worktree and Pi agent directory.
+Pi's own `/resume`, `pi -c` and `pi --session` do not reopen a Hub. A request that was interrupted
+shows `effect unknown`; inspect it and close it with `/hub-reconcile <requestId>`. Never edit,
+truncate, reorder, or add synthetic entries to a Durable store or a Pi session file to recover.
 
-```text
-/compact Preserve the current goal, decisions, modified files, pending operations, blockers, and next step.
-```
-
-You can also switch to a larger-context model. Do not try to make room by editing the session file.
-The JSONL shown by `/session` under `~/.pi/agent/sessions/` is Pi's authoritative append-only record;
-resume with `/resume`, `pi -c`, or `pi --session <path|id>`. Never edit, truncate, reorder, or add
-synthetic entries to recover from context pressure.
-
-Every session, new or resumed, starts with the installed roles; there is no team to restore, and a
+Every session, new or continued, starts with the installed roles; there is no team to restore, and a
 team name saved by an older session is ignored. A session saved in the removed orchestrator work mode
 continues as the operator with a one-time notice. `--agent-team` was removed with teams.
 
@@ -387,7 +386,7 @@ node bin/cli.js setup --workspace ~/projects/my-app --preset default \
 ```
 
 Use your complete remaining feature set instead of `none` if retaining other
-features. Restart/resume Hub after disabling; cancel in-flight work normally if
+features. Restart the Hub (or continue it with `--fleet-session`) after disabling; cancel in-flight work normally if
 immediate stopping is required. Do not delete additions or edit session JSONL to
 roll back. Re-enable only through reviewed desired selection and valid human
 consent/config; a preserved explicit off must be changed by the human.
@@ -491,7 +490,7 @@ readback persists within the bounded session record.
 
 The opt-in runtime, native observer, local validators, advisory delivery, Fleet
 history/evidence, reports and package installation are implemented and
-independently reviewed. Offline integration tests run on repo-local Pi **1.7.0**; the runtime accepts Pi **1.1.0** or later;
+independently reviewed. Offline integration tests run on repo-local Pi **1.7.0**, the version the Hub runtime pins (native children and peers accept Pi **1.1.0** or later);
 Node 18 compatibility applies separately to the installed CLI/doctor, not the
 Pi harness. Review history and evidence retain the dashboard's fixed-height
 frame, including blank rows, rather than exposing dispatcher chat underneath.
@@ -564,7 +563,7 @@ unlabelled clear units or universal correctness.
 ### Offline installed-package runbook (not executed by this documentation change)
 
 Use a fresh **temporary** directory/workspace, with Node supporting native
-TypeScript for the observer, repo-local Pi 1.7.0 (the runtime minimum is 1.1.0), and existing dependencies;
+TypeScript for the observer, repo-local Pi 1.7.0 (the Hub's pinned version; native children accept 1.1.0 or later), and existing dependencies;
 Node 18 is checked separately for the extracted CLI. These are test-backed
 instructions, **not** commands run by this documentation patch. From this
 repository's root, the safest reproducible run is:

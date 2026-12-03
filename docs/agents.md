@@ -91,8 +91,9 @@ damage-control rules ([.pi/damage-control-rules.yaml](../.pi/damage-control-rule
 whatever the role or practice.
 
 Below a wide scope or a high risk, `architecture` on any role and `security` on a
-reviewer are refused. Widen the scope (or raise the risk) with
-`set_risk_scope` and an honest reason first.
+reviewer are refused. Raise the risk to `high` with `set_risk_scope` and an
+honest reason first (in the Durable Hub the operator declares risk only; the
+task's authorized scope is kept).
 
 **Decision questions.** `planning`, `architecture`, `independent-review` and
 `security` also say when a worker should propose a Poll or a Debate: planning for
@@ -273,6 +274,13 @@ model, and the chat model is used only when no researcher role is installed.
 ## Peers serving a role
 
 A live coms peer can serve a role instead of a fresh native subagent.
+
+> **In the Durable Hub** the operator's dispatches run natively: `backend: "auto"` does not follow
+> these routes. A peer serves one reviewer when the operator asks for `backend: "coms"` (no
+> `parallel`, no `after`); other `backend: "coms"` dispatches are refused with
+> `durable_bridge_unsupported`. Messaging a peer with `coms_send` / `coms_await` is unchanged. See
+> [Durable Hub](durable-hub.md#differences-for-the-operator).
+
 [.pi/agents/dispatch-policy.yaml](../.pi/agents/dispatch-policy.yaml) keys routes by
 role, with a separate peer address:
 

@@ -65,6 +65,9 @@ Fleet Core: `damage-control-continue` (which also runs the shared package update
 check once per session), `ask-user-remote`, Compact & Continue, and BTW. Voice is an optional feature, not Default Fleet Core.
 Every public Pi launch through bare `just fleet` also loads
 `agent-hub` with its one operator, which keeps direct tools and delegates on its own judgment.
+The Hub is the one harness that is not an ordinary `pi -e` session: the launcher starts it as a
+Pi Durable window (`durable-sdk-ui.ts`) through the pinned Pi 1.7.0 SDK, and each operator turn
+runs in a separate Durable host ([Durable Hub](durable-hub.md)).
  `just fleet peer` starts a standalone coms peer. Harnesses live in
 **`.pi/harnesses/`** — a directory pi does
 *not* auto-discover — so a plain `pi` run still loads no safety/orchestration harness.
@@ -78,14 +81,16 @@ same CLI flags would abort startup with duplicate registrations. So the harnesse
 `.pi/harnesses/` instead, and you load the desired recipe explicitly:
 
 - through the unified `justfile` interface — `just fleet`, `just fleet --herdr`, `just fleet peer <name>`, …
-- or directly — `pi -e .pi/harnesses/<name>/index.ts` (advanced use; you must compose safety/utilities yourself)
+- or directly — `pi -e .pi/harnesses/<name>/index.ts` (advanced use; you must compose safety/utilities yourself). This
+  does not apply to `agent-hub`: start a Hub with `just fleet`, which runs it on Pi Durable.
 
 When you consume this repo from another project, use deterministic `agent-fleet
 setup` to select Default, Full, and named features; it installs the recorded
 harness closure into *that project's* `.pi/harnesses/`. Then load it via the
-managed `justfile` region, or point `pi -e` at a harness file directly — never
-drop harnesses into `.pi/extensions/`, and never load all of them at once. The supported multi-harness
-exception is loading `damage-control-continue` and `ask-user-remote` before `agent-hub` for a guarded hub session (see
+managed `justfile` region, or point `pi -e` at a harness file directly (except `agent-hub`, which
+only `just fleet` starts) — never drop harnesses into `.pi/extensions/`, and never load all of them
+at once. The supported multi-harness exception is the guarded Hub session that `just fleet`
+composes: `damage-control-continue` and `ask-user-remote` before `agent-hub` (see
 [pi-setup.md](pi-setup.md#runtime-closure)).
 
 ---
@@ -105,14 +110,16 @@ just --list             # shows the single public `fleet` entry point
 
 `just fleet deps` installs all three runtime dependency roots:
 `.pi/extensions/` for utilities (`@modelcontextprotocol/sdk`, `typebox`),
-`.pi/harnesses/` for harnesses (`@sinclair/typebox`, `yaml`), and `.pi/agent-fleet/scripts/` for
+`.pi/harnesses/` for harnesses (`@sinclair/typebox`, `yaml`, and the Hub's pinned
+`@earendil-works/pi-coding-agent` and `@earendil-works/pi-durable` 1.7.0), and `.pi/agent-fleet/scripts/` for
 deterministic workflows (`@sinclair/typebox`, `yaml`). That is the **clone** path. In a
 target workspace, deterministic `agent-fleet setup --allow-exec` runs `npm ci`
 for those same three roots after its file transaction. Without `--allow-exec`, the plan lists those runtime steps for the
 operator to run by hand. The extension dependencies are also root production dependencies of
 the published `@chankov/agent-fleet` package, so a pi-package install resolves them from
-the package's real path. The `@mariozechner/pi-*` packages are provided by the pi runtime
-itself.
+the package's real path. For every harness except the Hub, the `@mariozechner/pi-*` packages
+are provided by the pi runtime itself; the Hub window resolves Pi from `.pi/harnesses` and refuses
+to start unless Pi and Pi Durable 1.7.0 are there.
 
 ---
 
@@ -180,9 +187,18 @@ harnesses:
   [roles and practices](agents.md)). Native teams were removed in 2.3.0. The former orchestrator work mode,
   `/af-work-mode` and **Alt+M** were removed; `--work-mode` is ignored with a warning. Dispatch and research counts are usage, never a per-turn allowance. During a pending task transition, `get_assertions` can report the current task’s status repeatedly without binding the input or counting as a diversion. `set_risk_scope`, `propose_goal` and `ask_user` remain available. Other tools, including edits and agent launches, are refused until binding; a second diversion stops the turn, and the fence survives resume. Research and nested delegation are the same for every task; risk and scope come from `set_risk_scope`. All Hub slash commands remain registered; capability-off actions
   refuse actionably.
-- **Fleet widget** — a read-only strip below the editor that lists every working agent that fits
-  (at most a third of the terminal height) whenever any agent is running. It takes no input and has
-  no show/hide shortcut, so every key stays with the prompt; use **`Alt+A`** for interaction.
+- **Durable requests** — each operator turn runs in a separate Pi Durable host and is recorded:
+  a message typed meanwhile steers it, `/hub-stop` stops it, `/hub-reconcile` closes an
+  interrupted one without replaying it, and `just fleet --fleet-session <id>` continues the session
+  ([Durable Hub](durable-hub.md)).
+- **Hub goal** — `/af-goal`, `propose_goal` and `pause_goal`: a human-confirmed completion
+  condition whose checklist stays above the prompt; after every request the Hub checks recorded
+  state and continues on its own ([hub-goal.md](hub-goal.md)).
+- **Operator line and Fleet widget** — below the editor, one operator line shows what the
+  operator's turn is doing (its mark `⬘ ⬗ ⬙ ⬖` turns only while something runs), then a read-only
+  strip that lists every working agent that fits as branches under the operator (at most a third
+  of the terminal height) whenever any agent is running. Neither takes input or has a show/hide
+  shortcut, so every key stays with the prompt; use **`Alt+A`** for interaction.
 - **Fleet Dashboard** — **`Alt+A`** or `/af-agents-list` opens a
   full-screen dashboard of the roles and their parallel instances, delegates, currently running research
   helpers, and coms peers, with the coms pool panel pinned to the bottom. Live research helpers never appear in the
@@ -210,8 +226,8 @@ harnesses:
   assertions — see the [`orchestration-verification`](../skills/orchestration-verification/SKILL.md)
   skill, which the Hub operator follows. Advisory in this phase (surfaced, not a hard
   dispatch refusal).
-- **Operator controls** — `/af-zoom` timeline inspection plus child-agent kill/restart controls. `/af-context` is a separate read-only full-screen context-budget view: provider totals/cache fields are authoritative, component estimates are labelled heuristic or provider-scaled, stable prompt and volatile-state cost are separated, loaded-but-excluded and inactive packs visibly cost zero, and fleet members use separate model-window denominators. It also shows live pressure phase, measured usage, the 60%/70% thresholds and 80% ceiling, episode, and last recovery outcome. It never reveals or persists raw prompts, schemas, conversation content, error bodies, or compaction summaries.
-- **Automatic capability packs** — no activation command is needed. Intent, pending work, and runtime state resolve the model-visible tools before the turn; readiness alone does not make coms/Herdr visible. Ambiguous fleet, peer, or workspace use asks once before its first side effect. The compact pack is transient when explicitly requested or pressure is imminent; ordinary task packs persist until a confirmed goal starts a new task. Managed children receive selected replacement prompts/manifests (`--no-skills` and `--no-context-files` where applicable), not inherited global context.
+- **Operator controls** — `/af-zoom` timeline inspection plus child-agent kill/restart controls. `/af-context` is a separate read-only full-screen context-budget view: provider totals/cache fields are authoritative, component estimates are labelled heuristic or provider-scaled, stable prompt and volatile-state cost are separated, loaded-but-excluded and inactive packs visibly cost zero, and fleet members use separate model-window denominators. It never reveals or persists raw prompts, schemas, conversation content, error bodies, or compaction summaries.
+- **Automatic capability packs** — no activation command is needed. Intent, pending work, and runtime state resolve the model-visible tools before the turn; readiness alone does not make coms/Herdr visible. Ambiguous fleet, peer, or workspace use asks once before its first side effect. The compact pack is transient when explicitly requested; ordinary task packs persist until a confirmed goal starts a new task. Managed children receive selected replacement prompts/manifests (`--no-skills` and `--no-context-files` where applicable), not inherited global context.
 - **Usage without continuation quotas** — dispatch, research and review counts and active time stay visible per turn and task, but authorized work never stops for a budget renewal. The watchdog supervises repeated work; genuinely different work starts with a new goal the human confirms. Active-time clocks exclude human wait time.
 - **Damage-control + ask_user by default** — `just fleet` and `just fleet --no-coms` load the
   `damage-control-continue` safety harness and `ask-user-remote` before `agent-hub`, so the
@@ -241,21 +257,19 @@ harnesses:
 
 #### Context recovery troubleshooting
 
-A green standing-prompt budget does not guarantee that a long tool loop fits: messages and tool
-results continue accumulating inside the current model window. Agent Hub warns at **60%** live
-usage. At **70%** it aborts the next same-turn provider request, waits for persistence/settlement,
-and starts one automatic Pi compaction. The **80%** ceiling stops work only after a failed recovery
-or when even the compacted baseline is at or above it. Startup or newly submitted input is retained in memory and
-replayed exactly once after recovery. Use `/af-context` to distinguish `warning`, `compacting`,
-`recovered`, and `failed` pressure from stable prompt/schema cost.
+The Hub operator's conversation lives in its Durable store and is compacted by Pi Durable in the
+host when the next model request would exceed the model's window minus the reserve from Pi's
+compaction settings. Ask for a compaction at once with `/hub-compact [instructions]` or `/compact`.
+Use `/af-context` to see the stable prompt and schema cost every request carries. Specialists and
+research helpers keep their own 60% / 70% / 80% pressure recovery
+([context continuity](system1-context-continuity.md)).
 
-If automatic compaction fails, retained input is not discarded. Use Pi's built-in `/compact
-[instructions]` command—even in bare Pi without Agent Hub—or switch to a larger-context model. Pi's
-session JSONL under `~/.pi/agent/sessions/` remains the authoritative append-only record. Context
-overflow does not imply corruption: inspect with `/session`, resume with `/resume` or Pi's session
-flags, and **never edit, truncate, reorder, or synthesize JSONL entries to recover**.
+To continue a Hub after closing it, run `just fleet --fleet-session <id>` (the Hub prints the line);
+Pi's `/resume` and session flags do not reopen a Hub. **Never edit, truncate, reorder, or
+synthesize store or session entries to recover**; close an interrupted request with
+`/hub-reconcile <requestId>` after inspecting what it did.
 
-A resumed session gets every installed role again; there is no team to resolve. A session saved
+A continued session gets every installed role again; there is no team to resolve. A session saved
 in the removed orchestrator work mode continues as the operator with a one-time notice.
 
 ### Runtime axes and explicit routing

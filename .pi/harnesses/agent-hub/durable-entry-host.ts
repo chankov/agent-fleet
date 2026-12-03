@@ -9,7 +9,11 @@ import { AssistantEntry, CompactionEntry, Harness, createRegistry } from "@earen
 import { checkConversationSchema, checkStoreDefinition, openCompatibleConversation } from "./durable-format.ts";
 import { cancelPath, reconcilePath, stoppedPath, findFleetBinding, claimGeneration, processInstance, admissionPath, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
-import { createDurableDispatchExtension, createDurableOperatorExtension, createDurableReadExtension, createDurableResearchExtension } from "./durable-entry-tools.ts";
+import { createDurableCompactionExtension, createDurableDispatchExtension, createDurableOperatorExtension, createDurableReadExtension, createDurableResearchExtension, type DurableCompactionRequest } from "./durable-entry-tools.ts";
+import { durableCompactionSettings, COMPACTION_EARLY_PERCENT, COMPACTION_MIN_PERCENT } from "../lib/context-compaction-policy.js";
+
+/** Appended once to a tool result when the operator conversation passes 50%, and again past 60%. */
+export const OPERATOR_CHECKPOINT_NOTE = "\n\n[Fleet context checkpoint] This conversation will be compacted soon. In the same reply as your next tool call, also write one short line for every value found or decided so far that the task needs (the exact value with its source): what you write yourself is kept in full. This is not the end of the task: do not stop to report, keep working.";
 import { requestSubmissionDispatch, requestSubmissionRead, requestSubmissionResearch, requestSubmissionTool } from "./durable-read-channel.ts";
 import { LiveTracker, writeLive, type LiveSnapshot } from "./durable-live.ts";
 
@@ -134,39 +138,70 @@ async function run(dir: string, key: string): Promise<void> {
 		publishRecord(join(dir, `${key}.owner.json`), { pid: process.pid, instance:processInstance(process.pid) });
 		if (cancelled()) { stopped(); receipt({ failure: "cancelled" }); unlinkSync(active); return; }
 		const models = await ModelRuntime.create({ allowModelNetwork: false });
-		if (!models.getModel(command.model.provider, command.model.modelId)) {
+		const modelInfo = models.getModel(command.model.provider, command.model.modelId);
+		if (!modelInfo) {
 			receipt({ failure: "model_not_available_in_host" });
 			return;
 		}
 		const registry = createRegistry();
 		const live = process.connected && process.send && !command.compact;
+		// Before Durable compacts the operator conversation at 70%, the operator writes its findings into
+		// its own reply, which a summary keeps in full (a tool result only in its first 2000 characters).
+		type CheckpointView = { head?: { id: number }; messages: { role: string; content?: unknown; usage?: { input: number; output: number; cacheRead?: number; cacheWrite?: number } }[] };
+		let checkpointRoot: { context(at: typeof context): Promise<CheckpointView> } | undefined;
+		let checkpointEpisode: { head: number | undefined; levels: Set<number> } = { head: undefined, levels: new Set() };
+		const checkpoint = async (result: string): Promise<string> => {
+			const window = modelInfo.contextWindow;
+			if (!checkpointRoot || !(window > 0)) return "";
+			try {
+				const view = await checkpointRoot.context(context);
+				if (view.head?.id !== checkpointEpisode.head) checkpointEpisode = { head: view.head?.id, levels: new Set() };
+				let tokens = 0, from = 0;
+				for (let i = view.messages.length - 1; i >= 0; i--) {
+					const usage = view.messages[i]!.role === "assistant" ? view.messages[i]!.usage : undefined;
+					if (usage) { tokens = usage.input + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + usage.output; from = i + 1; break; }
+				}
+				for (const message of view.messages.slice(from)) tokens += Math.ceil(JSON.stringify(message.content ?? "").length / 4);
+				tokens += Math.ceil(result.length / 4);
+				const percent = tokens / window * 100;
+				const level = percent >= COMPACTION_EARLY_PERCENT ? COMPACTION_EARLY_PERCENT : percent >= COMPACTION_MIN_PERCENT ? COMPACTION_MIN_PERCENT : 0;
+				if (!level || checkpointEpisode.levels.has(level)) return "";
+				checkpointEpisode.levels.add(COMPACTION_MIN_PERCENT); checkpointEpisode.levels.add(level);
+				return OPERATOR_CHECKPOINT_NOTE;
+			} catch { return ""; /* The note is advice; a failed estimate never fails the call. */ }
+		};
 		const read = live ? createDurableReadExtension(async path => {
 			if (cancelled()) throw Error("Durable request cancelled");
 			const text = await requestSubmissionRead(key, path);
 			if (cancelled()) throw Error("Durable request cancelled");
-			return text;
+			return text + await checkpoint(text);
 		}) : undefined;
 		const research = live && command.fleetTask ? createDurableResearchExtension(async args => {
 			if (cancelled()) throw Error("Durable request cancelled");
 			const text = await requestSubmissionResearch(key, args, { task: command.fleetTask ?? null, worktreeIdentity: command.worktreeIdentity, ownerPid: process.pid });
 			if (cancelled()) throw Error("Durable request cancelled");
-			return text;
-		}) : undefined;
+			return text + await checkpoint(text);
+		}, command.fleetToolSpecs?.find(spec => spec.name === "spawn_research")) : undefined;
 		const dispatch = live && command.fleetTask ? createDurableDispatchExtension(async (args, tool) => {
 			if (cancelled()) throw Error("Durable request cancelled");
 			const text = await requestSubmissionDispatch(key, args, { task: command.fleetTask ?? null, worktreeIdentity: command.worktreeIdentity, ownerPid: process.pid }, tool);
 			if (cancelled()) throw Error("Durable request cancelled");
-			return text;
-		}, command.peerTools) : undefined;
+			return text + await checkpoint(text);
+		}, command.peerTools, command.fleetToolSpecs?.find(spec => spec.name === "dispatch_agent")) : undefined;
 		// Every other active operator tool, as on Legacy, through the session's own guards.
 		const operator = live && command.operatorTools?.length ? createDurableOperatorExtension(command.operatorTools, async (name, args) => {
 			if (cancelled()) throw Error("Durable request cancelled");
 			const result = await requestSubmissionTool(key, name, args);
 			if (cancelled()) throw Error("Durable request cancelled");
-			return result;
+			const note = await checkpoint(result.content.flatMap(part => part.type === "text" ? [part.text] : []).join(""));
+			return note ? { ...result, content: [...result.content, { type: "text" as const, text: note.trimStart() }] } : result;
 		}) : undefined;
+		// request_compaction: compact after the operator's turn ends, then continue the same request.
+		let compactionRequest: DurableCompactionRequest | undefined;
+		const compactionTool = live && command.compactionTool ? createDurableCompactionExtension(request => { compactionRequest = request; }) : undefined;
 		if (read) registry.install(read);
 		if (operator) registry.install(operator);
+		if (compactionTool) registry.install(compactionTool);
 		if (research) registry.install(research);
 		if (dispatch) registry.install(dispatch);
 		const modelLifetime = new AbortController();
@@ -202,10 +237,14 @@ async function run(dir: string, key: string): Promise<void> {
 		const flush = () => { liveTimer = undefined; if (pending && !liveClosed) writeLive(livePath, pending); pending = undefined; };
 		try {
 			const root = await harness.root(context);
+			checkpointRoot = root as unknown as typeof checkpointRoot;
 			await root.configure({
 				cwd: process.cwd(), model: command.model, thinkingLevel: command.thinkingLevel,
-				instructions: command.instructions, extensions: [read, research, dispatch, operator].flatMap(extension => extension ? [extension] : []),
-				compaction: { ...SettingsManager.create(process.cwd(), getAgentDir()).getCompactionSettings({ provider: command.model.provider, id: command.model.modelId }), ...command.compact, backgroundTokens: 0 },
+				instructions: command.instructions, extensions: [read, research, dispatch, operator, compactionTool].flatMap(extension => extension ? [extension] : []),
+				// Fleet's policy (lib/context-compaction-policy.js): the next model request waits for a
+				// compaction at 70% of the model's window, well before Pi's own reserve, and the run then
+				// continues by itself. A manual compaction keeps what its command asks for.
+				compaction: { ...durableCompactionSettings(SettingsManager.create(process.cwd(), getAgentDir()).getCompactionSettings({ provider: command.model.provider, id: command.model.modelId }), modelInfo.contextWindow), ...command.compact },
 			}, context);
 			// Only the current owner can ask the scheduler to stop. Never open a
 			// harness to cancel an interrupted owner: that could replay an effect.
@@ -255,6 +294,32 @@ async function run(dir: string, key: string): Promise<void> {
 					};
 				} else {
 					result = { submissionId: submission.id, inputEntry: settled.status === "unanswered" ? settled.entry : undefined, failure: settled.status === "unanswered" ? settled.reason : settled.status, conversationUsage: await harness.usage(context) };
+				}
+				// The operator asked for request_compaction and its turn ended: compact now, then continue
+				// the same request with its continuation prompt. Nothing runs after a failed or cancelled turn.
+				const requested = compactionRequest;
+				if (requested && !("failure" in result) && !cancelled()) {
+					const task = await root.compact(requested.instructions, context);
+					const { outcome } = (await harness.waitForTask(task, context)).state;
+					const id = outcome.status === "completed" ? outcome.result.submissionId : undefined;
+					const placed = id === undefined ? undefined : await (await harness.submission(id, context))?.wait(context);
+					const compacted = !!placed && placed.status === "done";
+					const label = compacted ? "compacted" : outcome.status === "completed" ? "nothing_compacted" : outcome.status;
+					let continued = false;
+					if (requested.continuation && !cancelled() && (compacted || outcome.status === "completed")) {
+						const next = await root.submit({ type: "input", content: `[After compaction] ${requested.continuation}`, requestId: `${command.requestId}:continuation` }, context);
+						const done = await next.wait(context);
+						if (done.status === "done" && done.type === "input") {
+							const entry = await root.commit(tx => tx.entry(AssistantEntry, done.answer), context);
+							const answer = entry?.model?.find(message => message.role === "assistant");
+							if (answer) {
+								const text = answer.content.flatMap(block => block.type === "text" ? [block.text] : []).join("");
+								result = { ...result, answerEntry: done.answer, text: [result.text, text].filter(Boolean).join("\n\n"), usage: answer.usage, conversationUsage: await harness.usage(context) };
+								continued = true;
+							}
+						}
+					}
+					result.compaction = { requested: true, outcome: label, continued };
 				}
 			}
 			if (liveWatch) {

@@ -180,8 +180,8 @@ test("wiring contract: dispatch-policy lookups go through the role-keyed policyR
 	assert.match(indexSource, /function mayRouteToComs\(agent: string\): boolean \{\s*if \(!prefersComsRoute\(agent\)\) return false;/);
 	assert.match(indexSource, /prefersComs: name => prefersComsRoute\(name\)/);
 	assert.match(indexSource, /getDispatchPreference: name => prefersComsRoute\(name\.toLowerCase\(\)\)/);
-	assert.match(indexSource, /handleDispatchPolicy: async[\s\S]*?policyRoute\(dispatchPolicy, key\)[\s\S]*?route\?\.peer \|\| basePersonaName\(key\)/);
-	assert.match(indexSource, /notifyStartup: \(_ctx\) => \{[\s\S]*?policyRoute\(dispatchPolicy, role\)[\s\S]*?`\$\{role\} → \$\{route\.peer \|\| role\} \(\$\{route\.prefer\}/, "the startup line shows role → peer for each route");
+	assert.match(indexSource, /handleDispatchPolicy: async[\s\S]*?policyRoute\(dispatchPolicy, key\)[\s\S]*?route\??\.peer \|\| basePersonaName\(key\)/);
+	assert.match(indexSource, /notifyStartup: \(_ctx\) => \{[\s\S]*?policyRoute\(dispatchPolicy, "reviewer"\)[\s\S]*?backend:"coms" sends a single reviewer to \$\{reviewerRoute\.peer \|\| "reviewer"\}/, "the startup line says only an explicit coms reviewer reaches the peer");
 });
 
 test("wiring contract: extracted Hub tools use typed modules and one flat registrar list", () => {

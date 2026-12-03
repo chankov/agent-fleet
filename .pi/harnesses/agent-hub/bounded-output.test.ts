@@ -68,3 +68,20 @@ test("T5 actual child stdout transport is bounded with full-output retrieval", a
   assert.deepEqual(readback({ handle: result.boundedOutput!.handle, allowedRoot: join(dir, "retained"), boundedOutput: false }).content, Buffer.from(text));
  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("a child's result is the text written after its last compaction continuation, not its checkpoint notes", async () => {
+ const dir = mkdtempSync(join(tmpdir(), "fleet-child-continued-"));
+ try {
+  const line = (event: object) => `process.stdout.write(${JSON.stringify(JSON.stringify(event) + "\n")});`;
+  const text = (delta: string) => line({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta } });
+  const end = (message: object) => line({ type: "message_end", message });
+  writeFileSync(join(dir, "pi"), `#!/usr/bin/env node\n${[
+   text("- found A in one.txt"), end({ role: "assistant", stopReason: "stop" }),
+   end({ role: "custom", customType: "agent-fleet-context-continuation", content: "Continue" }),
+   text("FINAL: A, B"), end({ role: "assistant", stopReason: "stop" }),
+  ].join("\n")}`, { mode: 0o755 });
+  const result = await spawnPiAgent({ model: "local/m", tools: "read", thinking: "off", sessionFile: join(dir, "session"), prompt: "x", env: { PATH: `${dir}:${process.env.PATH}` } });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.output, "FINAL: A, B");
+ } finally { rmSync(dir, { recursive: true, force: true }); }
+});

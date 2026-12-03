@@ -15,7 +15,8 @@ const runtime=runtimeInfo.root;
 // Pi 1.1 resumes the existing agent run; the later verified contract emits
 // before_agent_start for the continuation as well. Effects/restore/replay
 // assertions below remain identical for both lifecycle variants.
-const expectedAgentStarts=(userRuns:number)=>userRuns+(runtimeInfo.version==='1.1.0'?0:1);
+// Pi 1.1.0 starts custom-message runs (the checkpoint, the continuation) without before_agent_start.
+const expectedAgentStarts=(userRuns:number,customRuns=1)=>userRuns+(runtimeInfo.version==='1.1.0'?0:customRuns);
 
 // Real CLI, real compaction implementation, fake inference only. No custom summary
 // hook: the fake provider must also service Pi's actual summary request.
@@ -193,7 +194,8 @@ test("native physical spawn adapter compacts and continues write-once in the sam
  assert.equal(result.status,0,result.stderr);assert.equal(effect,"write-once\n");
  assert.equal(events.filter(e=>e.event==="restored").length,1,JSON.stringify(events));
  assert.equal(events.filter(e=>e.event==="provider" && e.continuation).length,1,JSON.stringify(events));
- assert.equal(events.filter(e=>e.event==="before_agent_start").length,expectedAgentStarts(1));
+ // One checkpoint turn before the compaction, one continuation after it.
+ assert.equal(events.filter(e=>e.event==="before_agent_start").length,expectedAgentStarts(1,2));
  assert.match(result.stdout,/D7_FINAL/);
 });
 

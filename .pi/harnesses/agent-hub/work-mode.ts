@@ -94,7 +94,8 @@ export function workModePrompt(): { intro: string; hardRules: string; delegation
 		hardRules: `- You MAY read, execute, edit, and write directly.
 - For inspection, use the active catalog's read/grep/find/ls with an explicit target path (or the filesystem tool when enabled). A refused shell string needs no slash reset; preflight refusals carry their authoritative risk/scope/catalog/revision snapshot.
 - Tool availability is never gate admission: a listed tool can still refuse; read the refusal's snapshot and fix the prerequisite.
-- \`dispatch_triage\`, when listed, is optional advice; never a gate or permission.`,
+- \`dispatch_triage\`, when listed, is optional advice; never a gate or permission.
+- Your conversation is compacted automatically at 70% of the window and then continues; a summary sees only the start of each tool result. Note each value you will report or need later in one short line of your reply.`,
 	};
 }
 

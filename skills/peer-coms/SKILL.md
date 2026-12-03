@@ -64,7 +64,14 @@ only when you were launched with `--read-only`. Launched that way you have only
 `Read`, `Grep` and `Glob`, so you cannot run `coms-cli` to ask other peers; you still
 answer inbound requests. A review never reaches a peer
 address that changed a file in the review's scope. See
-[peers serving a role](../../docs/agents.md#peers-serving-a-role).
+[peers serving a role](../../docs/agents.md#peers-serving-a-role). In the Durable Hub only a
+single reviewer reaches a peer this way (the operator asks for `backend: "coms"`); other work
+reaches you as a plain coms message.
+
+**Talking to a Durable Hub.** A message you send the Hub becomes one operator request of its
+own, run after the request in flight; the reply comes back when that request ends. The Hub's own
+`coms_await` gives up after 2 minutes by default and leaves your reply readable by its `msg_id`,
+so a slow answer is not lost.
 
 **Asking the Hub for a goal.** Send the Hub `Set a Hub goal: <the condition in the
 human's words>`. What happens next, and what a peer cannot do, is in

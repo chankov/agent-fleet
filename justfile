@@ -9,7 +9,8 @@
 # Most harnesses are mutually exclusive — they live in .pi/harnesses/ (which pi
 # does NOT auto-discover) and are loaded via `pi -e` below. The supported stack
 # loads damage-control-continue before agent-hub, so hub sessions and all native
-# children run with guardrails by default.
+# children run with guardrails by default. agent-hub itself is not started with a
+# plain `pi -e`: pi-session.ts runs it as a Pi Durable window (docs/durable-hub.md).
 #
 # Everything between the two `agent-fleet:harnesses` sentinels below is a
 # MANAGED REGION: `agent-fleet setup` regenerates it from the installed
@@ -54,6 +55,7 @@ default:
 #
 # UNIFIED HUB (recommended default)
 #   just fleet                              # operator + the editor/researcher/reviewer roles
+#   just fleet --fleet-session <id>         # continue a Hub conversation (printed at start/exit)
 #   just fleet --no-coms                    # direct/native work, no peer messaging
 #   just fleet --browser                    # add live Chrome DevTools tools
 #   just fleet --voice                      # load installed push-to-talk STT
@@ -126,7 +128,8 @@ _fleet-peer-launch *args:
 _fleet-peer name *args:
     {{node_ts}} .pi/agent-fleet/scripts/pi-session.ts --no-extensions {{fleet_core_extensions}} -e .pi/harnesses/coms/index.ts {{fleet_browser_extension}} --name {{name}} {{args}}
 
-# Hidden Hub launcher. Agent Hub re-loads Damage Control into every native
+# Hidden Hub launcher. pi-session.ts applies the Hub launch checks and starts the
+# Durable window (durable-sdk-ui.ts). Agent Hub re-loads Damage Control into every native
 # specialist, researcher, and nested delegate even though children use
 # --no-extensions. `solo=true` disables only the embedded coms layer.
 [positional-arguments]
@@ -138,7 +141,8 @@ _fleet-fix-codex-permissions:
     @{{node_ts}} .pi/agent-fleet/scripts/fix-codex-permissions.ts
 
 # Hidden dependency installer used by `just fleet deps`.
-# It installs only Node runtime dependencies. It does NOT launch Pi, activate a
+# It installs only Node runtime dependencies (including the Hub's pinned Pi and
+# Pi Durable 1.7.0 in .pi/harnesses). It does NOT launch Pi, activate a
 # harness, configure STT, install ffmpeg/Herdr, or pair a remote conductor.
 _fleet-deps:
     npm install --prefix .pi/extensions

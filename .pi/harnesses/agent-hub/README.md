@@ -10,6 +10,21 @@ The former delegate-only orchestrator work mode was removed (2026-11-11). Fleet 
 checker; STT is opt-in with `--voice`. The operator can dispatch roles, run research,
 collaborate with Pi/Claude peers, and hand the session to a visible coms peer.
 
+**The Hub runs on Pi Durable.** The window you type into never takes a model turn itself: each
+message becomes a Durable *request* that a separate host process runs and records, with every tool
+call forwarded back to this window's guards. A request that was interrupted is never run again,
+the session can be closed and continued with `just fleet --fleet-session <id>`, and a message sent
+while a request runs steers it (`/hub-stop` stops it). The Legacy backend, where Pi ran the
+operator's turn in this process, was removed. Requirements, the request lifecycle, recovery and
+what changed are in [Durable Hub](../../../docs/durable-hub.md); the short version is in
+[Durable Hub sessions](#durable-hub-sessions) below.
+
+**Hub goals.** `/af-goal <condition>` (or plain words to the operator, which calls `propose_goal`)
+sets a completion condition that you confirm once. A confirmed new goal starts a new task; its
+checklist stays above the prompt, and after every request the Hub checks recorded state and
+submits the next request itself until the goal is met. See [Hub goal](#hub-goal-af-goal) below and
+[hub-goal.md](../../../docs/hub-goal.md).
+
 > Consolidates the retired `agent-team` dispatcher into this harness and embeds the ported `coms`
 > P2P layer from [`pi-vs-claude-code`](https://github.com/disler/pi-vs-claude-code) by
 > [disler](https://github.com/disler) (MIT). See the
@@ -110,7 +125,8 @@ the existing watchdog retains independent authority. Never interpret a
 suspicion, uncovered rule, unavailable model, or lack of findings as verified
 correctness.
 
-Hub/direct and supported native Pi specialist turns are instrumented; nested
+Supported native Pi specialist turns are instrumented; the Hub operator's own turns run in
+the Durable host and are not (Pi emits no turn events in the Hub window). Nested
 delegates, research helpers, coms peers and Hermes are not. Source and explicit
 plan/rules are bound to the session's immutable snapshot; delivery checks
 current source hashes and the session-bound rule revision. Rule discovery is read-only, source-bound and
@@ -120,8 +136,9 @@ Bounded private snapshots support local validated evidence readback, while
 operator history, `/af-hub-report` and `/af-audit` expose metadata-only
 projections. Feedback never creates a new Pi turn. Native delivery without a
 receipt remains unknown; rare async-close errors remain a nonblocking risk.
-The native integration is tested on repo-local Pi 1.7.0 (the runtime accepts 1.1.0 or later); Node 18 covers only
-extracted-package CLI/doctor compatibility, not the TypeScript observer.
+The native integration is tested on repo-local Pi 1.7.0, the version the Hub runtime pins; Node 18
+covers only extracted-package CLI/doctor compatibility, not the TypeScript observer or the Hub,
+which needs Node.js 22.19 or newer.
 
 See [config, limits, exact explicit human-label schema, offline installed
 runbook, rollback and separately consented pilot](../../../docs/agent-fleet-setup.md#proactive-turn-review-experimental).
@@ -360,58 +377,47 @@ merely because the next message sounds different. Compaction is the transient ex
 a task-triage assessment refresh preserves the current input's already-resolved explicit
 compaction intent without re-reading task text or promoting declined packs. The next
 ordinary input/reset/restore clears that explicit intent; context-pressure and pending-operation
-leases remain independent. Showing `request_compaction` does not itself execute compaction.
+leases remain independent. Showing `request_compaction` does not itself execute compaction. On a
+Durable Hub the operator's `request_compaction` is the host's own: it compacts after the turn and
+continues with the continuation prompt in the same request.
 
 `/af-context` separates stable replacement-prompt cost from the volatile state capsule and active
 schemas. Inactive and ready-but-inactive packs cost zero model-visible characters. Provider totals,
 including cache read/write when Pi supplies them, remain authoritative; deterministic character
 figures are regression diagnostics and never invent provider usage.
 
-### Context-pressure and resume recovery
+### Context and recovery
 
-Pre-turn surface cost and live conversation pressure are different budgets. `/af-context` separates
-the stable replacement prompt, volatile state capsule, and active tool schemas; user and assistant
-messages plus tool results then accumulate during a turn. A long tool loop can therefore reach the
-model window even while every standing prompt ceiling remains green.
+The operator's conversation lives in the Durable host, not in this window's Pi session. The host
+sets Pi Durable to compact it once it passes 70% of the model's window (Pi's own reserve wins when
+larger): the next model request waits for the summary and the same request then continues. Notes on
+the tool results that pass 50% and 60% first ask the operator to write its findings into its reply,
+because a summary sees only the first 2000 characters of each tool result. `/compact` and
+`/hub-compact [instructions]` ask for a Durable compaction at once, and the operator's
+`request_compaction` compacts after its turn and continues with its continuation prompt. The window's
+own Pi session holds only the projections you see (inputs, activity and results) and is never
+compacted by Pi. Specialists and researchers follow the same thresholds; see
+[Durable Hub, Compaction](../../../docs/durable-hub.md#compaction).
 
-The Hub samples live provider usage and projects each finalized tool result before another model
-request:
+The Legacy Hub's own context-pressure guard (warn at 60%, abort and compact at 70%, stop at 80%) ran
+inside Pi's turn in the Hub process and was removed with that backend. Specialists, research
+helpers and delegates keep their own context continuity, described in
+[system1-context-continuity.md](../../../docs/system1-context-continuity.md).
 
-- Below **60%**, pressure is `normal`. Automatic semantic compaction never starts below **50%**.
-- At **60%**, pressure becomes `warning`; the compact recovery surface is exposed transiently and
-  ordinary work may continue.
-- At **70%**, the Hub aborts the next same-turn provider request, waits until the tool result and
-  aborted turn are persisted, and starts one automatic Pi compaction. Only one recovery may run at
-  a time. Input received while startup or same-turn recovery is active is retained in memory,
-  including images, then replayed once after compaction succeeds.
-
-Automatic compaction re-arms when measured usage falls below **60%**, or after the history grows by
-10% of the window over the first measurement after a compaction, so a small window whose compacted
-baseline stays above 60% is not left waiting. At **80%**, further model work is blocked after a
-failed recovery, or when even the compacted baseline is at or above 80%. A compacted baseline
-between 70% and 80% warns once and keeps working until growth re-arms compaction. A single large
-tool result can overshoot before its result is observed.
-
-The status line and `/af-context` show the pressure phase, measured usage, both thresholds, episode,
-and last recovery outcome. Persisted pressure diagnostics contain numeric/enumerated metadata only;
-they never include prompts, tool output, credentials, error bodies, or compaction summaries.
-
-If automatic recovery reports `failed`, the queued input remains retained. Use Pi's built-in manual
-fallback, or switch to a model with a larger context window:
-
-```text
-/compact Preserve the current goal, decisions, assertions, pending operations, blockers, and next step.
-```
+`/af-context` separates the stable replacement prompt, volatile state capsule and active tool
+schemas that every request carries.
 
 On restore the roster is every installed role again; parallel instances join on demand, and there
 is no team to resolve. A session saved in the removed orchestrator work mode continues as the
 operator with a one-time notice.
 
-The Pi session JSONL under `~/.pi/agent/sessions/` is the authoritative append-only conversation and
-recovery record. Context overflow does **not** by itself mean that file is corrupt.
-Inspect it through `/session`, resume it through `/resume` or Pi's session flags, and recover through
-compaction or the commands above. Never edit, truncate, reorder, or synthesize JSONL entries to
-recover a session.
+The Durable store under `~/.pi/agent/fleet-durable/` is the authoritative record of a Hub
+conversation; the Hub's own state (task, goal, ledger, process and recovery records) is journaled in
+the window's Pi session file under `~/.pi/agent/sessions/`. Continue a Hub with
+`just fleet --fleet-session <id>`, which copies that state from the previous journal once; Pi's own
+`/resume`, `--continue` and `--session` do not reopen a Hub. Never edit, truncate, reorder or
+synthesize store or journal entries to recover a session; for an interrupted request use
+`/hub-reconcile` (see [Durable Hub](../../../docs/durable-hub.md#when-a-request-is-interrupted)).
 
 ## What it does
 
@@ -454,15 +460,10 @@ Every borrowed idea from another harness passes one test before it lands: *does 
   original evidence path and starts no child. Use `review_reason` for a fresh focus;
   changed accepted input, repository revision or requirements, missing evidence, blocking findings or unresolved decisions
   require fresh review. Test and acceptance evidence remain separate.
-- Older successful tool bodies are projected to compact references for the model.
-  Full originals remain in the session journal and private
-  `artifacts/context-history/` files. Failures, questions, images, the latest tool
-  batch and recent inspection working pages remain complete. Current sourced
-  requirements/critical conditions stay visible in the task capsule. New projections
-  apply in batches of at least 32 KiB and an earlier projection is reused verbatim
-  while its original file is unchanged, so the projected prefix moves in steps instead
-  of on every turn. This reduces repeated history; it makes no provider-token or
-  latency guarantee.
+- Current sourced requirements and critical conditions stay visible in the task capsule of
+  every request. (The Legacy Hub also projected older tool bodies to short references in the
+  operator's context; on a Durable Hub, Pi Durable's compaction keeps the conversation bounded
+  instead.)
 - Plain `continue`/`resume` (including Bulgarian `продължи`, meaning “continue”) retains the accepted task input. An identical
   `set_risk_scope` declaration returns unchanged without another assessment or
   process write. A changed request still requires the existing task binding.
@@ -697,13 +698,14 @@ fallback stream keeps the legacy zoom controls. Both overlays size to the termin
 `/af-agents-history` (or **`h`** while the Fleet Dashboard is open) opens a read-only overlay (same chrome as `/af-zoom`) that replays the session as an
 execution **tree**:
 
-- **Operator turns** — each locally started Durable request has an `Operator (model name)` row, even
-  without workers. Reattaching does not backfill timings from old receipts.
+- **Operator turns** — each Durable request has an `Operator (model name)` row, even without
+  workers.
 - **Dispatched specialists and research helpers** nest one level beneath the turn that launched them;
   **delegate sub-sub-agents** nest one level deeper still under the specialist that spawned them — in
   start order at every level.
-- **Parallel runs** — siblings whose run times overlap are marked with a `│→` connector, so a
-  concurrent fan-out reads as a visually grouped block.
+- **Tree branches** — every row hangs from its parent with `├─` / `└─`, the same branches as the
+  strip below the prompt and the Fleet dashboard; siblings whose run times overlap have their
+  branch in the accent colour, so a concurrent fan-out reads as one group.
 - **Real-work durations** — each row shows that node's *own* work: its span **minus the time it spent
   awaiting children**. A dispatcher blocked on six concurrent agents is credited only for the time it
   actually worked between/around the awaits, never for the await itself. Overlapping waits are
@@ -714,11 +716,12 @@ execution **tree**:
 - **Footer** shows `Σ real work <total> · <n> runs (agents <a> + dispatchers <d>)` — the real work of
   *everyone*: the dispatched specialists' and research helpers' full runtime (`agents`) plus each
   dispatcher turn's own work (`dispatchers` — its span minus the time it awaited agents **and** the
-  human via `ask_user`). When Durable turns are present, this component is labelled `operators`.
-  The footer does not include idle gaps between turns.
+  human via `ask_user`), labelled `operators` for Durable requests. The footer does not include
+  idle gaps between turns.
 
-Navigate with `↑/↓`, press `G` to jump back to the live tail, and `Q`/`Esc` to close. The log resets
-on each session start.
+Navigate with `↑/↓`, press `G` to jump back to the live tail, and `Q`/`Esc` to close. A new session
+starts with an empty log; a continued one (`--fleet-session`) rebuilds it from the receipts, as
+described below.
 
 The default agent view has two **read-only** widgets. Above the editor: the Hub goal checklist while a
 goal is held (every step `●`, the current one `▸`). Below it: one **operator line**, then the fleet
@@ -746,7 +749,8 @@ Dashboard**.
 
 ### macOS Alt shortcuts
 
-On macOS, the outer terminal must send Option as Meta or the Fleet's Alt shortcuts will not reach
+The Hub itself runs only on Linux, but you may reach it from a macOS terminal (for example over
+SSH). There the outer terminal must send Option as Meta or the Fleet's Alt shortcuts will not reach
 the Hub. In Terminal.app, enable **Use Option as Meta key** under **Settings → Profiles → Keyboard**
 for the profile used by the window. For details, see the
 [macOS terminal note](../../../docs/pi-extensions.md).
@@ -945,25 +949,34 @@ cancellation follows the same bounded cleanup path but is reported as `cancelled
 
 ### Hub goal (`/af-goal`)
 
-A goal is a human-confirmed completion condition for the current task. While it is
-held:
+A goal is a human-confirmed completion condition. A confirmed **new** goal starts a new task, with
+the proposed checklist as its ledger; it is the only way a task changes besides a new session. While
+a goal is held:
 
-- its checklist (the assertion ledger plus the process obligations) stays under the
-  prompt, above the agent strip;
-- after every turn the Hub checks recorded state and, if the goal is not met, starts
-  the next turn on its own.
+- its checklist (the assertion ledger plus the process obligations) stays above the prompt, every
+  step with the same mark `●` and the step being worked on marked `▸ … now`;
+- after every Durable request the Hub checks recorded state and, if the goal is not met, submits
+  the next request (`[Hub goal — not met] (follow-up N)`) on its own;
+- the Fleet header shows `◎ goal N/M`.
 
 You set a goal with `/af-goal <condition>`, in plain words (the operator calls
-`propose_goal`), with `/af-goal --ledger`, or through a peer or Codex request. Every
-way ends in one confirmation that only you can give.
+`propose_goal({ condition, checklist })`), with `/af-goal --ledger`, or through a peer, Hermes or
+Codex request. Every way ends in one confirmation that only you can give; until you answer "Yes"
+the checklist is a draft and nothing changes.
 
 The goal pauses on any of these:
 
-- Esc;
+- `/hub-stop` or `/hub-cancel` on its request;
+- a request that ended with an unknown effect, or whose host never started (nothing is repeated);
 - a hold, such as a pending recovery or task transition;
 - rows that need you;
 - two Hub-started turns without recorded progress;
-- `pause_goal` from the operator.
+- `pause_goal` from the operator;
+- continuing the session with `--fleet-session` (an active goal comes back paused).
+
+A message you type while the goal's request runs steers it and does not pause the goal. When the
+watchdog stops a read-only specialist and the stop is proven safe, an active goal grants one
+automatic retry (`RETRY_OF: <operationId>`); a second stop pauses the goal for `/af-recover`.
 
 `/af-goal` shows the status, and `pause`, `resume` and `clear` control it. The
 operator cannot activate, resume, clear or complete a goal. See
@@ -982,7 +995,7 @@ approval wait for it does not count, and `/af-watchdog off` does not turn this r
 
 ```markdown
 ## agent-hub
-watchdog: auto               # default; root operator and native specialists
+watchdog: auto               # default; native specialists, research helpers and delegates
 watchdog-silence-min: 15     # stop a child after this many minutes without activity (1..1440)
 session-recycle-runs: 5      # tightens the recycle threshold
 run-history-keep: 10         # previous artifact archives to retain
@@ -1035,9 +1048,10 @@ and a child that keeps working is never stopped for time.
 
 ### Risk and scope (`set_risk_scope`)
 
-The dispatcher classifies the current TASK with `set_risk_scope(risk, scope, reason)` BEFORE its
-first dispatch: risk `unknown` / `low` / `high`, scope `read-only` / `small` / `wide`. A risk change
-or a scope expansion needs a reason; an expansion also reassesses the risk. Lowering never clears
+The dispatcher classifies the current TASK with `set_risk_scope` BEFORE its first dispatch: risk
+`unknown` / `low` / `high`, scope `read-only` / `small` / `wide`. On a Durable Hub the operator's
+tool is `set_risk_scope(risk, reason)`: it declares the risk and keeps the task's authorized scope,
+which the model cannot change. A risk change needs a reason. Lowering never clears
 acceptance, plan or review. The tool binds a pending task-triage input to the current task; it
 never starts a new task — only a human-confirmed goal does (docs/hub-goal.md).
 
@@ -1050,9 +1064,11 @@ remain available on request.
 The remaining policy separates admission, review and usage:
 
 - **Duplicate-dispatch guard** — refuses re-dispatching the same agent with a
-  near-identical task inside one turn.
+  near-identical task within the same task. (The Legacy Hub reset it every turn; a Durable
+  request does not.)
 - **Heavy practice gate** — unless the task's declared scope is `wide` or its risk `high`, an
-  assignment with the `architecture` practice, or a `reviewer` with `security`, is refused; widen the scope (or raise the risk) with `set_risk_scope` and a reason first. The
+  assignment with the `architecture` practice, or a `reviewer` with `security`, is refused; raise the risk to `high` with `set_risk_scope` and a reason first (the scope stays
+the task's authorized one). The
   dispatch-triage candidate filter uses the same check.
 - **Ledger tools** — the verification pack is active while a goal is held or prepared, on an
   explicit verification request, or when the declared risk is `high` or the scope `wide`.
@@ -1123,12 +1139,10 @@ a stale tree is recoverable, a deleted one is not.
 
 ### Drift watchdog (in-flight observation)
 
-The root operator is supervised too (`operator-watchdog.ts`): identical calls or
-consecutive failures use the existing drift judge, cooldown and cancellation fence.
-Root tool volume alone does not trigger a quota. Late judges cannot stop a later
-turn/session. Root audit entries record abort requests without claiming that all
-in-flight side effects stopped. There is no root wall-time heartbeat or visibility
-into an external coms peer's own tool stream. Explicit watchdog off is respected.
+The Legacy Hub also supervised the root operator's own turns (`operator-watchdog.ts`). That check
+ran inside Pi's turn in the Hub process and was removed with the Legacy backend: on a Durable Hub
+the operator's turn runs in the host, and a request is stopped with `/hub-stop`. There is no
+visibility into an external coms peer's own tool stream.
 
 
 An armed dispatch is observed **while it runs**, from the same JSON event stream that
@@ -1153,7 +1167,7 @@ param on a single `dispatch_agent` call → a per-agent override (`/af-watchdog 
 on|off|clear`) → the hub-wide setting (`/af-watchdog on|off|auto`, default `auto`, project
 default via the `watchdog:` overrides key): `on`/`auto` arm and `off` disarms. Opt out with hub `/af-watchdog off` (or override `watchdog: off`), or a per-agent
 `off`. Read-only research helpers are not monitored — they already run under the per-tool
-watchdog + turn deadline and cannot write.
+watchdog and the silence rule, and cannot write.
 
 ### Opt-in System 1 drift observations
 
@@ -1290,10 +1304,10 @@ under `~/.pi/coms/projects/<project>/agents/<name>.json` and is created at runti
 
 - `/af-coms` — coms control surface (peer list / status)
 - `/af-handoff <peer>` — hand the whole session off to a coms peer (see [Handoff](#handoff))
-- `/af-poll [--panel NAME] [--persona researcher|reviewer] <question>` — ask every voice in a named model panel (from the workspace's `.pi/agents/voices.yaml`) the same question. `--panel` wins; else the configured Poll panel (the panel named after the active model profile, else `poll-panel:` in `## agent-hub`); else the panel named `default` when the roster has one. An unknown or missing name is refused before any voice starts, listing the available panels (or saying the roster is empty) and how to select one. A panel with no `integrator: true` voice is refused before any voice starts or any budget is charged, because its opinions cannot be synthesized; Debate needs no integrator. Counts as **one** turn-budget dispatch. While it runs, one live block above the editor shows the resolved panel, one row per configured voice (updated as each answers or fails), and the synthesis row while the integrator works; it then leaves exactly one transcript entry with the recommendation or the failure reason (expand it for positions, reasons and the opinions path). On success that entry hands the digest to the dispatcher. Full opinions stay on disk under `.pi/agent-sessions/artifacts/polls/<runId>/` at the Fleet workspace.
+- `/af-poll [--panel NAME] [--persona researcher|reviewer] <question>` — ask every voice in a named model panel (from the workspace's `.pi/agents/voices.yaml`) the same question. `--panel` wins; else the configured Poll panel (the panel named after the active model profile, else `poll-panel:` in `## agent-hub`); else the panel named `default` when the roster has one. An unknown or missing name is refused before any voice starts, listing the available panels (or saying the roster is empty) and how to select one. A panel with no `integrator: true` voice is refused before any voice starts or any budget is charged, because its opinions cannot be synthesized; Debate needs no integrator. Counts as **one** dispatch in the usage report. While it runs, one live block above the editor shows the resolved panel, one row per configured voice (updated as each answers or fails), and the synthesis row while the integrator works; it then leaves exactly one transcript entry with the recommendation or the failure reason (expand it for positions, reasons and the opinions path). On success that entry hands the digest to the dispatcher. Full opinions stay on disk under `.pi/agent-sessions/artifacts/polls/<runId>/` at the Fleet workspace.
 - `poll_panel` (model tool) — the same poll, started by the operator itself with typed `question`, optional `panel` (same precedence) and `persona`. A voice is read-only, so the persona of Poll and Debate is `researcher` (default) or `reviewer`; `editor` is refused and a retired persona name shows its role mapping. It is meant for decisions, not facts: architectural choices, uncertain diagnoses, choosing between approaches, risky changes. It is read-only, counts as one dispatch, updates the same compact block in place in its tool result, and returns the digest and opinions directory to the model. A poll with fewer than two successful voices fails and is reported as no decision.
 - **Git work context (both entry points).** Voices, the synthesis worker and their read-only Git checks run in the session's assigned checkout: the `--worktree` selection, or the workspace itself when it is a Git checkout. Panels, personas, overrides, run records and opinions stay at the Fleet workspace; outside the checkout the digest gives the opinions path absolutely. A workspace that is not a Git repository and has no assigned worktree, a working directory outside the assignment, or a binding that no longer validates is refused once, before any voice starts — Poll and Debate never choose among child repositories. Start the session with `just fleet --worktree <path>` instead.
-- `/af-debate [--panel NAME] [--persona researcher|reviewer] [--rounds N] <question>` — cross-examine one decision across the panel for 2–5 harness-mediated rounds (default 3). Panel precedence, persona rule and Git work context are Poll's; any refusal (question, persona, rounds, target, panel, preflight) starts no voice and charges nothing. Round 1 positions are independent and parallel; in each later round every surviving voice sees the other successful voices' labeled positions from the previous round. A voice that fails drops out; fewer than two successes in round 1 fail the debate (the message names the round artifacts), and a later collapse stops it early and says so. There is no judge and no hidden merge. Counts as **one** turn-budget dispatch. One live block shows the resolved panel, the round of the total and one row per voice; it leaves exactly one transcript entry. On success that entry hands the digest to the dispatcher: each final position, which voices changed position in which round and the evidence that moved them, failed voices, and the open disagreements — each voice's final-round refutations, attributed. Per-round files land under `.pi/agent-sessions/artifacts/polls/<runId>/debate/round-<n>/` at the Fleet workspace. The operator owns the decision; see `skills/debate/SKILL.md`.
+- `/af-debate [--panel NAME] [--persona researcher|reviewer] [--rounds N] <question>` — cross-examine one decision across the panel for 2–5 harness-mediated rounds (default 3). Panel precedence, persona rule and Git work context are Poll's; any refusal (question, persona, rounds, target, panel, preflight) starts no voice and charges nothing. Round 1 positions are independent and parallel; in each later round every surviving voice sees the other successful voices' labeled positions from the previous round. A voice that fails drops out; fewer than two successes in round 1 fail the debate (the message names the round artifacts), and a later collapse stops it early and says so. There is no judge and no hidden merge. Counts as **one** dispatch in the usage report. One live block shows the resolved panel, the round of the total and one row per voice; it leaves exactly one transcript entry. On success that entry hands the digest to the dispatcher: each final position, which voices changed position in which round and the evidence that moved them, failed voices, and the open disagreements — each voice's final-round refutations, attributed. Per-round files land under `.pi/agent-sessions/artifacts/polls/<runId>/debate/round-<n>/` at the Fleet workspace. The operator owns the decision; see `skills/debate/SKILL.md`.
 - `debate_panel` (model tool) — the same debate, started by the operator itself with typed `question`, optional `panel` (same precedence), `persona` and `rounds`. Use it when a known objection could change a decision, or when a poll disagrees; never for facts. It updates the same block in place in its tool result and returns the digest under a `DEBATE RESULT (panel NAME, R of N rounds, complete|stopped: …)` headline, plus the structured result (`details.result`).
 - `/af-compound [focus]` — end-of-session **compound-learning pass**: the dispatcher composes a
   candidate-lessons brief from the session (corrections, recurring findings, root causes),
@@ -1304,6 +1318,13 @@ under `~/.pi/coms/projects/<project>/agents/<name>.json` and is created at runti
 - `/af-goal [condition | --ledger | pause | resume | clear]` — the human's controls over the
   [Hub goal](../../../docs/hub-goal.md): show it, hand a condition to the operator, confirm the
   current ledger as the checklist, pause, resume or clear it.
+- `/hub-stop`, `/hub-cancel <requestId>`, `/hub-cancel-decision <decisionId>`,
+  `/hub-reconcile <requestId>`, `/hub-compact [instructions]` — the Durable request controls: stop the
+  running request, cancel a specific request or a pending guard decision, close an interrupted
+  request whose effect is unknown without replaying it, and compact the operator's conversation (see
+  [Durable Hub](../../../docs/durable-hub.md)).
+- `set_risk_scope` (model tool) — declare the current task's risk with a reason; it never starts a
+  task (see [Risk and scope](#risk-and-scope-set_risk_scope)).
 - `propose_goal` (model tool) — propose a goal with its checklist (or over the current ledger); only
   the human's one confirmation activates it, and a new goal starts a new task. `pause_goal` (model tool, listed only while a goal is held) stops the loop with a
   reason; the operator cannot resume, clear or complete a goal.
@@ -1358,6 +1379,13 @@ onward, hops accumulating up to `MAX_HOPS` (5).
 
 A role can be served by a live coms peer instead of a fresh native subagent — for example a Claude
 Code reviewer started with `just fleet peer claude-reviewer --runner claude-code --read-only`.
+
+> **On a Durable Hub** a role that the operator dispatches runs natively: `backend: "auto"` does not
+> follow these routes. A peer serves one reviewer when the operator asks for `backend: "coms"`
+> (without `parallel` or `after`); any other `backend: "coms"` dispatch is refused with
+> `durable_bridge_unsupported`. Messaging a peer with `coms_send` / `coms_await` and `/af-handoff`
+> are unchanged. The rest of this section describes the routing rules a peer route follows when it
+> is used.
 `.pi/agents/dispatch-policy.yaml` routes **by role**, and `peer:` names the coms address, which is
 distinct from the role ([peers serving a role](../../../docs/agents.md#peers-serving-a-role)):
 
@@ -1516,6 +1544,11 @@ lease or socket loss and must never persist or log the token.
 
 ## Requires
 
+- Linux on x64 or arm64 with `/proc`, Node.js 22.19 or newer, and Pi plus Pi Durable 1.7.0 beside the
+  Hub runtime: run `just fleet deps` once (the launcher stops at its preflight until they are
+  installed). A Pi agent directory outside the worktree and configured Pi credentials.
+- A working `bwrap` user-namespace sandbox for reviewers and editors (without it the Hub and its
+  researchers still run). See [Durable Hub](../../../docs/durable-hub.md#requirements).
 - The three role definitions (`researcher.md`, `reviewer.md`, `editor.md`, installed in
   `.pi/agents/personas/`; a project file with a role's name may replace one) and (strongly recommended)
   [`pi-ask-user`](https://github.com/edlsh/pi-ask-user). A missing role is reported at session start
@@ -1534,15 +1567,23 @@ just fleet
 just fleet --project myrepo
 just fleet --herdr --project myrepo
 just fleet --name hub-private --explicit
+
+# Continue a Hub conversation (the Hub prints this line when it starts and when it exits)
+just fleet --fleet-session <id> --project myrepo
 ```
 
-Identity flags: `--name`, `--purpose`, `--project`, `--color`, `--explicit`.
+Identity flags: `--name`, `--purpose`, `--project`, `--color`, `--explicit`. `just fleet` is the only
+supported way to start a Hub: a plain `pi -e .pi/harnesses/agent-hub/index.ts` does not start the
+Durable window, and Pi's history flags (`--continue`, `--resume`, `--session`, `--fork`,
+`--session-id`), `--no-session` and `--api-key` are refused for a Hub.
 
 ### Safety scope
 
 `just fleet` and `just fleet --no-coms` load Fleet Core before `agent-hub`, so guardrails and `ask_user` apply
-to hub/dispatcher tool calls in that parent pi process — and because it is the *continue* variant, a
-blocked dispatcher call feeds back and the turn keeps going rather than aborting. Specialist and
+to the operator's tool calls: the Durable host forwards each call to the Hub window, where these
+guards run, and the window refuses to start without them. Because it is the *continue* variant, a
+blocked operator call returns the guard's reason to the model and the request keeps going rather
+than aborting. Specialist and
 research agents are spawned as separate pi subprocesses with `--no-extensions` — but `agent-hub`
 resolves `damage-control-continue` from this session's `-e` flags, else the repo-local harness, and
 re-loads it into every native specialist, research helper, and nested delegate via explicit `-e`.
@@ -1599,8 +1640,8 @@ Each peer starts on its own; its settings are the flags of `just fleet peer <nam
     reset. `/af-allow` exemptions are not: they belong to the process and the workspace, which does
     not branch, and they also survive `/new` and a resume in the same process. `/af-allowed` lists
     them; `/af-revoke` removes one.
-  - Pi refuses the move while a run or compaction is active. The Hub also refuses it while it is
-    still settling a turn, a compaction it scheduled or its recovery turn is pending, input you
+  - Pi refuses the move while a run or compaction is active. The Hub also refuses it while a
+    Durable request is in flight, while it is still settling a turn, a compaction it scheduled or its recovery turn is pending, input you
     typed after a failed compaction is retained, the active goal's follow-up turn has not started,
     a dispatch, research, `/af-poll` or `/af-debate` is running, a goal confirmation waits for your
     answer, or an interrupted operation awaits a continue or retry decision in `/af-recover`.
@@ -1659,9 +1700,9 @@ retaining failed delivery and every open AF-MIN-CHANGE/test/review obligation. `
 does not satisfy dependent work. A cancellation fence survives a task
 change, and so does its retry authorization: `/af-retry` still lifts it from the next task
 and after resume. `abandon` of a cancelled operation releases the agent identity (the
-abandoned contract itself stays refused). Esc on the operator turn stops the running
-specialist and records the same fence, marked as a human interrupt: the next input the
-human types grants its one-use authorization automatically. Coms messages, automatic
+abandoned contract itself stays refused). On the Legacy Hub, Esc on the operator turn stopped the
+running specialist and recorded the same fence, marked as a human interrupt; on a Durable Hub Esc
+does not reach the host, and `/hub-stop` stops the request instead. Coms messages, automatic
 continuations and other extension turns never do, and a kill from the fleet panel keeps
 requiring `/af-retry`. Audit exports IDs/statuses only, never prompts, nonces,
 raw contracts or evidence paths.
@@ -1800,7 +1841,7 @@ privacy boundaries, evaluation commands and outstanding live acceptance.
 
 The runtime source is `.ai/system1.json` version 2 with independent consumer sections, one immutable session snapshot and a shared service. Installation selection remains separate. See [the unified configuration contract and per-consumer usage](../../../docs/system1-config.md) and the inert, all-consumer [system1.example.json](../../../docs/system1.example.json) for setup, explicit migration, retained backups, diagnostics and remote/local off semantics. Legacy JSON files and `watchdog-system1` in Markdown are not runtime sources. v1 requires explicit migration and cannot start inference. Persisted Task Triage obligations remain enforced when inference is off or unavailable. D10 is not activated by this change. Every System 1 call from the Hub, `ask_system1` included, goes through Fleet's direct TypeSafe adapter; Pi's native classifier is not used (`.pi/harnesses/lib/system1/transport.js`), and `agent-fleet doctor` shows `transport: direct` for an enabled configuration.
 
-D7 `consumers.contextCompaction` adds optional automatic early-boundary advice. On Pi 1.1.0 or later the Hub keeps deterministic 60% early opportunity / 70% compact-and-continue (80% ceiling) recovery independent of System1. Early advice requires separate consent, compactable history, Pi-owned reserve headroom and provider confidence; unavailable/unaccepted advice never removes the pressure fallback. Explicit compaction of a too-small session is honestly skipped while any continuation remains gated. Shared native children load the pressure adapter, but coms task-description binding and root System1 forwarding through nested/workflow processes remain incomplete. See [D7 usage, live evidence and limits](../../../docs/system1-context-continuity.md); configuration examples do not activate these features.
+D7 `consumers.contextCompaction` adds optional automatic early-boundary advice for native children (specialists, research helpers, delegates), which keep deterministic 60% early opportunity / 70% compact-and-continue (80% ceiling) recovery independent of System1. The Hub operator's conversation is compacted by Pi Durable in the host instead (see [Context and recovery](#context-and-recovery)). Early advice requires separate consent, compactable history, Pi-owned reserve headroom and provider confidence; unavailable/unaccepted advice never removes the pressure fallback. Explicit compaction of a too-small session is honestly skipped while any continuation remains gated. Shared native children load the pressure adapter, but coms task-description binding and root System1 forwarding through nested/workflow processes remain incomplete. See [D7 usage, live evidence and limits](../../../docs/system1-context-continuity.md); configuration examples do not activate these features.
 
 ## Automatic System 1 file discovery
 
@@ -1842,9 +1883,9 @@ questions cannot use the new parent-answer path.
 
 
 Automatic recovery monitoring adds `Auto compaction` and `Last compaction` rows to
-`/af-context`. Local `agent-hub-compaction-monitor` events record start, restoration,
-continuation, failure and ceiling blocking; native children use
-`agent-fleet-compaction-monitor`. Before/after percentages stay unknown when Pi has
+`/af-context`. Native children record start, restoration, continuation, failure and ceiling
+blocking as `agent-fleet-compaction-monitor` events (the Legacy Hub's own
+`agent-hub-compaction-monitor` events came from its removed in-process pressure guard). Before/after percentages stay unknown when Pi has
 not yet provided a post-compaction usage measurement. See
 [context continuity](../../../docs/system1-context-continuity.md) for the 50/60/70/80
 policy, diagnostics, real CLI test coverage and provider-fixture limitations.
@@ -1890,25 +1931,43 @@ on every refresh.
 
 ### Durable Hub sessions
 
-The Hub runs on the Durable backend only. `just fleet` opens a new Durable Hub; it needs Linux (x64 or arm64) with procfs, a persistent session and configured Pi credentials. Where it cannot start, the launcher stops with the reason and starts nothing else:
+The Hub runs on the Durable backend only; the full description, with what changed against the
+removed Legacy backend, is in [Durable Hub](../../../docs/durable-hub.md). In short:
 
-- On any other platform the Hub does not start.
-- `--no-session` and `--api-key` are refused: a Hub has to persist its session and uses your configured Pi credentials.
-- Pi's own history flags (`--continue`, `--resume`, `--session`, `--fork`, `--session-id`) are refused: a Hub has no Pi history to reopen. Use `just fleet --fleet-session <id>` to attach to an existing Hub conversation from its original worktree, project and Pi agent directory. The Hub prints that command when it starts and when it exits.
-- Without a working `bwrap` user-namespace sandbox the Hub and its researchers still run, the launcher says so, and reviewer and editor dispatch is refused before launch.
-- `--hub-backend durable` is still accepted and changes nothing. `--hub-backend legacy` is refused: the Legacy backend was removed.
-- Loading `.pi/harnesses/agent-hub/index.ts` with a plain `pi -e` is not a supported way to start a Hub.
-
-Set `AGENT_FLEET_DURABLE_ENABLED=0` in the launching environment to refuse new Hub sessions and new assignments. Restart the launcher for the new setting to apply. An explicit attachment can still inspect an existing Durable receipt, cancel a pending request with `/hub-cancel <requestId>`, or cancel its pending decision with `/hub-cancel-decision <decisionId>`. Reattachment never authorizes an earlier permission prompt. Existing processes retain their launch configuration.
-
-The terminal keeps the full input, answer and failure message in scrollable chat history. Use Page Up to read earlier lines and `/session` for the Durable session ID, message counts and recorded token usage. Fleet marks acceptance from its persisted review decision. A completed model turn alone does not establish acceptance.
-
-The live Durable catalog supports guarded reads, classification, local specialist dispatch/research and the enabled peer tools. Work that requires a live tool or human decision needs its owning Fleet attachment. Unknown effects remain on their original attempt. Remote writers cannot claim a local writer lease.
-
-**Sending a message while a request runs steers it; it does not interrupt it.** The running request keeps its task, its permissions and its agents. Your message is shown in the transcript at once and reaches the operator with the result of its next tool call, so the call in flight (a working editor, reviewer or researcher included) finishes first; the operator line says `your message waits for its next step` meanwhile. If the turn ends without another tool call, the message is submitted as the next request. To stop the running request, use `/hub-stop` (no id needed); `/hub-cancel <requestId>` still cancels a specific one. A message with an image attached, and any `/command`, takes the ordinary path. A Legacy Hub is unchanged: Pi's own steering applies there.
-
-A request whose host never started is different: no host claimed it, so nothing of it ran. The Hub restarts that host once and, if it still does not start, records the request as `host_not_started`, asks you to send the message again and accepts the next input at once.
-
-A request whose host stopped without a receipt shows `effect unknown`, and the session refuses further input with `previous_host_interrupted` so that nothing can pass or repeat it. Inspect what the request already did, then run `/hub-reconcile <requestId>`. Fleet aborts the interrupted conversation run without a model request or tool call, records the operator decision in model history, and the session accepts input again. A confirmed stop missing its final receipt is settled as cancelled. A replaced checkout cannot close the original request. Reconciliation does not verify or undo earlier effects: say in your next input what was already applied. A local assignment that never returned stays unsettled for its task and keeps its writer scope reserved.
-
-Durable stores live outside the worktree in the owner-private Pi agent directory. Fleet checks the store and tool versions before activation. For an older supported SQLite schema the runtime rehearses the SDK migration on a private consistent copy before upgrading the live database. An unsupported definition stops activation. The Hub retains its conversation and evidence for future attachments. In the local peer journal, a new send triggers cleanup of settled payloads after 30 days. Migrated receipts get a full retention window. Open or uncertain deliveries retain their original payload. A compact identifier and digest continue to prevent expired messages from executing again.
+- **Starting.** `just fleet` opens a new Durable Hub. It needs Linux (x64 or arm64) with procfs,
+  Node.js 22.19+, Pi and Pi Durable 1.7.0 (`just fleet deps`), a persistent session and configured
+  Pi credentials. Every launch Durable cannot serve stops with the reason and starts nothing else:
+  another platform, `--no-session`, `--api-key`, Pi's history flags (`--continue`, `--resume`,
+  `--session`, `--fork`, `--session-id`) and `--hub-backend legacy`. `--hub-backend durable` is
+  accepted and changes nothing. Without a working `bwrap` sandbox the Hub and its researchers
+  still run and reviewer and editor dispatch is refused before launch.
+- **Continuing.** `just fleet --fleet-session <id>` attaches to an existing Hub conversation from
+  its original worktree, project and Pi agent directory. The Hub prints that command when it
+  starts and when it exits. The attached Hub shows the conversation, pending decisions and
+  accepted results, restores the task, goal, ledger and process state, and rebuilds
+  `/af-agents-history` from the receipts; an active goal comes back paused.
+- **While a request runs**, a message you send steers it: it reaches the operator with the result
+  of its next tool call, and the operator line says `your message waits for its next step`. If the
+  turn ends without another tool call, the message becomes the next request. A message with an
+  image, and any `/command`, take the ordinary path. `/hub-stop` stops the running request;
+  `/hub-cancel <requestId>` cancels a specific one and `/hub-cancel-decision <decisionId>` a pending
+  guard decision. Esc does not reach the host.
+- **Interruptions are never replayed.** A request whose host never started is restarted once, then
+  recorded as `host_not_started`, and the next input is accepted at once. A request whose host
+  stopped without a receipt shows `effect unknown`, and the session refuses input with
+  `previous_host_interrupted` until you inspect what it did and run `/hub-reconcile <requestId>`.
+  An interrupted specialist is never restarted automatically.
+- **Compaction** of the operator's conversation is Pi Durable's, in the host; `/compact` and
+  `/hub-compact` ask for one.
+- **Transcript.** The terminal keeps the full input, answer and failure message in scrollable chat
+  history ("To Operator" on the right, "Operator Result" on the left). `/session` shows the Durable
+  session ID, message counts and recorded token usage. Fleet marks acceptance from its persisted
+  review decision; a completed model turn alone does not establish acceptance.
+- **Turning new sessions off.** `AGENT_FLEET_DURABLE_ENABLED=0` in the launching environment refuses
+  new Hub sessions and new requests; an attachment can still inspect a receipt and cancel a pending
+  request or decision. Reattaching never authorizes an earlier permission prompt.
+- **Storage.** Durable stores live outside the worktree under `~/.pi/agent/fleet-durable/`, keyed
+  by worktree, project and session. Fleet checks the store and tool versions before activation and
+  rehearses an SQLite migration on a private copy before upgrading. In the local peer journal,
+  settled payloads are removed after 30 days; open or uncertain deliveries keep theirs, and a digest
+  keeps an expired message from running again.

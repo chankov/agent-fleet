@@ -11,6 +11,7 @@ This guide covers the major releases. Each change breaks something different:
 | 5 | The orchestrator work mode removed; one operator | Scripts using `--work-mode`, habits built on `/af-work-mode` or Alt+M | [One operator](#5-one-operator-the-orchestrator-work-mode-is-removed) |
 | 6 | Three runtime roles with practices replace the 14 personas; native teams and peer groups removed (2.3.0) | Dispatches, overrides and profiles that name a persona; `teams.yaml`, `peers.yaml`, `just fleet team …`, `/af-agents-*` | [Roles](#6-three-runtime-roles-replace-the-personas) |
 | 7 | No task tier; a confirmed goal starts a task; the watchdog's silence rule replaces the turn deadline; reviews close on a findings list | `agent-turn-timeout-s` in overrides, habits built on `set_task_tier` and tiers, reviewer prompts that return only a verdict | [Goal-led tasks](#7-goal-led-tasks-no-tier) |
+| 8 | The Hub runs on Pi Durable only; the Legacy backend is removed | Non-Linux machines, Node.js older than 22.19, `--continue`/`--resume`/`--session` for a Hub, `--no-session`, `--api-key`, `--hub-backend legacy`, plain `pi -e …/agent-hub/index.ts` launches, Esc to stop the operator | [Durable Hub](#8-the-hub-runs-on-pi-durable) |
 
 If you read only one thing: **update with `just fleet setup --dry-run` first.**
 The plan names every file it will overwrite, and this release changes enough
@@ -374,8 +375,9 @@ session must approve each publish or run it outside the session.
 The task tier (trivial, small, feature, project) is gone, and the model can no longer start a
 task. What it sized now follows the task's declared risk and scope, or is the same for every task.
 
-- **`set_task_tier` → `set_risk_scope(risk, scope, reason)`.** The operator declares the current
-  task's risk and scope; there is no tier and no `new_task`. A new task starts only when you confirm
+- **`set_task_tier` → `set_risk_scope`.** The operator declares the current task's risk (on the
+  Durable Hub as `set_risk_scope(risk, reason)`; the task's authorized scope is kept); there is no
+  tier and no `new_task`. A new task starts only when you confirm
   a new goal (`propose_goal` or `/af-goal`); the question lists the open obligations it closes.
   Sessions journaled with `set_task_tier` still restore, move in the tree and audit.
 - **`agent-turn-timeout-s` is removed.** Specialists, research helpers and delegates have no turn
@@ -397,6 +399,48 @@ task. What it sized now follows the task's declared risk and scope, or is the sa
   `/af-hub-report` and `/af-audit`, not in the status line or the operator prompt.
 
 See [docs/hub-goal.md](hub-goal.md) for the goal, its one retry and the task it starts.
+
+---
+
+## 8. The Hub runs on Pi Durable
+
+Each operator turn is now a Pi Durable request: a separate host process runs it and records it, and
+the window you type into only shows it and runs the guards for its tool calls. The Legacy backend,
+where Pi ran the operator's turn inside the Hub process, is removed. What the operator can do is
+unchanged; how you start, stop, continue and recover a Hub changed. The full description is in
+[docs/durable-hub.md](durable-hub.md).
+
+### Before upgrading
+
+- **Linux only for the Hub.** It needs Linux on x64 or arm64 with procfs. On any other platform
+  `just fleet` no longer starts a Hub (coms peers and `just flow` are not affected).
+- **Node.js 22.19 or newer** (previously 18).
+- **Run `just fleet deps` once** (or `just fleet setup --allow-exec`). The Hub runtime pins Pi and
+  Pi Durable 1.7.0 in `.pi/harnesses`, and `just fleet` stops at its preflight until they are
+  installed.
+- **A `bwrap` user-namespace sandbox** for reviewers and editors. Without it the Hub and its
+  researchers still start, and reviewer and editor dispatch is refused before launch. Before, such
+  a machine started a Legacy Hub.
+
+### What changes in daily use
+
+| Habit | Now |
+|---|---|
+| `just fleet --continue`, `--resume`, `--session <id>`, `--fork`, `--session-id` | Refused for a Hub. Continue with `just fleet --fleet-session <id>`; the Hub prints this line when it starts and when it exits. Hub conversations started on the Legacy backend cannot be reopened in a Hub. |
+| `just fleet --no-session`, `--api-key` | Refused: a Hub persists its session and uses your configured Pi credentials. |
+| `--hub-backend legacy`, `AGENT_FLEET_DURABLE_ENABLED=0` to get Legacy | `--hub-backend legacy` is refused. `AGENT_FLEET_DURABLE_ENABLED=0` refuses new Hub sessions; attaching with `--fleet-session` still works for inspection and cancellation. `--hub-backend durable` is accepted and changes nothing. |
+| `pi -e .pi/harnesses/agent-hub/index.ts` | Not supported; use `just fleet`. |
+| Esc to stop the operator | Esc does not reach the host. `/hub-stop` stops the running request; `/hub-cancel <requestId>` cancels a specific one. |
+| Typing while the operator works | Steers the running request (it reaches the operator with its next tool result) instead of queuing or interrupting. |
+| Compaction of the operator | Automatic at 70% of the window, with the request continuing by itself; `/compact`, `/hub-compact` and `request_compaction` still compact on request. |
+| A crash during a turn | The request shows `effect unknown` and is never replayed. Inspect it, then `/hub-reconcile <requestId>`. |
+| `dispatch-policy.yaml` routing a role to a peer automatically | The operator's dispatches run natively; `backend: "coms"` reaches a peer for a single reviewer. Use `coms_send` for other peer work. |
+| `set_risk_scope(risk, scope, reason)` | The operator declares `risk` and `reason`; the task's scope is kept. |
+
+Removed with the Legacy backend: the drift check on the operator's own turns, the Hub's own
+60% / 70% / 80% context-pressure guard, and the projection of older coordination results in the
+operator's context. Specialists, research helpers and delegates keep their drift watchdog,
+silence rule and context continuity.
 
 ---
 

@@ -12,10 +12,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Container, Markdown, Text, replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getAgentDir, getMarkdownTheme, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { cancelPath, reconcilePath, stoppedPath, durableHubStoreAddress, durableState, fleetBinding, findFleetBinding, readFleetPhase, writeFleetPhase, processInstance, reserveCommand, admissionPath, type DurableState, type FleetPhase, type HostAdmission, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
+import { cancelPath, reconcilePath, stoppedPath, durableHubStoreAddress, durableState, fleetBinding, findFleetBinding, readFleetPhase, writeFleetPhase, processInstance, reserveCommand, admissionPath, type DurableState, type FleetPhase, type OperatorToolSpec, type HostAdmission, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
 import { serveSubmissionRead, type SubmissionDispatchTool, type SubmissionToolCall } from "./durable-read-channel.ts";
-import { isLiveSnapshot, renderActivity, liveOperator, renderLive } from "./durable-live.ts";
+import { isLiveSnapshot, renderActivity, liveOperator, liveWaitsForHuman, renderLive } from "./durable-live.ts";
 import type { OperatorView } from "../lib/operator-view.ts";
 import type { ExecutionHistoryStore } from "./ui/history-store.ts";
 import { withDurableLocalRole, type DurableLocalRoleCall, type DurableLocalRoleContext } from './durable-local-role-context.ts';
@@ -61,7 +61,7 @@ const OPERATOR_DECISION_MS = 30 * 60_000;
 const DURABLE_WAIT_TOOLS: ReadonlySet<string> = new Set(['coms_await']);
 /** A Durable request's default wait for one peer reply. The Legacy default (30 minutes) would hold the whole turn. */
 export const DURABLE_COMS_AWAIT_MS = 2 * 60_000;
-const DURABLE_OWN_TOOLS = new Set(['read', 'spawn_research', 'dispatch_agent', 'set_risk_scope', 'coms_list', 'coms_send', 'coms_get']);
+const DURABLE_OWN_TOOLS = new Set(['read', 'spawn_research', 'dispatch_agent', 'set_risk_scope', 'coms_list', 'coms_send', 'coms_get', 'request_compaction']);
 /** The command that reattaches a Hub to a Durable conversation. Its id is the first Pi session's id and never changes. */
 export function durableResumeCommand(sessionId: string, project = "default"): string {
 	return `just fleet --fleet-session ${sessionId}${project && project !== "default" ? ` --project ${project}` : ""}`;
@@ -120,6 +120,9 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	const shownInputs = new Set<string>();
 	let liveShown: string | undefined;
 	// Schemas of the active tools at admission; JSON round-trip drops TypeBox symbols.
+	const toolSpec = (tool: { name: string; description?: string; parameters?: unknown }): OperatorToolSpec =>
+		({ name: tool.name, description: tool.description ?? '', parameters: JSON.parse(JSON.stringify(tool.parameters ?? { type: 'object', properties: {} })) as Record<string, unknown> });
+	const fleetToolSpecs = () => pi.getAllTools().filter(tool => tool.name === 'dispatch_agent' || tool.name === 'spawn_research').map(toolSpec);
 	const operatorToolSpecs = () => {
 		const active = new Set(pi.getActiveTools());
 		return pi.getAllTools().filter(tool => active.has(tool.name) && !DURABLE_OWN_TOOLS.has(tool.name))
@@ -264,7 +267,8 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 							// The operator line below the editor carries the header; this widget keeps the calls and the text.
 							const lines = renderLive(snapshot, Date.now(), clean, 6, false);
 							if (lines.length) liveLines = lines;
-							if (operatorSeen.state === "working" && state === "running") operatorSeen = { state: "working", ...liveOperator(snapshot) };
+							// A question to the human is not work in progress: the line says the operator needs you.
+							if (operatorSeen.state === "working" && state === "running") operatorSeen = liveWaitsForHuman(snapshot) ? { state: "waiting", label: "answer the operator's question" } : { state: "working", ...liveOperator(snapshot) };
 						}
 					} catch { /* A torn or unreadable display file shows nothing. */ }
 				}
@@ -546,6 +550,8 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			requestId, content, compact, journalSessionId:ctx.sessionManager.getSessionId(), fleetTask: compact ? undefined : getFleetTask?.(), inputDigest: digest(JSON.stringify(content)),
 			peerTools: !!grant && ["coms_list", "coms_send", "coms_get"].every(name => pi.getActiveTools().includes(name)),
 			operatorTools: grant && !compact ? operatorToolSpecs() : undefined,
+			compactionTool: !!grant && !compact && pi.getActiveTools().includes("request_compaction") || undefined,
+			fleetToolSpecs: grant && !compact ? fleetToolSpecs() : undefined,
 			model: { provider: ctx.model.provider, modelId: ctx.model.id },
 			thinkingLevel: pi.getThinkingLevel(),
 			display, admittedAt: Date.now(), worktreeIdentity: worktreeIdentity(ctx.cwd),

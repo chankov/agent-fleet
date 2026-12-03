@@ -24,7 +24,10 @@ always-on utilities that coexist (`pi-voice-stt` stays a no-op until an STT prov
 the footer fight, two that register the same CLI flag abort startup. So harnesses live in
 `.pi/harnesses/`, which pi does **not** auto-discover, and load explicitly via `pi -e <path>`
 or the `justfile`. The supported stack is `damage-control-continue` before `agent-hub`; never put a
-harness under `.pi/extensions/`.
+harness under `.pi/extensions/`. `agent-hub` is the exception to `pi -e`: `just fleet` starts it as
+a Pi Durable window whose operator turns run in a separate host (`docs/durable-hub.md`), so a
+harness that hooks Pi turn events (`agent_start`, `turn_end`, `agent_end`) sees no operator turns
+in a Hub.
 
 ## Directory anatomy
 

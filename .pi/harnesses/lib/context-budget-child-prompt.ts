@@ -5,6 +5,8 @@ import { externalBlockedProtocol } from "../agent-hub/external-blocker.js";
 
 export { DELEGATE_TREE_SPAWN_BUDGET };
 export const RESEARCH_TOOLS = "read,grep,find,ls";
+/** A compaction summary sees each tool result only in its first 2000 characters (Pi and Pi Durable). */
+export const LONG_RUN_NOTES = "When a long run is compacted, older tool output survives only in a short summary that sees the first part of each result. After a tool call that yields something you will report or need later, write it in one short line of your reply (the exact value, with its file and line).";
 export const MAX_AUTO_RESEARCH_QUESTIONS = 4;
 /** Deterministic reference estimate: four serialized characters per token. */
 export const RESEARCH_STANDING_TOKEN_CEILING = 3_000;
@@ -149,7 +151,7 @@ export function nativeSpecialistSystemPrompt(input: { manifest: SpecialistContex
 		...(manifest.flags.artifacts ? ["Artifact paths are supplied via stdin."] : []),
 	];
 	const references = `# Managed Specialist\nPersona: ${manifest.persona.name}; source: ${manifest.persona.sourcePath}.${paths("Primary skills", manifest.persona.primarySkillPaths)}${paths("Task-selected skills", manifest.taskSkillPaths)}${paths("Applicable project rules", manifest.projectPolicy.rulesPaths)}${paths("Applicable project docs", manifest.projectPolicy.docsPaths)}\n${framing.join(" ")} Read the persona source before work and applicable project rules before edits or commands. Read only the named skill and documentation paths when relevant; do not discover global skills or context files.`;
-	let prompt = references + buildSelectedProjectPolicyProtocol(manifest) + buildClarificationProtocol(input.userLanguage);
+	let prompt = references + buildSelectedProjectPolicyProtocol(manifest) + buildClarificationProtocol(input.userLanguage) + `\n\n## Long runs\n${LONG_RUN_NOTES}`;
 	if (manifest.flags.assertions) prompt += "\n\n## Verification\nRead skills/orchestration-verification/SKILL.md for the structured return contract; apply the assertions supplied in the task.";
 	if (manifest.delegateRoles.length) prompt += buildDelegationProtocol(manifest.delegateRoles);
 	prompt += input.assignedEvidenceFile
@@ -212,5 +214,6 @@ export function nativeResearchSystemPrompt(input: {
 	return `# Read-only Research Helper
 You investigate the requested repository topic for a parent agent. Your only tools are read, grep, find, and ls. Do not edit, write, run bash, delegate, or claim those tools are available.${persona}
 Working directory: ${input.cwd}${policy}
-Task input may name artifact paths; inspect only paths relevant to that task. Report concise findings with concrete path:line citations. State uncertainty or missing evidence plainly. Return findings only; do not propose or attempt edits.`;
+Task input may name artifact paths; inspect only paths relevant to that task. Report concise findings with concrete path:line citations. State uncertainty or missing evidence plainly. Return findings only; do not propose or attempt edits.
+${LONG_RUN_NOTES}`;
 }

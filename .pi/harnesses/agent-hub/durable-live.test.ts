@@ -97,3 +97,11 @@ test('the display file is replaced atomically, private, and validated on read', 
 	assert.equal(isLiveSnapshot({ v: 1, startedAt: 0, updatedAt: 0, activity: [{ tool: 1 }] }), false);
 	assert.equal(isLiveSnapshot(undefined), false);
 });
+
+test("an operator turn whose call in flight is ask_user waits for the human", async () => {
+	const { liveWaitsForHuman } = await import("./durable-live.ts");
+	const snapshot = (tool: string, status: "running" | "done") => ({ v: 1 as const, startedAt: 1, updatedAt: 2, turns: 1, phase: "tools" as const, activity: [{ callId: "c", tool, status, startedAt: 1 }] });
+	assert.equal(liveWaitsForHuman(snapshot("ask_user", "running")), true);
+	assert.equal(liveWaitsForHuman(snapshot("ask_user", "done")), false);
+	assert.equal(liveWaitsForHuman(snapshot("bash", "running")), false);
+});

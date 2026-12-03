@@ -109,6 +109,13 @@ node --experimental-strip-types .pi/agent-fleet/scripts/coms-cli.ts send researc
 ## Serving a role (coms-backed dispatch)
 
 A bridge peer can serve a role's `dispatch_agent` calls transparently.
+
+> **In the Durable Hub** the operator's dispatches run natively: `backend: "auto"` does not follow
+> these routes. A peer serves one reviewer when the operator asks for `backend: "coms"` (no
+> `parallel`, no `after`); other `backend: "coms"` dispatches are refused with
+> `durable_bridge_unsupported`. Messaging a peer with `coms_send` / `coms_await` is unchanged. See
+> [Durable Hub](durable-hub.md#differences-for-the-operator).
+
 `.pi/agents/dispatch-policy.yaml` keys each route by role and names the peer address
 separately; the shipped policy sends reviews to a Claude Code peer:
 

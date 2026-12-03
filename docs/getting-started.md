@@ -34,7 +34,7 @@ Setup writes files but runs no commands, so finish the install with the npm
 steps it deliberately skipped — the workspace is not launchable until they run:
 
 ```bash
-just fleet deps     # npm install in .pi/extensions, .pi/harnesses, and scripts
+just fleet deps     # npm install in .pi/extensions, .pi/harnesses (incl. Pi + Pi Durable 1.7.0), and scripts
 just fleet doctor   # exit 0 = nothing to repair
 ```
 
@@ -54,9 +54,29 @@ just fleet peer claude-reviewer --runner claude-code --read-only --project af
                                                 # one addressable peer in a pane of its own
 ```
 
+The Hub needs Linux (x64 or arm64), Node.js 22.19 or newer and the pinned Pi and
+Pi Durable that `just fleet deps` installs; reviewers and editors also need a
+working `bwrap` sandbox ([requirements](durable-hub.md#requirements)).
+
 The operator works directly and dispatches a role with practices when that
 helps, for example an editor with `planning`, `implementation` and `testing`.
 See the [role and practice catalogue](agents.md#roles).
+
+Each message you send becomes one operator turn that Pi Durable runs in a
+separate process and records ([Durable Hub](durable-hub.md)):
+
+- **While it works**, the panel above the prompt shows each tool call and the
+  newest lines of the answer, and the operator line below the prompt shows what
+  it is doing. A message you type meanwhile steers the running turn; it does not
+  interrupt it.
+- **To stop it**, use `/hub-stop`. Esc does not stop the operator.
+- **To leave and come back**, close the window and run the line the Hub prints:
+  `just fleet --fleet-session <id> --project af`. The conversation, the task, the
+  goal and the agents history come back.
+- **To work toward a result on its own**, give it a goal: `/af-goal all tests in
+  src/export pass` (or say so in plain words). The operator drafts a checklist,
+  you confirm it once, and after every turn the Hub checks recorded state and
+  continues until the goal is met or it needs you. See [Hub goal](hub-goal.md).
 
 ## Run and maintain deterministic flows
 

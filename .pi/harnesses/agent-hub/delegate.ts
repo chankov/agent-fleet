@@ -42,7 +42,7 @@ import type { ChildProcess } from "child_process";
 import { killPiTree } from "./spawn.ts";
 import { spawnDamageDescendant } from "./damage-guard-descendant.ts";
 import { redactSecrets } from "../lib/fleet-transcript-store.ts";
-import { buildProjectDocsProtocol, buildProjectRulesProtocol } from "../lib/context-budget-child-prompt.ts";
+import { buildProjectDocsProtocol, buildProjectRulesProtocol, LONG_RUN_NOTES } from "../lib/context-budget-child-prompt.ts";
 import { DEFAULT_PROVIDER_LIMITS, createProviderSemaphore, parseProviderLimits } from "./provider-semaphore.js";
 import {
 	delegateBudgetRefusal,
@@ -100,7 +100,8 @@ Your parent delegated ONE specific task to you. Do exactly that task — do not
 widen scope, do not start unrelated work. Your full output is written to a result
 file, but your parent receives only a compact digest. End your final message with
 a \`DIGEST:\` section of no more than 30 lines, self-contained, with path:line
-citations where relevant. Put the most important findings and next actions there.${canDelegate ? `
+citations where relevant. Put the most important findings and next actions there.
+${LONG_RUN_NOTES}${canDelegate ? `
 You may delegate narrow sub-tasks further via your own delegate tool, within
 its declared roles and remaining spawn limit.` : `
 You CANNOT delegate further — your remaining depth is 0, so this child has no

@@ -43,7 +43,8 @@ Off, pending consent, invalid adaptation, unchecked provider health and actual
 consumer results are distinct. A scout clone cannot borrow source-export consent
 from its source checkout. Routing is not OS isolation or external-service
 isolation. Targeted `/btw` and Hermes conductor explicitly refuse unsupported
-combinations. Interactive Pi history retains its global cwd-scoped location;
+combinations. Interactive Pi history retains its global cwd-scoped location, and a Hub's
+Durable store lives under `~/.pi/agent/fleet-durable/`, keyed by worktree, project and session;
 Fleet artifacts and native session files remain partitioned in the workspace.
 
 See [usage and boundaries](session-worktree-targeting.md).
@@ -101,8 +102,9 @@ are outside this contract.
 
 | Layer | Role | Implementation |
 | --- | --- | --- |
-| **Pi Coding Agent** | Primary local runtime — runs the dispatcher and specialist subagents | `.pi/harnesses/`, `.pi/extensions/`, `.pi/agents/`, `.pi/prompts/` |
-| **agent-hub** | Thin-context multi-agent harness: dispatcher + specialists + research helpers + Verification Contract | `.pi/harnesses/agent-hub/` |
+| **Pi Coding Agent** | Primary local runtime — runs the Hub window, specialist subagents, research helpers and peers | `.pi/harnesses/`, `.pi/extensions/`, `.pi/agents/`, `.pi/prompts/` |
+| **Pi Durable** | Runs and records the Hub operator's turns: one detached host per request, an owner lock, receipts, never replays an interrupted request; Pi and Pi Durable 1.7.0 pinned in `.pi/harnesses` | `.pi/harnesses/agent-hub/durable-*.ts`, launch checks in `.pi/agent-fleet/scripts/pi-session.ts` and `scripts/lib/hub-backend.ts` — see [durable-hub.md](durable-hub.md) |
+| **agent-hub** | Thin-context multi-agent harness: dispatcher + specialists + research helpers + Verification Contract + human-confirmed goals | `.pi/harnesses/agent-hub/` — goals in [hub-goal.md](hub-goal.md) |
 | **Workflows** | Headless, code-owned phase order, retries, gates, writes enforcement, and acceptance through `just flow` | `.pi/agent-fleet/scripts/flow.ts`, `.pi/agent-fleet/scripts/workflows/` — see [workflows.md](workflows.md) |
 | **Herdr** | Fleet/workspace control plane — one-pane Hub or conductor workspaces, a sibling pane per peer, presence via push events | [herdr.dev](https://herdr.dev); client in `.pi/harnesses/lib/herdr-client.ts`, one-pane launcher `.pi/agent-fleet/scripts/herdr-hub.ts`, peer pane command and env file in `.pi/agent-fleet/scripts/lib/herdr-layout.ts` |
 | **coms** | Peer communication protocol/data plane — envelope-based P2P messaging between agents | Shared peer lifecycle in `.pi/harnesses/lib/coms-core.ts` and `coms-core-io.ts`; Pi registrations in `.pi/harnesses/coms/` and `agent-hub/`; wire helpers in `.pi/agent-fleet/scripts/lib/coms-envelope.ts` and `.pi/agent-fleet/scripts/coms-cli.ts` |
@@ -150,7 +152,21 @@ this implementation. See [verification contracts and limits](operator-current-st
 ## One Hub runtime, independent axes
 
 Every public Pi launch through `just fleet` loads Fleet Core and the `agent-hub`
-harness. Three independent axes shape that runtime:
+harness. The Hub runs as two processes ([durable-hub.md](durable-hub.md)):
+
+- **The window** (`durable-sdk-ui.ts`) is a Pi session runtime that loads Fleet Core and the Hub
+  and never takes a model turn. It turns each input into a Durable request, shows the request's
+  progress, and runs the guards (Damage Control, process gates, approvals) for every tool call.
+- **The host** (`durable-entry-host.ts`) is started detached for one request. It claims the request
+  under the store's owner lock, runs the operator's turn on Pi Durable with the Hub's system prompt,
+  forwards each tool call to the window over a private IPC channel, and writes a receipt. A request
+  whose host stopped without a receipt is reported as `effect unknown` and never replayed.
+
+The launcher (`pi-session.ts` with `lib/hub-backend.ts`) starts only this Durable form. It refuses,
+with the reason, every launch Durable cannot serve: a platform other than Linux x64/arm64 with
+procfs, `--no-session`, `--api-key`, Pi's history flags and `--hub-backend legacy`. The Legacy
+backend, where Pi ran the operator's turn in the Hub process, was removed. Three independent axes
+shape the runtime:
 
 | Axis | Choices | What it controls |
 | --- | --- | --- |
@@ -190,10 +206,7 @@ Only a `reviewer` assigned the `independent-review` practice produces, reuses or
 this evidence. A reviewer with other practices gives advice: its result stays preliminary
 (`review_practice_missing`) and leaves an earlier independent review in place.
 
-The model's context hook projects older successful coordination/inspection bodies
-to short references backed by exact local originals. It leaves the session journal,
-user/assistant messages, questions, failures, images and latest tool batch intact,
-and retains a recent inspection working set. The prompt capsule carries current
+The prompt capsule carries current
 sourced requirements and critical conditions without treating recorded status as
 fresh proof. Plain continue/resume inputs retain the accepted task; identical
 classification declarations avoid new triage, revision hashing and journal writes.
@@ -205,42 +218,38 @@ All Hub-owned slash commands are always registered. Capability packs are resolve
 
 T12 diagnostics have been withdrawn by user decision; there is no command, runner, or replacement entry point. Historical results and accounting remain unchanged. `diagnostic-series-budget.ts` retains the shared v2 ledger, stage/per-unit ceilings, conservative input preflight, migration refusal for ambiguous history, ownership locks, and cancellation fences used by benchmark consumers. `diagnostic-probe-extension.ts` is now a side-effect-free compatibility library exposing only provider/API output-cap mapping, its types, and the transport refusal exit constant. It preserves the reviewed 2048 cap and rejects unsupported payload semantics; it does not register an extension or tool. Existing sessions must be reloaded after updating. The installer retires unchanged managed command/runner files; user-modified obsolete files are preserved and reported for manual review, never deleted automatically. Such retained files are not imported by the current Hub.
 
-### Context pressure and recovery
+### Context and recovery
 
-Standing prompt ceilings constrain the repeatable replacement prompt and active schemas; they do not
-bound conversation messages or results accumulated inside a long tool loop. The Hub therefore has a
-second, runtime pressure guard. It samples provider usage, projects a finalized tool result at
-`message_end`, warns and exposes transient compaction support at **60%**, then at **70%** aborts the
-pre-model continuation and waits for `agent_settled` before requesting one Pi compaction. This
-ordering ensures the result is persisted before summarization and prevents an ordinary provider call
-from escaping between pressure detection and recovery. Automatic compaction re-arms when measured
-usage falls below 60%, or after the history grows by 10% of the window over the first measurement
-after a compaction. At the **80%** ceiling, work stops after a failed recovery or when even the
-compacted baseline is at or above the ceiling. A baseline between 70% and 80% only warns, because a
-small window then keeps working until growth re-arms compaction.
+The operator's conversation lives in the Durable store and is compacted by Pi Durable in the host:
+when the next model request would exceed the model's window minus the reserve from Pi's compaction
+settings, the request waits for a summary, and older entries stay in storage. `/compact` and
+`/hub-compact` request a Durable compaction; the window's own Pi session holds only projections and
+is never compacted by Pi. The Legacy Hub's in-process pressure guard (60% warning, 70% abort and
+compact, 80% ceiling) and its projection of older coordination results ran inside Pi's turn in the
+Hub process and were removed with that backend. Native children keep their own pressure recovery
+([system1-context-continuity.md](system1-context-continuity.md)).
 
-Recovery is single-flight. High-context startup or concurrent input is retained in memory and
-replayed exactly once after success; failure retains it for `/compact` or a larger-context model.
-`/af-context` and the status line report phase, usage, thresholds, episode, and last outcome. Session
-entries store only numeric/enumerated pressure metadata, never prompts, tool payloads, credentials,
-error bodies, or summaries.
-
-Session state carries no roster: every session, new or resumed, starts with the installed role
+Session state carries no roster: every session, new or continued, starts with the installed role
 definitions, and a team name saved by an older session is ignored. A session saved in the removed
 orchestrator mode continues as the operator with a one-time notice; the Hub records the operator so
 the notice is not repeated.
 
-Pi's session JSONL is the authoritative append-only record for rebuilding a session, including
-compaction and Hub metadata. Pressure recovery operates through Pi/Hub lifecycle APIs;
-they never rewrite prior entries. Operators must not edit, truncate, reorder, or synthesize JSONL to
-recover a session.
+The Durable store is the authoritative record of the conversation. The Hub's own state (task,
+goal, ledger, process and recovery records) is journaled in the window's Pi session file.
+`just fleet --fleet-session <id>` opens a new window journal for the same conversation and copies
+that state from the previous journal once (`attach-import.ts`). Recovery goes through Durable and
+Hub lifecycle APIs (`/hub-reconcile`, `/af-recover`); they never rewrite prior entries. Operators
+must not edit, truncate, reorder, or synthesize store or journal entries to recover a session.
 
 The project selected by `--project <name>` is the coms namespace for the Hub
 and every peer started for it. The Hub-facing peer spawn API
 cannot override it. Native subagents remain children of that Hub and inherit
 its repository context; peers are separate processes in their own panes.
 
-At dispatch time, `backend: "auto"` applies `.pi/agents/dispatch-policy.yaml`,
+On a Durable Hub a role that the operator dispatches runs natively: `backend: "auto"` does not
+follow a peer route, `backend: "coms"` is accepted only for a single reviewer (no `parallel`, no
+`after`) and refused otherwise with `durable_bridge_unsupported`, because a peer's execution has no
+local Durable tool lease. Outside a Hub (and for that reviewer), `backend: "auto"` applies `.pi/agents/dispatch-policy.yaml`,
 whose routes are keyed by role and name a distinct peer address
 (`reviewer: { peer: claude-reviewer }`); `backend: "native"` bypasses the route;
 and `backend: "coms"` requires the route's live peer and never falls back to a
@@ -386,12 +395,13 @@ Planning and plan review are optional. Wide or high-risk classification
 and System 1 additions retain independent review and action authorization, not a
 planning admission requirement. Gaps use research; new decisions use `ask_user` grilling.
 
-The root operator and native specialists use the drift runtime. Repeated identical
+Native specialists use the drift runtime. Repeated identical
 calls or consecutive failures trigger a bounded judge; a current stuck/drifting
-verdict requests cancellation. Root productive call volume alone never triggers it.
+verdict requests cancellation. Productive call volume alone never triggers it.
 Judges are fenced at turn/input/session boundaries; an unavailable judge cannot
-fabricate a stop. Root audit entries distinguish an abort request from a confirmed
-physical child stop. This is tool-stream supervision, not a wall-time heartbeat or
+fabricate a stop. Audit entries distinguish an abort request from a confirmed
+physical child stop. (The Legacy Hub also supervised the root operator's own turns; that check
+ran inside Pi's turn in the Hub process and was removed with the backend.) This is tool-stream supervision, not a wall-time heartbeat or
 visibility into an external coms peer's own tools. `watchdog: auto` arms it by default;
 an explicit human `off` setting is respected.
 
@@ -438,8 +448,9 @@ no trusted producer; all three paths fail closed as missing or unsupported.
 
 The observer and trusted event-correlation path rely on `@earendil-works/pi-coding-agent`'s
 `createBashToolDefinition`, `tool_result` hook, `args.path`, and JSON-event passthrough contracts.
-The repository's tests run them on Pi 1.7.0, and the version-sensitive probes also run on the
-runtime minimum, Pi 1.1.0 (`npm run test:pi-probes`, `npm run test:pi-probes:min`). This records the
+The repository's tests run them on Pi 1.7.0, the version the Hub runtime pins, and the
+version-sensitive probes for native children also run on Pi 1.1.0 (`npm run test:pi-probes`,
+`npm run test:pi-probes:min`). This records the
 verified API surface rather than pinning the package version; Pi upgrades must re-verify these
 integration points.
 
@@ -588,7 +599,8 @@ prompt. A substitute is only
 an already-active path such as `dispatch_agent` or read-only inspection, and is never invoked by
 the catalog machinery.
 
-The runtime latches the effective catalog at `before_agent_start`. Actual assistant tool-call
+For a Pi turn that runs in-process (a native child; the Legacy Hub's operator), the runtime
+latches the effective catalog at `before_agent_start`. Actual assistant tool-call
 blocks are compared to that originating-turn catalog on the real `message_end` path, so a
 next-turn mode switch cannot charge an unknown-tool refusal for a call that was legal when the
 turn began; text blocks are ignored and no pseudo-tool text is executed. On `session_compact`,
@@ -608,8 +620,9 @@ effective-catalog event can establish `toolStateChanged` evidence for the existi
 budgets; it never schedules an automatic retry.
 
 Qualitative guardrails remain separate from usage accounting. The operator declares the
-current task's risk and scope with `set_risk_scope`; it survives follow-ups, and a risk change
-or scope expansion needs a recorded reason. Near-identical dispatches retain the duplicate
+current task's risk with `set_risk_scope`; it survives follow-ups, and a risk change needs a
+recorded reason. On a Durable Hub the operator's tool takes `risk` and `reason` only: the task's
+authorized scope is kept and the model cannot change it. Near-identical dispatches retain the duplicate
 guard. Below a wide scope or a high risk the gate refuses the heavy practices, `architecture`
 on any role and `security` on a reviewer; planning and plan review are
 optional. Review rounds and findings are uncapped; a review closes on its findings list and a
@@ -684,6 +697,7 @@ tokens (billed = input + cacheRead + cacheWrite), recycles, drift stops, and ref
 flowchart TD
     AF["<b>Agent Fleet</b><br/>agent-hub · roles · skills · coms · bridges · CLI"]
     AF -->|primary runtime| PI["<b>pi</b><br/>coding agent — loads harnesses,<br/>extensions, prompts, role files"]
+    AF -->|Hub turns| PID["<b>Pi Durable</b><br/>runs and records each<br/>operator request; no replay"]
     AF -->|control plane| HERDR["<b>herdr</b><br/>Hub and peer panes,<br/>presence"]
     AF -->|coms peer only| CC["<b>Claude Code</b><br/>bidirectional peer via<br/>the coms bridge<br/><i>not an install target</i>"]
     AF -->|remote human| HERMES["<b>Hermes</b><br/>hub questions relayed to your phone,<br/>plus the Desktop fleet panel"]
@@ -707,6 +721,8 @@ These are the external systems Agent Fleet assumes or integrates with — not np
 | Dependency | Role | Required? |
 | --- | --- | --- |
 | **[pi](https://github.com/badlogic/pi-mono)** (or your pi install) | Primary coding-agent runtime; loads harnesses, extensions, prompts, and role files | Yes for `just fleet` |
+| **Pi + Pi Durable 1.7.0** (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-durable`) | The Hub window and the Durable host that runs each operator request; pinned in `.pi/harnesses` and installed by `just fleet deps` | Yes for the Hub |
+| **Linux x64/arm64 with procfs; `bwrap`** | The Hub's owner identity and descriptor-pinned reads need procfs; reviewers and editors run inside a `bwrap` user-namespace sandbox | Linux: yes for the Hub; `bwrap`: for reviewer and editor dispatch |
 | **[herdr](https://herdr.dev)** | Workspace control plane: Hub/peer panes, presence push events | Required for `--herdr`, `just fleet conductor hermes` and `just fleet peer` (except with `--here`); optional for bare `just fleet` |
 | **[Claude Code](https://docs.anthropic.com/en/docs/claude-code)** | First-class coms peer via the [coms bridge](claude-code-coms-bridge.md) — cross-model review and analysis. Never an install target: it hosts no skills, commands, or role files | Optional peer |
 | **Hermes** | Remote human-in-the-loop (Telegram relay for hub questions — [coms-hermes-bridge](coms-hermes-bridge.md)) and the Desktop fleet panel ([hermes-desktop-plugins](hermes-desktop-plugins.md), needs v0.19.0+ and the Desktop app) | Optional |
@@ -715,7 +731,7 @@ These are the external systems Agent Fleet assumes or integrates with — not np
 | **[disler/pi-vs-claude-code](https://github.com/disler/pi-vs-claude-code)** | Source inspiration / MIT port origin for pi harnesses | Design lineage (ported in-repo) |
 | **LLM providers** | Models per role and practice (`model:`, `models:` and `practice_models:` in role frontmatter) — e.g. OpenAI Codex, GitHub Copilot, Ollama, … | Yes (at least one provider your agents can call) |
 | **Chrome DevTools MCP** / **Playwright Agent CLI** | Browser verify (`browser-testing-with-devtools`) and headless automation (the `bowser` pi skill) | Optional, feature-specific |
-| **Node.js + npm** | CLI (`npx @chankov/agent-fleet`), package install, `just` recipes | Yes for install & tooling |
+| **Node.js + npm** | CLI (`npx @chankov/agent-fleet`), package install, `just` recipes; the Hub needs Node.js 22.19+ | Yes for install & tooling |
 
 The existing `agent-fleet doctor` command also performs a read-only manifest preflight. It reports exact selected installation files and manifest-declared tool probes as environment readiness, distinguishes missing installation from unknown or unavailable platforms, and names the existing explicit remediation path. Bare doctor never repairs or installs; `doctor --fix` remains the only repair activation, and package/tool installation remains behind its existing explicit consent path.
 
@@ -793,9 +809,9 @@ local link-form and new-file-placement checks; model findings remain
 suspicions, not validated bugs. Rules are **bound per session**: editing a rule
 in a running session does not reload it; restart to adopt edits. Research
 helpers, nested delegates, coms peers and Hermes are not instrumented by this
-consumer. Native observer hooks/integration are tested with repo-local Pi 1.7.0
-(runtime minimum 1.1.0); Node 18 compatibility concerns the extracted installer CLI/doctor,
-not running the TypeScript observer under Node 18.
+consumer. Native observer hooks/integration are tested with repo-local Pi 1.7.0,
+the version the Hub runtime pins; Node 18 compatibility concerns the extracted installer
+CLI/doctor, not running the TypeScript observer or the Hub (Node.js 22.19+).
 
 Limits and exclusions, exact config, local report/labels usage, and consent
 sequence are in [Project Files — Proactive turn review](agent-fleet-setup.md#proactive-turn-review-experimental).
@@ -934,8 +950,10 @@ turn and child spans also journal their start so an interrupted session still sh
 what was in flight, and other unfinished spans appear in the live audit only. Older
 v1 journals with separate start and end rows remain readable.
 
-Root Pi hooks record input, turns, model rounds and tool requests/results. Existing
-native callbacks link children to their dispatch and report child tool activity.
+Root Pi hooks record input, turns, model rounds and tool requests/results when Pi runs a turn in
+the process. A Durable Hub window never does, so the operator's turns, model rounds and tool
+executions have no trace rows there; each request's tool activity is kept in its Durable receipt
+instead. Existing native callbacks link children to their dispatch and report child tool activity.
 The shared Pi event bus connects process/baseline/semantic guard decisions and
 runtime/model questions across isolated extension loaders. Native semantic-broker
 requests join a tool only for one exact input fingerprint, owner and time range;
@@ -1015,7 +1033,17 @@ agent-hub/
 ├── research/                 # helper runtime, spawn transitions, and controls
 ├── ui/                       # grid, dashboard, detail, context, pool, zoom, and history
 ├── input/                    # shortcuts and completion derivation
-├── lifecycle/                # turn, pressure, monitor, session, and shutdown orchestration; run-prompt.ts gives custom-message runs (no before_agent_start in Pi 1.1.0) the Hub prompt
+├── lifecycle/                # pressure, monitor, session, and shutdown orchestration (the Legacy turn handlers were removed)
+├── durable-sdk-ui.ts         # the Hub window: Pi session runtime with the Hub and mandatory guards; never takes a model turn
+├── durable-entry.ts          # Durable requests: submit, observe, steering, /hub-* commands, attach and history restore, operator line data
+├── durable-entry-host.ts     # detached host: claims one request under the owner lock, runs the operator turn, writes the receipt
+├── durable-read-channel.ts   # private IPC between host and window: guarded reads, research, dispatch and forwarded operator tools
+├── durable-session-read.ts   # runs a forwarded tool through the window session's guards (beforeToolCall/afterToolCall)
+├── durable-entry-tools.ts    # the tool definitions the host offers the operator model
+├── durable-role-*.ts         # specialist and researcher attempts bound to a request, recovery of unclaimed or interrupted roles
+├── durable-entry-store.ts    # store address and request records; durable-format.ts checks the store format
+├── durable-live.ts           # the live panel above the prompt and the operator line's data
+├── attach-import.ts          # on --fleet-session, copies the Hub state from the previous Pi journal once
 ├── prompts/                  # data-oriented system/session templates + HubPromptContext
 ├── session-start.ts          # typed ordered session_start step runner
 ├── presentation.ts           # marker, name, thinking, and delegate-path helpers

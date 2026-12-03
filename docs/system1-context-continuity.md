@@ -1,5 +1,18 @@
 # System1 context continuity (D7)
 
+> **Scope since the Durable Hub.** D7 applies to Pi processes that run their own turns: native
+> specialists, research helpers, nested delegates and standalone Pi sessions. The Hub operator's
+> turns run in a Pi Durable host, which compacts the operator's conversation itself at the same 70%
+> target ([Durable Hub](durable-hub.md#compaction)).
+>
+> Children now also get a note on the tool result that passes 50% and again 60% of the window, and
+> one checkpoint turn before the adapter compacts a stopped run (skipped past 80%), so the findings
+> are in the model's own text, which a summary keeps in full. A Pi threshold compaction that would
+> start while the run is stopped for the adapter's waits for it; when Pi compacted anyway, the run
+> still continues. The parent takes a child's result from what it writes after its last
+> continuation. Statements below about "the Hub" coordinating its
+> own compaction describe the removed Legacy backend and are kept as test history.
+
 ## Runtime behavior
 
 D7 adds a runtime-owned recovery coordinator and shared native child adapter.

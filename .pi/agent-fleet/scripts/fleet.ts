@@ -71,6 +71,13 @@ UNIFIED HUB
       practices. --work-mode is deprecated and ignored. --no-coms leaves
       direct/native work available while coms, peer dispatch, and handoff
       refuse actionably. Usage is accounting only.
+      The Hub runs on Pi Durable (Linux x64/arm64, Node.js 22.19+, just fleet
+      deps): each operator turn is a recorded request in a separate host.
+      Typing while it runs steers it; /hub-stop stops it.
+  just fleet --fleet-session <id> [--project <name>]
+      Continue a Hub conversation; the Hub prints this line at start and exit.
+      --continue, --resume, --session, --fork, --session-id, --no-session and
+      --api-key are refused for a Hub. See docs/durable-hub.md.
 
   Explicit dispatch backend examples (inside the Hub):
     dispatch_agent({ agent: "reviewer", task: "Review the diff", backend: "native" })
@@ -129,7 +136,8 @@ LIFECYCLE
       features are remembered in .ai/agent-fleet.json, so a plain setup needs no
       flags; flags apply to one run unless --save-desired persists them.
   just fleet deps
-      Install Node dependencies for .pi/extensions, .pi/harnesses, and scripts.
+      Install Node dependencies for .pi/extensions, .pi/harnesses (including the
+      Hub's pinned Pi and Pi Durable 1.7.0), and scripts.
       Does not launch Pi, configure STT, install ffmpeg/Herdr, or pair Codex.
   just fleet fix-codex-permissions
       Repair Linux Codex release permissions and start the managed daemon if its listener is missing.

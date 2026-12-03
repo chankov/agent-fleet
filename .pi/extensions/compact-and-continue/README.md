@@ -8,6 +8,8 @@ A pi extension that registers a single tool, `request_compaction`, for queueing 
 
 This keeps the user in control: compaction never interrupts a tool call mid-flight, and resumption is explicit (you decide what survives the compaction by what you put in `continuationPrompt`).
 
+It works in any Pi session that runs its own turns (a plain Pi session, a native specialist). In the Agent Hub the operator's turns run in a Pi Durable host, so the host offers its own `request_compaction` with the same parameters: it compacts the Durable conversation after the turn and continues with `continuationPrompt` in the same request (see [Durable Hub](../../../docs/durable-hub.md#compaction)).
+
 ## Tool: `request_compaction`
 
 | Parameter | Type | Required | Description |
