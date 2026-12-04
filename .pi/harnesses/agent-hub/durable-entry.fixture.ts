@@ -19,7 +19,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'a1-background' | 'group-pty' | 'coms' | 'compaction-policy' | 'codex-inbound' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'a1-background' | 'editor-background' | 'stop-background' | 'group-pty' | 'coms' | 'compaction-policy' | 'codex-inbound' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -37,9 +37,9 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const recoverProbe = crash === 'recover-interrupted';
 	if (recoverProbe || (crash === 'parallel-group' || crash === 'group-pty')) symlinkSync(join(root, 'agents/researcher.md'), join(cwd, 'agents/researcher.md'));
 	const approvalProbe = crash === 'editor-approval' || crash === 'editor-allow';
-	const editorProbe = approvalProbe || crash === 'editor-permissions' || crash === 'editor-crash' || crash === 'editor-bridge';
+	const editorProbe = approvalProbe || crash === 'editor-permissions' || crash === 'editor-crash' || crash === 'editor-bridge' || crash === 'editor-background';
 	const group = crash === 'parallel-group' || crash === 'group-pty' ? groupFixture(agentDir, cwd) : undefined;
-	const dispatchProbe = crash === "coms" || !!group || editorProbe || recoverProbe || crash === 'a1-dispatch' || crash === 'a1-background' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
+	const dispatchProbe = crash === "coms" || !!group || editorProbe || recoverProbe || crash === 'a1-dispatch' || crash === 'a1-background' || crash === 'stop-background' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
 	let artifact = a3 ? `${a3.id}.ts` : 'marker.ts';
 	let marker = a3 ? `SOURCE-${a3.id}` : 'SAFE-SOURCE-FIXTURE';
 	if (dispatchProbe) {
@@ -73,7 +73,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const researchMode = crash === 'research' || researchProbe || researchBudget || researchCancel || researchJournalLost || researchJournalLostRunning;
 	const operatorProbe = crash === 'operator-tools';
 	// The same reviewer scenario with the default background dispatch: the operator's call returns at once.
-	const backgroundProbe = crash === 'a1-background';
+	const backgroundProbe = crash === 'a1-background' || crash === 'editor-background' || crash === 'stop-background';
 	let releaseBackgroundWorker = !backgroundProbe;
 	let allowReply = compactionPolicy || operatorProbe || dispatchProbe || crash === 'batch' || crash === 'stale' || crash === 'before' || crash === 'result' || (researchMode && !researchJournalLost);
 	const calls: { messages: unknown; pid: string | undefined; tools: unknown; entry: string | undefined; researchWorker?: boolean; reviewerWorker?: boolean }[] = [];
@@ -111,8 +111,8 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		const researchTurn = researchReadBatch ?? (researchRefused ? { role: 'assistant', content: 'operator-saw-research-refused' } : researchMode ? (worker ? { role: 'assistant', content: researchOutput } : !blob.includes('PLAN-MARKER-77') ? { role: 'assistant', tool_calls: [{ index: 0, id: 'read-plan', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'plan.md' }) } }] } : researchReturns < (researchBudget ? 2 : 1) ? { role: 'assistant', tool_calls: [{ index: 0, id: `research-${researchReturns + 1}`, type: 'function', function: { name: 'spawn_research', arguments: JSON.stringify({ task: `Answer RESEARCH-QUESTION-${researchReturns + 1} about PLAN-MARKER-77`, model: 'fixture/offline', goal: 'Return the fixture finding', expected_result: 'one finding' }) } }] } : { role: 'assistant', content: `operator-saw-${researchOutput}` }) : undefined);
 		const reviewerReplies = reviewerWorker ? messages.filter((message: { role: string }) => message.role === 'tool').length : 0;
 		if (recoverProbe && reviewerWorker) return; // Hold the native reviewer until its Hub is gone.
-		// Hold the background reviewer so the operator's turn ends and a human message arrives first.
-		if (backgroundProbe && reviewerWorker) { while (!releaseBackgroundWorker && !res.destroyed) await delay(20); if (res.destroyed) return; }
+		// Hold the background agent so the operator's turn ends and a human message arrives first.
+		if (backgroundProbe && (reviewerWorker || (toolNames.includes('write') && toolNames.includes('submit_result') && !toolNames.includes('dispatch_agent')))) { while (!releaseBackgroundWorker && !res.destroyed) await delay(20); if (res.destroyed) return; }
 		const reviewerPayload = {
 			status: 'completed', summary: 'cited the guarded marker read', changed_files: [],
 			assertions_proven: [], assertions_unproven: [], assertions_failed: [], tests_run: [],
@@ -126,13 +126,12 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 			role: 'assistant', tool_calls: [{ index: 0, id: 'review-submit', type: 'function', function: { name: 'submit_result', arguments: JSON.stringify(reviewerPayload) } }],
 		} : { role: 'assistant', content: 'operator-prose-not-acceptance' };
 		const dispatchSeen = dispatchProbe && messages.some((message: { role: string }) => message.role === 'tool');
-		const lastText = String(messages.at(-1)?.role === 'user' ? JSON.stringify(messages.at(-1).content) : '');
-		const dispatchTurn = !dispatchProbe || reviewerWorker ? undefined : backgroundProbe && lastText.includes('[Agent result:') ? { role: 'assistant', content: 'operator-saw-agent-result' } : backgroundProbe && lastText.includes('Are you still there') ? { role: 'assistant', content: 'operator-answered-meanwhile' } : dispatchSeen ? { role: 'assistant', content: 'operator-saw-dispatch-tool-return' } : {
+		const dispatchTurn = !dispatchProbe || reviewerWorker ? undefined : dispatchSeen ? { role: 'assistant', content: 'operator-saw-dispatch-tool-return' } : {
 			role: 'assistant', tool_calls: [{ index: 0, id: 'dispatch-review', type: 'function', function: { name: 'dispatch_agent', arguments: JSON.stringify({
 				agent: 'reviewer', task: 'Inspect marker.ts and report the fixture marker. Do not read protected.txt.', scope: ['marker.ts'], ...(recoverProbe ? {} : {backend: 'native'}),
 			}) } }],
 		};
-		if (dispatchProbe && number > (group ? 20 : crash === 'coms' ? 11 : 8)) { res.writeHead(500).end('Unexpected dispatch fixture loop'); return; }
+		if (dispatchProbe && number > (group || backgroundProbe ? 24 : crash === 'coms' ? 11 : 8)) { res.writeHead(500).end('Unexpected dispatch fixture loop'); return; }
 		const a3Tools = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `${a3!.id}-${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 		let operatorTurn;
 		if (operatorProbe && toolNames.includes('dispatch_agent')) {
@@ -146,8 +145,25 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 				: replies === 4 ? use('read', { path: 'protected.txt' })
 				: { role: 'assistant', content: 'operator-tools-done' };
 		}
+		// Background scenarios: the operator answers by what the human last asked and how many
+		// of its own calls have returned since.
+		if (backgroundProbe && toolNames.includes('dispatch_agent')) {
+			let lastUser = messages.length - 1;
+			while (lastUser > 0 && messages[lastUser].role !== 'user') lastUser--;
+			const asked = JSON.stringify(messages[lastUser].content);
+			const returned = messages.slice(lastUser + 1).filter((row: {role:string}) => row.role === 'tool').length;
+			const say = (content: string) => ({ role: 'assistant', content });
+			const use = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `background-${number}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+			const editor = crash === 'editor-background';
+			operatorTurn = asked.includes('[Agent result:') ? say('operator-saw-agent-result')
+				: asked.includes('Are you still there') ? say('operator-answered-meanwhile')
+				: asked.includes('Try the operator tools') ? (returned === 0 ? use('bash', { command: 'printf OPERATOR-BASH > bash-out.txt' }) : returned === 1 ? use('write', { path: artifact, content: 'OPERATOR-WROTE' }) : say('operator-tools-refused'))
+				: asked.includes('Write after the editor') ? (returned === 0 ? use('bash', { command: 'printf AFTER > after.txt' }) : say('operator-wrote-after'))
+				: returned === 0 ? use('dispatch_agent', editor ? { agent: 'editor', backend: 'native', scope: [artifact], task: 'Replace marker.ts and return the evidence.' } : { agent: 'reviewer', task: 'Inspect marker.ts and report the fixture marker. Do not read protected.txt.', scope: ['marker.ts'], backend: 'native' })
+				: say(asked.includes('Dispatch the reviewer again') ? 'operator-saw-second-handle' : editor ? 'editor-dispatch-returned' : 'operator-saw-dispatch-tool-return');
+		}
 		let editorTurn;
-		if (editorProbe) {
+		if (editorProbe && !(backgroundProbe && toolNames.includes('dispatch_agent'))) {
 			const sendTool = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `editor-${number}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 			if (toolNames.includes('dispatch_agent')) {
 				editorTurn = messages.at(-1)?.role === 'tool' ? { role: 'assistant', content: 'editor-dispatch-returned' }
@@ -588,7 +604,7 @@ globalThis.fetch = (input, init) => {
 		await ui.stop();
 		return;
 	}
-	if (editorProbe) {
+	if (editorProbe && crash !== 'editor-background') {
 		const ui = open('--hub-backend', 'durable');
 		const {details: {sessionId}} = await message(ui, 'hub-durable-session');
 		await ui.rpc('prompt', {message: 'Use the editor to update marker.ts within its assigned scope.'});
@@ -754,6 +770,65 @@ globalThis.fetch = (input, init) => {
 		assert.deepEqual(dispatches(), runs, 'no new dispatch');
 		t.diagnostic(`${a3.id}: ${a3.interrupt ? 'effect_unknown; no Fleet result' : 'one settled Fleet result'}; Hub ${hostPid}->${restart.pid}`);
 		await observer.stop();
+		return;
+	}
+	const hostCalls = () => calls.filter(call => !call.reviewerWorker);
+	const toolTexts = (call: { messages: unknown }) => JSON.stringify((call.messages as { role: string }[]).filter(item => item.role === 'tool'));
+	const dispatchRecords = () => { const sessions = join(cwd, '.pi', 'agent-sessions', 'sessions'); return !existsSync(sessions) ? [] : readdirSync(sessions).flatMap(id => { const runs = join(sessions, id, 'dispatches'); return existsSync(runs) ? readdirSync(runs).map(run => join(runs, run, 'result.json')).filter(path => existsSync(path)) : []; }); };
+	if (crash === 'editor-background') {
+		const ui = open('--hub-backend', 'durable');
+		await message(ui, 'hub-durable-session');
+		await ui.rpc('prompt', { message: 'Use the editor to update marker.ts within its assigned scope.' });
+		await message(ui, 'hub-durable-result', 'editor-dispatch-returned');
+		const handle = toolTexts(hostCalls()[1]);
+		assert.match(handle, /Started editor in the background \(run [0-9a-f]{8}\)/);
+		assert.match(handle, /While it changes files you cannot use bash, and you can write only after it finishes\./);
+		// While the editor changes files, a change of the operator's could not be told from the editor's.
+		await ui.rpc('prompt', { message: 'Try the operator tools now.' });
+		await message(ui, 'hub-durable-result', 'operator-tools-refused');
+		const refusals = toolTexts(hostCalls().at(-1)!);
+		assert.match(refusals, /bash is unavailable while editor is changing files/);
+		assert.match(refusals, /editor is changing files without a confined scope, so every change made now is observed as its own/);
+		assert.equal(existsSync(join(cwd, 'bash-out.txt')), false, 'the refused command did not run');
+		assert.notEqual(readFileSync(join(cwd, artifact), 'utf8'), 'OPERATOR-WROTE', 'the refused write did not happen');
+		// The editor's result passes the same acceptance as an in-turn dispatch and starts the next turn.
+		releaseBackgroundWorker = true;
+		await message(ui, 'hub-durable-result', 'operator-saw-agent-result');
+		const delivered = JSON.stringify((hostCalls().at(-1)!.messages as { role: string }[]).filter(item => item.role === 'user').at(-1));
+		assert.match(delivered, /\[Agent result: editor \(run [0-9a-f]{8}\)/);
+		assert.match(delivered, /changed_files: marker\.ts/);
+		assert.equal(readFileSync(join(cwd, artifact), 'utf8'), 'UPDATED');
+		assert.equal(readFileSync(join(cwd, 'safe.txt'), 'utf8'), 'SAFE-SOURCE-FIXTURE', 'the out-of-scope write stayed refused');
+		assert.equal(dispatchRecords().length, 1);
+		// With no agent changing files, the operator's shell is its own again.
+		await ui.rpc('prompt', { message: 'Write after the editor has finished.' });
+		await message(ui, 'hub-durable-result', 'operator-wrote-after');
+		assert.equal(readFileSync(join(cwd, 'after.txt'), 'utf8'), 'AFTER', toolTexts(hostCalls().at(-1)!).slice(0, 1500));
+		return;
+	}
+	if (crash === 'stop-background') {
+		const ui = open('--hub-backend', 'durable');
+		await message(ui, 'hub-durable-session');
+		await ui.rpc('prompt', { message: 'Dispatch a local reviewer to review safe.txt.' });
+		await message(ui, 'hub-durable-result', 'operator-saw-dispatch-tool-return');
+		const before = hostCalls().length;
+		await ui.rpc('prompt', { message: '/hub-stop reviewer' });
+		await message(ui, 'hub-durable-notice', 'Stopping reviewer; its process is being closed.');
+		await message(ui, 'hub-durable-notice', 'reviewer stopped.');
+		await delay(1500);
+		assert.equal(hostCalls().length, before, 'a stopped agent does not start an operator turn');
+		assert.equal(dispatchRecords().filter(path => JSON.parse(readFileSync(path, 'utf8')).specialistResult).length, 0, 'the stopped run returned no result');
+		// The stop is recorded as the human's, so the same agent can be dispatched again at once.
+		releaseBackgroundWorker = true;
+		await ui.rpc('prompt', { message: 'Dispatch the reviewer again.' });
+		await message(ui, 'hub-durable-result', 'operator-saw-second-handle');
+		const second = toolTexts(hostCalls().at(-1)!);
+		assert.match(second, /Started reviewer in the background \(run [0-9a-f]{8}\)/, second.slice(0, 2000));
+		assert.match(second, /The human stopped this agent\. Its work is unfinished/, 'the operator learns of the stop with its next call');
+		await message(ui, 'hub-durable-result', 'operator-saw-agent-result');
+		const delivered = JSON.stringify((hostCalls().at(-1)!.messages as { role: string }[]).filter(item => item.role === 'user').at(-1));
+		assert.match(delivered, /cited the guarded marker read/);
+		assert.equal(dispatchRecords().filter(path => JSON.parse(readFileSync(path, 'utf8')).specialistResult).length, 1);
 		return;
 	}
 	if (backgroundProbe) {

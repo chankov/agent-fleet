@@ -39,6 +39,12 @@ test('A1: Damage Control refuses a native reviewer\'s protected read without set
 test('A1: a background reviewer leaves the operator free and its result starts the next turn', { timeout: 120_000 }, async t => {
 	await exercise(t, false, 'a1-background');
 });
+test('a background editor holds the operator\'s shell and writes until its result arrives', { timeout: 150_000 }, async t => {
+	await exercise(t, false, 'editor-background');
+});
+test('a stopped background agent wakes nobody and can be dispatched again', { timeout: 150_000 }, async t => {
+	await exercise(t, false, 'stop-background');
+});
 
 test('A1: Durable UI slash restart reruns the native reviewer without a Hub turn', { timeout: 110_000 }, async t => {
 	await exercise(t, false, 'a1-command-restart');
