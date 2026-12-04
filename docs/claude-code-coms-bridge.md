@@ -6,7 +6,11 @@ Code itself asks pi peers questions mid-task via `coms-cli`. Requires a running
 [herdr](https://herdr.dev) server (the bridge drives the Claude pane through herdr's
 socket API).
 
-Hub dispatches to the `reviewer` role (including parallel instances such as `reviewer--p2`) opt into review protocol v1. Progress does not complete the request. On both Claude and Pi peers, put prose inside the report, not before or after the frame (embedded examples are not final). To finish, return a standalone JSON object, optionally enclosed in a single JSON code fence, with the original `msg_id`, `phase: "final"`, `verdict: "APPROVE"` or `"REJECT"`, and a nonempty `report` string. If the wait times out, use `coms_get` or `coms_await` with that same ID; do not send a second review request. Ordinary messages still accept a plain-text reply.
+Hub dispatches to the `reviewer` role (including parallel instances such as `reviewer--p2`) opt into review protocol v1. Progress does not complete the request. On both Claude and Pi peers, put prose inside the report, not before or after the frame (embedded examples are not final). To finish, return a standalone JSON object, optionally enclosed in a single JSON code fence, with the original `msg_id`, `phase: "final"`, `verdict: "APPROVE"` or `"REJECT"`, and a nonempty `report` string. If the wait times out, use `coms_get` or `coms_await` with that same ID; do not send a second review request.
+
+A reviewer told to end its reply with a fenced `review-findings` block puts that block at the end of `report`. A reply that still has an opening paragraph before the final frame, or `review-findings` blocks after it, is accepted when the frame stands in its own paragraph and is the only final frame for the message; the surrounding text is moved into `report`. A pane capture stays strict.
+
+The Claude bridge keeps watching a submitted turn when one read of the pane fails or times out, and tries again on the next poll. When the turn has ended and its exact reply (from the Stop hook or Claude Code's transcript, tied to the request by the completion marker) is not a final frame, the bridge answers the sender with an error that carries the reply as written, instead of leaving the request pending. Ordinary messages still accept a plain-text reply.
 
 When a Pi reviewer ends a turn with an incomplete frame, the receiving peer requests the final frame once on the same message ID. The follow-up respects the normal queue pause. A second incomplete reply ends the review with an error and releases the next queued request.
 

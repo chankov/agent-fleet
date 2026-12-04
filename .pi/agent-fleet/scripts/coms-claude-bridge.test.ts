@@ -183,3 +183,57 @@ test('a finished turn that this submission started completes the request even wh
  f.d.readTranscript = async () => f.stats().now < 3000 ? { prompt: f.stats().prompt, reply: null } : { prompt: f.stats().prompt, reply: 'A joke without the marker.' };
  assert.equal(await driveClaude(f.env, f.d), 'A joke without the marker.');
 });
+
+// The shape a Claude Code peer really sent: an opening sentence, the final frame, the findings
+// block the reviewer brief asks for, then the completion marker.
+const surroundedReview = (id: string) => [
+ 'I am the Claude Code peer. I could only finish part of this assignment.',
+ '',
+ JSON.stringify({ msg_id: id, phase: 'final', verdict: 'REJECT', report: 'No shell tool, so the commit could not be inspected.' }),
+ '',
+ '```review-findings',
+ '{"statuses": [], "findings": [{"kind": "nonblocking", "location": "README.md:1", "summary": "Only part was done."}]}',
+ '```',
+].join('\n');
+test('a final frame with prose before it and a findings block after it is one accepted review', async () => {
+ const { parseReview } = await import('../../harnesses/lib/coms-review.ts');
+ const parsed = parseReview(surroundedReview('current'), 'current');
+ assert.equal(parsed.reason, undefined);
+ assert.match(parsed.report!, /^I am the Claude Code peer[\s\S]*No shell tool[\s\S]*\n```review-findings\n\{[\s\S]*\}\n```\nVerdict: REJECT$/);
+ // The receiver parses the wire again and must get the same review, findings included.
+ assert.equal(parseReview(parsed.wire, 'current').report, parsed.report);
+ const progress = JSON.stringify({ msg_id: 'current', phase: 'progress' });
+ assert.equal(parseReview(`${progress}\n\n${surroundedReview('current')}`, 'current').report, parsed.report, 'an earlier progress update is not prose');
+ for (const refused of [
+  surroundedReview('foreign'),
+  `${surroundedReview('current')}\n\nAnd one more thought.`,
+  `${surroundedReview('current')}\n\n${JSON.stringify({ msg_id: 'current', phase: 'final', verdict: 'APPROVE', report: 'second' })}`,
+  `Example only:\n${JSON.stringify({ msg_id: 'current', phase: 'final', verdict: 'APPROVE', report: 'x' })}`,
+ ]) assert.ok(parseReview(refused, 'current').reason, refused.slice(-60));
+ assert.equal(parseReview(surroundedReview('current'), 'current', true).reason, 'unparseable', 'a pane capture stays strict');
+});
+test('a failed pane read is retried instead of abandoning the submitted turn', async () => {
+ const f = fixture('valid'); let reads = 0;
+ const read = f.d.readPane; f.d.readPane = async () => { if (reads++ < 2) throw new Error('herdr: timeout after 5000ms waiting for pane.read'); return read(); };
+ await f.run();
+ assert.equal(f.sent.length, 1); assert.equal(f.sent[0].error, null); assert.equal(f.sent[0].response, 'Actual reply\nsecond line');
+ assert.equal(f.logs.filter(line => /could not read the pane/.test(line)).length, 1);
+});
+test('a finished review turn that is not a final frame reaches the sender as an error with the reply', async () => {
+ const f = fixture('echo'); f.env.review_protocol = 'v1'; f.env.delivery_binding = 'receipt:x';
+ let marker = '';
+ const send = f.d.sendText; f.d.sendText = async text => { marker = text.match(/<<COMS_DONE:[^>]+>>/)![0]; return send(text); };
+ f.d.readTranscript = async () => ({ prompt: '', reply: `I could not review this: no shell.\n\n${marker}` });
+ await f.run();
+ assert.equal(f.sent.length, 1); assert.equal(f.sent[0].response, null);
+ assert.match(f.sent[0].error, /not a final review frame \(unparseable\)[\s\S]*I could not review this: no shell\./);
+ assert.ok(f.stats().now < REPLY_TIMEOUT_HARD_CAP_MS, 'the sender is told as soon as the turn ends');
+});
+test('the surrounded review of a finished transcript turn completes the request', async () => {
+ const f = fixture('echo'); f.env.review_protocol = 'v1'; f.env.delivery_binding = 'receipt:x';
+ let marker = '';
+ const send = f.d.sendText; f.d.sendText = async text => { marker = text.match(/<<COMS_DONE:[^>]+>>/)![0]; return send(text); };
+ f.d.readTranscript = async () => ({ prompt: '', reply: `${surroundedReview('current')}\n\n${marker}` });
+ const wire = await driveClaude(f.env, f.d);
+ assert.match(JSON.parse(wire).report, /review-findings/);
+});

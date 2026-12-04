@@ -591,6 +591,9 @@ export function recoverClaudeDelivery(records:ReturnType<typeof deliveryJournal>
 }
 
 class AmbiguousReviewWrapError extends Error {}
+/** Claude finished the turn, and its exact reply is not a final review frame. Waiting cannot change it. */
+class ReviewFormatError extends Error {}
+const RAW_REPLY_LIMIT = 6000;
 
 export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Promise<string> {
  const { paneId, replyTimeoutMs, paneStatus } = d;
@@ -638,10 +641,17 @@ export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Pro
 			let pendingLogged = false;
 			let sawWorking = false;
 			let lastReason: string | undefined;
-			function checkReply(text: string, pane = false) {
+			let observeFailureLogged = false;
+			// `exact` is a reply read from the Stop hook or the transcript and tied to this request
+			// by its completion marker: the turn is over and this text is all there will be.
+			function checkReply(text: string, pane = false, exact = false) {
 				if (env.review_protocol !== "v1") return text;
 				const frame = parseReview(text, env.msg_id, pane);
 				if (frame.wire) return frame.wire;
+				if (exact) {
+					const raw = text.length > RAW_REPLY_LIMIT ? `${text.slice(0, RAW_REPLY_LIMIT)}\n[truncated: ${text.length - RAW_REPLY_LIMIT} more characters]` : text;
+					throw new ReviewFormatError(`Claude Code finished its turn, but the reply is not a final review frame (${frame.reason}). Its reply follows as written; it is not an accepted review.\n\n${raw}`);
+				}
 				if (frame.reason !== lastReason) d.log?.(`Review ${env.msg_id} remains pending (${frame.reason}); expected a standalone final frame`);
 				lastReason = frame.reason;
 			}
@@ -665,7 +675,7 @@ export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Pro
 								const lines = text.trimEnd().split(/\r?\n/);
 								text = lines.pop() === completionSentinel(markerId) ? lines.join("\n").trimEnd() : "";
 							}
-							const result = text ? checkReply(text) : undefined;
+							const result = text ? checkReply(text, false, taggedHook) : undefined;
 							if (result !== undefined) return result;
 						}
 					}
@@ -680,14 +690,22 @@ export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Pro
 					// The marker proves the reply. So does a turn that this very submission started (its
 					// boundary is in the prompt) and that has ended: Claude then just left the marker out,
 					// and waiting for it would hold every later message to this pane.
-					const body = lines.at(-1) === completionSentinel(markerId) ? lines.slice(0, -1).join("\n").trimEnd()
+					const marked = lines.at(-1) === completionSentinel(markerId);
+					const body = marked ? lines.slice(0, -1).join("\n").trimEnd()
 						: turn?.prompt.includes(requestBoundary) ? lines.join("\n").trimEnd() : "";
-					const result = body ? checkReply(body) : undefined;
+					const result = body ? checkReply(body, false, marked) : undefined;
 					if (result !== undefined) return result;
 				}
 				// fallback: turn ended without a hook record → scrape the sentinel
 				if (sentinelMode && sawWorking && (status === "done" || status === "idle")) {
-					const text = await d.readPane();
+					// One slow or failed read of the pane proves nothing about the turn; the next poll tries again.
+					let text: string;
+					try { text = await d.readPane(); }
+					catch (error) {
+						if (!observeFailureLogged) d.log?.(`coms-claude-bridge: ${env.msg_id} could not read the pane (${error}); retrying until the deadline`);
+						observeFailureLogged = true;
+						continue;
+					}
 					const reply = env.review_protocol === "v1"
 						? extractPaneReview(text, markerId, requestBoundary)
 						: extractSentinelReply(text, markerId, requestBoundary);
@@ -702,7 +720,7 @@ export async function driveClaude(env: PromptEnvelope, d: ClaudeDrivePorts): Pro
 				}
 			}
 		} catch (error) {
-			if (error instanceof AmbiguousReviewWrapError) throw error;
+			if (error instanceof AmbiguousReviewWrapError || error instanceof ReviewFormatError) throw error;
 			// After submission a pane/transport error cannot prove that Claude stopped.
 			throw new ReplyPendingError(`could not observe completion of the submitted turn: ${error}`);
 		}

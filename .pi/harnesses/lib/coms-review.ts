@@ -1,11 +1,44 @@
 /** A review frame describes delivery, never authorization. Ordinary replies bypass this codec. */
 export function reviewInstructions(id: string): string {
-	return `\nReview protocol v1: make each update a standalone JSON object. Use msg_id ${JSON.stringify(id)} and phase "progress" for interim updates. Only when finished, use phase "final", verdict "APPROVE" or "REJECT", and report containing your complete review as a JSON string. Put all prose inside report. Only a final frame should be followed by a completion marker if requested.`;
+	return `\nReview protocol v1: make each update a standalone JSON object. Use msg_id ${JSON.stringify(id)} and phase "progress" for interim updates. Only when finished, use phase "final", verdict "APPROVE" or "REJECT", and report containing your complete review as a JSON string. Put all prose inside report. A findings list the task asks you to end with (a fenced review-findings block) goes at the end of report too, not after the object. Only a final frame should be followed by a completion marker if requested.`;
 }
 
 type ReviewFrame = { wire: string; report: string; reason?: never } | { reason: 'wrong_id' | 'non_final' | 'unparseable' | 'ambiguous_wrap'; wire?: never; report?: never };
 
 export function parseReview(value: unknown, id: string, pane = false): ReviewFrame {
+	const strict = parseStrictReview(value, id, pane);
+	if (strict.reason !== 'unparseable' || pane || typeof value !== 'string') return strict;
+	return parseSurroundedReview(value, id) ?? strict;
+}
+
+/**
+ * A reviewer told both to answer with one JSON object and to end its reply with a
+ * findings block does both: prose, the final frame, then the fenced list. The
+ * verdict is real, so accept it when exactly one paragraph is a frame for this
+ * msg_id and nothing but findings blocks follows it. The surrounding text moves
+ * into report, so the receiver gets one canonical frame.
+ */
+function parseSurroundedReview(value: string, id: string): ReviewFrame | undefined {
+	const lines = value.trim().split(/\r?\n/);
+	if (lines.at(-1)?.trim().startsWith('<<COMS_DONE:')) lines.pop();
+	const blocks = lines.join('\n').trim().split(/\n[ \t]*\n/).map(block => block.trim()).filter(Boolean);
+	// Earlier progress updates of the same turn may precede the final frame; they are not prose.
+	const frames = blocks.flatMap((block, index) => {
+		if (!block.startsWith('{')) return [];
+		try { const frame = JSON.parse(block); return frame?.msg_id === id ? [{ index, final: frame.phase !== 'progress' }] : []; } catch { return []; }
+	});
+	if (frames.filter(frame => frame.final).length !== 1 || !frames.at(-1)!.final) return undefined;
+	const at = frames.at(-1)!.index, progress = new Set(frames.slice(0, -1).map(frame => frame.index));
+	const parsed = parseStrictReview(blocks[at], id, false);
+	if (parsed.reason) return parsed.reason === 'unparseable' ? undefined : parsed;
+	const after = blocks.slice(at + 1);
+	if (after.some(block => !/^```review-findings[ \t]*\n[\s\S]*\n```$/.test(block))) return undefined;
+	const frame = JSON.parse(blocks[at]);
+	const report = [...blocks.slice(0, at).filter((_, index) => !progress.has(index)), frame.report, ...after].join('\n\n');
+	return { wire: JSON.stringify({ ...frame, report }), report: `${report}\nVerdict: ${frame.verdict}` };
+}
+
+function parseStrictReview(value: unknown, id: string, pane = false): ReviewFrame {
 	if (typeof value !== 'string') return { reason: 'unparseable' } as const;
 	let text = value.trim();
 	const marker = `<<COMS_DONE:${id}>>`;
@@ -20,7 +53,7 @@ export function parseReview(value: unknown, id: string, pane = false): ReviewFra
 		while (start < rows.length - 1) {
 			try {
 				const previous = JSON.parse(rows[start]);
-				if (previous?.phase !== 'progress' || parseReview(rows[start], id).reason !== 'non_final') break;
+				if (previous?.phase !== 'progress' || parseStrictReview(rows[start], id).reason !== 'non_final') break;
 			} catch { break; }
 			start++;
 		}
