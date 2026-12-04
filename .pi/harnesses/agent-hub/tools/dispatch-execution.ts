@@ -219,10 +219,13 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
   return refusal(d,agent,task,"worktree_review_refused","This checkpoint belongs to "+registeredTarget.checkout+". Dispatch its review with that worktree.");
  if(reviewTarget && s.getProcessState?.()?.changedFiles.length && registeredTarget?.targetId!==reviewTarget.targetId)
   return refusal(d,agent,task,"worktree_review_refused","Registered task changes belong to another checkout. Open a separate checkpoint task in this Hub.");
+ // The checkpoint modes bind a verdict to a revision and have strict preconditions. A request
+ // that only wants commits read does not need them: a reviewer reads commits with git.
+ const plainCommitReview=" To have commits read and reviewed without a checkpoint verdict, dispatch the reviewer without review_mode, review_base or review_head and name the commits in the task; it reads them with git in its read-only shell.";
  const privateMode = params.review_mode === 'private-config-current-state';
  const operatorMode = params.review_mode === 'operator-current-state';
- if(params.review_head!==undefined && (!params.review_base || !operatorMode))return refusal(d,agent,task,"operator_state_preflight_failed","review_head requires a committed current-state review.");
- if(params.review_base!==undefined && !operatorMode)return refusal(d,agent,task,"operator_state_preflight_failed","review_base requires operator-current-state mode.");
+ if(params.review_head!==undefined && (!params.review_base || !operatorMode))return refusal(d,agent,task,"operator_state_preflight_failed","review_head requires a committed current-state review (review_mode operator-current-state with review_base)."+plainCommitReview);
+ if(params.review_base!==undefined && !operatorMode)return refusal(d,agent,task,"operator_state_preflight_failed","review_base requires operator-current-state mode."+plainCommitReview);
  const runChecks = params.review_mode === "run-checks";
  if (!privateMode && (params.private_config_files !== undefined || params.verifier_sources !== undefined)) return refusal(d,agent,task,'private_config_preflight_failed','Private declarations require explicit private-config-current-state mode.');
  if (privateMode) {
@@ -290,7 +293,7 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
   }catch(e){
    const code=e instanceof Error&&/^operator_state_[a-z_]+$/.test(e.message)?e.message:'operator_state_scope_unavailable';
    const diagnostic=e instanceof OperatorScopeObservationError ? e.diagnostic : code==='operator_state_scope_unavailable' ? unknownOperatorScope() : undefined;
-   return refusal(d,agent,task,'operator_state_preflight_failed',code,undefined,diagnostic);
+   return refusal(d,agent,task,'operator_state_preflight_failed',code==='operator_state_dirty_commit_target'?code+': tracked files have uncommitted changes, and a committed checkpoint review binds its verdict to the committed tree. Commit or stash them first.'+plainCommitReview:code,undefined,diagnostic);
   }
  }
 	// One pre-run snapshot is both the revision baseline and a writable run's delta base.

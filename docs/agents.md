@@ -22,7 +22,9 @@ practices.
 
 - The role ceiling comes from code. A role file can change the prompt and the
   model, never the tools, the read-only status or the kind.
-- A reviewer gets `bash` in active-check modes. With `review_mode: "run-checks"`,
+- A reviewer gets `bash` only inside the write-denying sandbox. In an ordinary review it is for
+  reading (git history and diffs); the brief forbids commands that change anything and the
+  sandbox refuses writes to the source tree. Active-check modes run checks with it. With `review_mode: "run-checks"`,
   Fleet runs exact declared checks in a separate offline container and requires
   successful independent runtime evidence to close the task's review.
   [Configure the reviewer runner](../.pi/harnesses/agent-hub/README.md#independent-runtime-review).
@@ -33,7 +35,7 @@ practices.
 
 ### Local Durable worker permissions
 
-Every role runs on the native runtime: the researcher with `read`, `grep`, `find` and `ls`; the reviewer with its read-only catalog, plus `bash` for `review_mode: "run-checks"`; the editor with its full catalog. Damage Control guards every call. Durable adds the assignment ledger and the bound operation: if the Hub stops while a subagent runs, the outcome is reported as unknown and the run is never started again automatically, and `/af-recover continue` refuses to continue it. Peers and standalone workflow scripts have their own execution paths.
+Every role runs on the native runtime: the researcher with `read`, `grep`, `find` and `ls`; the reviewer with its read-only catalog, plus `bash` inside the write-denying sandbox (for reading history and diffs with git in any review, and for running checks with `review_mode: "run-checks"`; when the sandbox is unavailable an ordinary review runs without a shell and says so); the editor with its full catalog. Damage Control guards every call. Durable adds the assignment ledger and the bound operation: if the Hub stops while a subagent runs, the outcome is reported as unknown and the run is never started again automatically, and `/af-recover continue` refuses to continue it. Peers and standalone workflow scripts have their own execution paths.
 
 A pasted clipboard image reaches the operator as an image, and a copy is kept in the session artifacts under `clipboard/`. The operator can name that file in a subagent's task; subagents read it with `read`.
 

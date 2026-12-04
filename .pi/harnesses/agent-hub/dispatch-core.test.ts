@@ -248,7 +248,13 @@ test("the reviewer role launches with inspection tools, runs checks only in the 
 	assert.equal(audit.exitCode, 0, audit.output);
 	assert.equal(comsCalls, 0, "an unenforced peer never receives read-only work");
 	assert.ok(notices.some(text => /does not declare enforced read-only tools/.test(text)), "the native fallback is announced");
-	assert.deepEqual(launches[0].tools.split(","), ["read", "grep", "find", "ls", "submit_result"]);
+	// Ordinary inspection keeps the reviewer's shell too, for git history and diffs, but only
+	// inside the write-denying sandbox and behind the stage guard.
+	assert.deepEqual(launches[0].tools.split(","), ["read", "grep", "find", "ls", "submit_result", "bash"]);
+	assert.equal(launches[0].writeIsolation?.enabled, true, "an inspection shell never runs unsandboxed");
+	assert.deepEqual(launches[0].writeIsolation?.allowlist, [], "an inspection has no write grant");
+	assert.equal(launches[0].env?.AGENT_FLEET_INSPECTION_SHELL, "1");
+	assert.match((launches[0] as any).systemPrompt, /bash inside a sandbox that denies every write[\s\S]*Never run a command that changes files/);
 	assert.equal(launches[0].resume, false);
 	assert.ok(launches[0].extensions.some(path => path.endsWith("/task-triage-stage-guard.ts")));
 	assert.ok(!launches[0].extensions.some(path => /must-not-load|runtime-test-check|filesystem-tool/.test(path)));
@@ -290,6 +296,14 @@ test("the reviewer role launches with inspection tools, runs checks only in the 
 	}
 	assert.equal(comsCalls, 2);
 	assert.equal(launches.length, 3);
+});
+
+test("the stage guard lets bash through only when the Hub granted the sandboxed inspection shell", async () => {
+	const { stageProducerToolGate } = await import("./task-triage-stage-guard.ts");
+	assert.equal(stageProducerToolGate("bash", false) === null, false);
+	assert.equal(stageProducerToolGate("bash", true), null);
+	for (const tool of ["write", "edit", "delegate"]) assert.ok(stageProducerToolGate(tool, true), `${tool} stays refused`);
+	assert.equal(stageProducerToolGate("read", false), null);
 });
 
 test("self-review is decided before start: an auto route takes a native reviewer, an explicit or required coms route is refused, another peer runs", async () => {

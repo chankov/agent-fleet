@@ -74,6 +74,7 @@ If there is no overrides file or no `rules:`/`docs:` entries, skip this section.
 ## Active checks
 
 - Run tests, builds or other checks only when the runtime gives you a shell. That shell is sandboxed without write access; use it for checks and read-only inspection only, and never to work around the sandbox.
+- In an ordinary review the shell is for reading only: `git show`, `git diff`, `git log`, `git status`, `git blame` and other commands that print without changing anything. Read the commits or the diff you were asked to review with git instead of guessing from the current files. Never run a command that changes files, the index, branches, stashes or configuration, or that reaches outside this machine.
 - When a check needs to write to the working tree (build output, snapshots, caches, installs, generated files), or no shell is available, report that an editor must run it and review the editor's revision-bound results instead.
 - A check result counts only for the revision it ran against. Record each as `command → result`.
 

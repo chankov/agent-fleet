@@ -40,8 +40,8 @@ import type { NativeDispatchResult, NativeRunBase, PreparedNativeRun } from "./d
 import { bindResume, type TaskResumeInput } from "./task-resume-contract.ts";
 import { OPERATOR_REVIEW_BUILD_TEMP, OPERATOR_REVIEW_TEMP, confineNativeChild, type WriteIsolationRequest } from "./write-isolation.ts";
 import { effectiveProcessStage } from "./process-obligations.ts";
-import { stageProducerTools } from "./task-triage-stage-guard.ts";
 import { ACTIVE_CHECK_SANDBOX_REFUSAL, dispatchAccess, isInspectionAccess } from "./dispatch-access.ts";
+import { STAGE_GUARD_SHELL_ENV, stageProducerTools } from "./task-triage-stage-guard.ts";
 import { retryAdmitted } from "./goal-retry.ts";
 
 export function sessionObserverAssignment(config: ProactiveConfig | null | undefined, personaKey: string, assignment: Omit<ObserverAssignment, "config">): ObserverAssignment | undefined {
@@ -252,7 +252,7 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 		});
 	state.specialistManifest = manifest;
 	const assignedEvidenceFile = activeCheck ? safePathWithin(base.sessionDir, "artifacts", "evidence", `${agentKey}-${base.dispatchId}.md`) : undefined;
-	const replacementSystemPrompt = nativeSpecialistSystemPrompt({ manifest, userLanguage: deps.getUserLanguage(), agentKey, runNumber, artifactRoot: safePathWithin(base.sessionDir, "artifacts"), dispatchId: base.dispatchId, assignedEvidenceFile })
+	let replacementSystemPrompt = nativeSpecialistSystemPrompt({ manifest, userLanguage: deps.getUserLanguage(), agentKey, runNumber, artifactRoot: safePathWithin(base.sessionDir, "artifacts"), dispatchId: base.dispatchId, assignedEvidenceFile })
 		+ (stageConfirmation ? "\n\nActive exact-action confirmation: this stage run has inspection tools only. Return the full plan/review in your final response; the Hub saves that response as the stage artifact. Do not use bash, write, edit, delegate or remote execution. No stage result authorizes a later effect."
 			: inspection ? "\n\nRead-only dispatch. Inspect the supplied scope and evidence with the available tools. Return your findings through submit_result. Report checks you could not run as unverified."
 			: isolatedReview ? "\n\nRead-only independent runtime review. Run every exact declared verification command sequentially using bash. Fleet starts each one in a separate offline container. Use read, grep, find and ls to inspect files. Report any check that did not run. Return your verdict and findings through submit_result."
@@ -274,7 +274,13 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
  let runPrompt = deps.appendDeclaredScope(deps.appendInputArtifacts(task, inputArtifacts), scopeGlobs) + "\n\n" + SPECIALIST_RESULT_INSTRUCTION;
 	let writeIsolation: WriteIsolationRequest | undefined;
 	let writeIsolationPolicy;
-	if (assist['write-isolation'] || activeCheck) {
+	// A read-only role whose ceiling declares a shell (the reviewer) gets it for ordinary
+	// inspection too, so it can read history and diffs with git. The shell exists only inside
+	// the write-denying sandbox; without the sandbox the run stays on the read tools and says so.
+	// Under exact-action confirmation a stage producer keeps no shell (task-triage-stage-guard).
+	const inspectionShell = inspection && !stageConfirmation && admittedReadOnly === true && String(admittedTools ?? "").split(",").some(tool => tool.trim() === "bash");
+	let shellGranted = false;
+	if (assist['write-isolation'] || activeCheck || inspectionShell) {
 		const artifactRoot = safePathWithin(base.sessionDir, "artifacts");
 		const tempRoot = safePathWithin(base.evidenceDir, "runtime-tmp");
 		mkdirSync(artifactRoot, { recursive: true, mode: 0o700 });
@@ -293,12 +299,24 @@ export async function prepareNativeRun(base: NativeRunBase, _resumeRequested: bo
 			...piStateGrants(ctx.cwd || process.cwd()),
 		};
 		writeIsolationPolicy = confineNativeChild(writeIsolation);
-		if (!writeIsolationPolicy.applied) return base.finishRun(`Write isolation refused: ${writeIsolationPolicy.reason ?? "native backend unavailable"}. No unsandboxed child was started.${activeCheck ? ` ${ACTIVE_CHECK_SANDBOX_REFUSAL}` : ""}`, 1);
-		writeIsolation.backend = writeIsolationPolicy.mechanism;
-		writeIsolation.backendPath = writeIsolationPolicy.command;
-		const childTemp = writeIsolation.privateSharedMemory ? OPERATOR_REVIEW_TEMP : tempRoot;
-		if (writeIsolation.privateSharedMemory) delegateEnv = { ...delegateEnv, AGENT_FLEET_TEST_BUILD_TEMP: OPERATOR_REVIEW_BUILD_TEMP };
-		delegateEnv = { ...delegateEnv, TMPDIR: childTemp, TMP: childTemp, TEMP: childTemp, ...(isolatedReview || operatorCargoIsolation ? { [REVIEW_TEST_TEMP_ENV]: tempRoot } : {}), ...(cargoTarget ? { CARGO_TARGET_DIR: cargoTarget } : {}) };
+		if (!writeIsolationPolicy.applied && inspectionShell && !assist['write-isolation']) { writeIsolation = undefined; writeIsolationPolicy = undefined; }
+		else if (!writeIsolationPolicy.applied) return base.finishRun(`Write isolation refused: ${writeIsolationPolicy.reason ?? "native backend unavailable"}. No unsandboxed child was started.${activeCheck ? ` ${ACTIVE_CHECK_SANDBOX_REFUSAL}` : ""}`, 1);
+		if (writeIsolation && writeIsolationPolicy) {
+			writeIsolation.backend = writeIsolationPolicy.mechanism;
+			writeIsolation.backendPath = writeIsolationPolicy.command;
+			const childTemp = writeIsolation.privateSharedMemory ? OPERATOR_REVIEW_TEMP : tempRoot;
+			if (writeIsolation.privateSharedMemory) delegateEnv = { ...delegateEnv, AGENT_FLEET_TEST_BUILD_TEMP: OPERATOR_REVIEW_BUILD_TEMP };
+			delegateEnv = { ...delegateEnv, TMPDIR: childTemp, TMP: childTemp, TEMP: childTemp, ...(isolatedReview || operatorCargoIsolation ? { [REVIEW_TEST_TEMP_ENV]: tempRoot } : {}), ...(cargoTarget ? { CARGO_TARGET_DIR: cargoTarget } : {}) };
+			shellGranted = inspectionShell;
+		}
+	}
+	// Explicit for every guarded child, so an inherited value can never open the shell.
+	if (stageConfirmation || inspection) delegateEnv = { ...delegateEnv, [STAGE_GUARD_SHELL_ENV]: shellGranted ? "1" : "0" };
+	if (inspectionShell) {
+		if (shellGranted) effectiveTools = [...new Set([...effectiveTools.split(",").filter(Boolean), "bash"])].join(",");
+		replacementSystemPrompt += shellGranted
+			? "\n\nYou have bash inside a sandbox that denies every write to the source tree. Use it only to read: git show, git diff, git log, git status, git blame, and commands that print without changing anything. Never run a command that changes files, the index, branches, stashes, configuration or anything outside this machine. A check that has to write (a build, a test run that creates files, an install) is not yours here: report it as unverified and say so."
+			: "\n\nNo shell in this run: the write-denying sandbox is unavailable on this machine, so bash was withheld. Report anything that needs git or a command as unverified and say why.";
 	}
 	if (base.activeProfileSnapshot) delegateEnv = { ...delegateEnv, [PROFILE_ENV]: JSON.stringify(base.activeProfileSnapshot) };
 
