@@ -116,7 +116,8 @@ function intentFor(text: string): Record<Exclude<CapabilityPack, "core">, boolea
 		// enforced independently by the dispatch task contract.
 		verification: matches(normalized, /\b(verification|verify|acceptance\s+(?:criteria|gate|work)|assertions?|parity)\b/)
 			|| matches(normalized, /(?:провери|проверка|критери(?:и|ите)\s+за\s+приемане|приемателн(?:и|ите)\s+критерии|верификац)/),
-		peer: matches(normalized, /\b(coms|existing\s+peer|peer\s+(?:message|reply|channel)|message\s+(?:the\s+)?peer)\b/),
+		// "comms" is how the channel is usually spelled and dictated; an external or peer reviewer is one.
+		peer: matches(normalized, /\b(comm?s|existing\s+peer|(?:external|peer)\s+reviewer|peer\s+(?:message|reply|channel)|message\s+(?:the\s+)?peer)\b/),
 		workspace: matches(normalized, /\b(herdr|(?:open|spawn)\s+(?:a\s+)?pane|watcher|notify|notification)\b/),
 		compaction: matches(normalized, /\b(compaction|request_compaction|compact\s+(?:the\s+)?(?:context|conversation|session))\b/),
 	};

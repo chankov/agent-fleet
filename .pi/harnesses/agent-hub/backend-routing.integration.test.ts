@@ -39,7 +39,10 @@ test("confirmation-required stage production routes natively with a restricted c
 
 test("wiring contract: explicit coms refusal precedes native spawn", () => {
 	assert.match(dispatchNativeSource, /route\.backend === "coms-unavailable"/);
-	assert.match(dispatchNativeSource, /explicitComsRefusal\(deps\.displayName\(state\.def\.name\)\)/);
+	assert.match(dispatchNativeSource, /explicitComsRefusal\(deps\.displayName\(state\.def\.name\), route\.peerName, comsProject\(\), readOnlyRole\)/);
+	assert.match(dispatchNativeSource, /const notStarted = async \(text: string\) => \(\{ \.\.\.await run\.finishRun\(text, 1\), lifecycle: \{ launched: false, closeSeen: false \} \}\);/);
+	assert.match(dispatchNativeSource, /route\.backend === "coms-unavailable"\) return notStarted\(/, "a missing peer is an explicit no-launch, not an unknown effect");
+	assert.match(dispatchNativeSource, /if \(!allowNativeFallback\) return notStarted\(profileRefusal\.content\[0\]\.text\);/, "a peer the gates refuse launched nothing either");
 	assert.match(dispatchNativeSource, /const allowNativeFallback = !route\.explicit/);
 	assert.match(dispatchNativeSource, /await deps\.dispatchViaComs\(/);
 	assert.match(dispatchComsSource, /if \(allowNativeFallback\) return null;/);

@@ -40,8 +40,18 @@ const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 /** A guard refused the call; `refusal` is the tool's own model-facing text. */
 export class SubmissionRefusal extends Error {
  readonly refusal: string;
- constructor(refusal: string) { super('Guarded read denied'); this.refusal = refusal; }
+ constructor(refusal: string, message = 'Guarded read denied') { super(message); this.refusal = refusal; }
 }
+// Why a research or dispatch call returned nothing, as the operator reads it. Fixed texts only:
+// an exception's own message never crosses this channel.
+const NOT_CURRENT = 'it was stopped or cancelled, or the Hub session, task or checkout changed';
+/** The call never started. */
+export const requestNotCurrent = (what: string) => `This Durable request is no longer current (${NOT_CURRENT}), so ${what} was not started.`;
+/** The call started and was stopped with its request. */
+export const requestEndedMeanwhile = (what: string) => `This Durable request stopped being current while ${what} worked (${NOT_CURRENT}). It was stopped and its output is not returned.`;
+export const RUN_ALLOWANCE_ENDED = 'The Fleet run allowance of this request ended before the call finished, so its result is not returned.';
+/** A fixed refusal that is also the error's message, for a call that reports its error text. */
+export const refused = (text: string) => new SubmissionRefusal(text, text);
 export function serveSubmissionRead(child: ChildProcess, request: string, read: (path:string, expiresAt:number)=>Promise<string>, lifetime: AbortSignal, research?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal)=>Promise<string>, fleetRunMs?: number, dispatch?: (args:Record<string, unknown>, expiresAt:number, meta:ResearchRequestOwner, signal:AbortSignal, tool:SubmissionDispatchTool)=>Promise<string>, tool?: { names: ReadonlySet<string>; call: SubmissionToolCall; waits?: ReadonlySet<string> }) {
  const researchCap = research && fleetRunMs !== undefined ? researchLeaseMs(fleetRunMs) : undefined;
  let queue = Promise.resolve();
@@ -93,14 +103,14 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
       if (peerCall && Object.keys(args!).some(key => !(peerArguments[m.type as keyof typeof peerArguments] as readonly string[]).includes(key))) throw Error('Unexpected peer tool parameter');
       if (classify && Object.keys(args!).some(key => !['risk', 'reason'].includes(key))) throw Error('Durable classification cannot change task or scope');
       text = dispatchCall ? await dispatch!(args!, expiresAt, meta, signal, m.type) : await research!(args!, expiresAt, meta, signal);
-      if (signal.aborted || Date.now() >= expiresAt) text = undefined;
+      if (signal.aborted || Date.now() >= expiresAt) { text = undefined; if (Date.now() >= expiresAt) refusal = RUN_ALLOWANCE_ENDED; }
      } else text = await read(path, expiresAt);
-    }
+    } else if (researchCall || dispatchCall) refusal = RUN_ALLOWANCE_ENDED;
    } catch (error) {
     // Only a guard's model-facing refusal is returned; no exception details or partial output.
     // Checked by shape: the SDK entry and the Hub load this module through different loaders.
     const text = (error as {refusal?: unknown} | null)?.refusal;
-    if (m.type === 'read' && typeof text === 'string' && text) refusal = text.slice(0, 2000);
+    if (typeof text === 'string' && text) refusal = text.slice(0, 2000);
    }
    if (child.connected && !active.aborted) {
     // Do not retry a possibly settled effect. A failed research reply ends
@@ -110,7 +120,7 @@ export function serveSubmissionRead(child: ChildProcess, request: string, read: 
      const sent = (error?: Error | null) => {
       try { if (error) close(); } finally { resolve(); }
      };
-     try { child.send({type:'receipt',request,id,text}, sent); }
+     try { child.send({type:'receipt',request,id,text,...(refusal ? {refusal} : {})}, sent); }
      catch { sent(Error('Research receipt unavailable')); }
     });
    }
@@ -161,8 +171,8 @@ export function requestSubmissionResearch(request:string, args:Record<string, un
  return new Promise((resolve,reject)=>{
   if (!process.connected || !process.send) return reject(Error('No attached research authority'));
   const id=randomUUID();
-  const end = (text?:string) => { process.off('message', receive);process.off('disconnect', gone); if(typeof text==='string') resolve(text);else reject(Error('Guarded research unavailable')); };
-  const receive=(m:any)=>{if(m?.type==='receipt' && m.id===id && m.request===request) end(m.text);};
+  const end = (text?:string, refusal?:unknown) => { process.off('message', receive);process.off('disconnect', gone); if(typeof text==='string') resolve(text);else reject(Error(typeof refusal==='string' && refusal ? refusal : 'Guarded research unavailable')); };
+  const receive=(m:any)=>{if(m?.type==='receipt' && m.id===id && m.request===request) end(m.text, m.refusal);};
   const gone=()=>end();
   // The attached Fleet UI owns the budget. The model host has no separate timer.
   process.on('message',receive);process.once('disconnect',gone);
@@ -173,8 +183,8 @@ export function requestSubmissionDispatch(request:string, args:Record<string, un
  return new Promise((resolve,reject)=>{
   if (!process.connected || !process.send) return reject(Error('No attached dispatch authority'));
   const id=randomUUID();
-  const end = (text?:string) => { process.off('message', receive);process.off('disconnect', gone); if(typeof text==='string') resolve(text);else reject(Error('Guarded dispatch unavailable')); };
-  const receive=(m:any)=>{if(m?.type==='receipt' && m.id===id && m.request===request) end(m.text);};
+  const end = (text?:string, refusal?:unknown) => { process.off('message', receive);process.off('disconnect', gone); if(typeof text==='string') resolve(text);else reject(Error(typeof refusal==='string' && refusal ? refusal : 'Guarded dispatch unavailable')); };
+  const receive=(m:any)=>{if(m?.type==='receipt' && m.id===id && m.request===request) end(m.text, m.refusal);};
   const gone=()=>end();
   process.on('message',receive);process.once('disconnect',gone);
   process.send({type:tool,id,request,arguments:args,...meta},(error: Error | null)=>{if(error) gone();});

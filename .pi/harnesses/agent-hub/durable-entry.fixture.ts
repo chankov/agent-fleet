@@ -99,7 +99,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		if (worker && (researchBudget || researchCancel || researchJournalLostRunning)) return; // Only the real Fleet deadline or cancellation can stop this worker.
 		const researchOutput = researchBudget ? 'silence_timeout: no activity for' : 'WORKER-FINDING-77';
 		const researchReturns = messages.filter((message: {role: string; content: unknown}) => message.role === 'tool' && JSON.stringify(message.content).includes(researchBudget ? 'silence_timeout' : researchOutput)).length;
-		const researchRefused = (researchJournalLost || researchJournalLostRunning) && messages.some((message: {role: string; content: unknown}) => message.role === 'tool' && JSON.stringify(message.content).includes('Guarded research unavailable'));
+		const researchRefused = (researchJournalLost || researchJournalLostRunning) && messages.some((message: {role: string; content: unknown}) => message.role === 'tool' && /Guarded research unavailable|This Durable request (is no longer current|stopped being current)/.test(JSON.stringify(message.content)));
 		const researchReadBatch = worker && researchProbe && !messages.some((message: { role: string }) => message.role === 'tool') ? {
 			role: 'assistant', tool_calls: [
 				['read', { path: 'safe.txt' }], ['read', { path: 'protected.txt' }], ['ls', { path: '.' }],

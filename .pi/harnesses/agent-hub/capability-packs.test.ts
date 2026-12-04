@@ -40,6 +40,8 @@ const explicitIntentCases: Array<{
 		{ name: "equivalent Bulgarian acceptance request enables verification", input: { userText: "Провери критериите за приемане." }, active: ["core", "fleet", "verification"] },
 		{ name: "explicit ready coms enables peer", input: { userText: "Send this through coms to the existing peer.", comsReady: true }, active: ["core", "fleet", "peer"] },
 		{ name: "unready coms never enables peer", input: { userText: "Send this through coms to the existing peer.", comsReady: false }, active: ["core", "fleet"] },
+		{ name: "the usual 'comms' spelling enables peer", input: { userText: "Ask the comms reviewer for a second opinion.", comsReady: true }, active: ["core", "fleet", "peer"] },
+		{ name: "an external reviewer is a peer", input: { userText: "Have the external reviewer check the docs.", comsReady: true }, active: ["core", "fleet", "peer"] },
 		{ name: "explicit ready pane enables workspace", input: { userText: "Open a Herdr pane for the watcher.", herdrReady: true }, active: ["core", "fleet", "workspace"] },
 		{ name: "unready Herdr never enables workspace", input: { userText: "Open a Herdr pane for the watcher.", herdrReady: false }, active: ["core", "fleet"] },
 		{ name: "explicit compaction enables compaction", input: { userText: "Please compact the conversation." }, active: ["core", "fleet", "compaction"] },

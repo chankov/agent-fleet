@@ -14,7 +14,7 @@ import { getAgentDir, getMarkdownTheme, SessionManager } from "@earendil-works/p
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { cancelPath, reconcilePath, stoppedPath, durableHubStoreAddress, durableState, fleetBinding, findFleetBinding, readFleetPhase, writeFleetPhase, processInstance, reserveCommand, admissionPath, type DurableState, type FleetPhase, type OperatorToolSpec, type HostAdmission, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
-import { serveSubmissionRead, type SubmissionDispatchTool, type SubmissionToolCall } from "./durable-read-channel.ts";
+import { refused, requestEndedMeanwhile, requestNotCurrent, serveSubmissionRead, type SubmissionDispatchTool, type SubmissionToolCall } from "./durable-read-channel.ts";
 import { isLiveSnapshot, renderActivity, liveOperator, liveWaitsForHuman, renderLive } from "./durable-live.ts";
 import type { OperatorView } from "../lib/operator-view.ts";
 import type { ExecutionHistoryStore } from "./ui/history-store.ts";
@@ -93,6 +93,10 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
  const leases = new Set<AbortController>();
  const revoke = () => { for (const lease of leases) lease.abort(); leases.clear(); };
 	let ctx: ExtensionContext | undefined;
+	// Pi hands every event a new context object, so a request compares the session it was admitted
+	// in, never the object: a message typed while an agent works (a steer) must not look like a detach.
+	const sameAttachment = (now: ExtensionContext | undefined, then: ExtensionContext | undefined): boolean =>
+		!!now && !!then && now.sessionManager === then.sessionManager;
 	let dir: string | undefined;
 	let roleSession: Pick<DurableLocalRoleContext, 'agentDirectory' | 'project' | 'hubSession'> | undefined;
 	let timer: NodeJS.Timeout | undefined;
@@ -179,7 +183,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 				cutting = true;
 				const attached = ctx;
 				ctx!.compact({ customInstructions: projectionCut, onError: () => {
-					if (ctx !== attached || pendingProjection !== projection) return;
+					if (!sameAttachment(ctx, attached) || pendingProjection !== projection) return;
 					cutting = false;
 					pendingProjection = undefined;
 					shownHead = projection.head;
@@ -543,7 +547,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		const attached = ctx;
 		const session = roleSession;
 		const instructions = await getInstructions();
-		if (attached !== ctx || dir !== directory) throw Error("Durable Hub attachment changed during admission");
+		if (!sameAttachment(ctx, attached) || dir !== directory) throw Error("Durable Hub attachment changed during admission");
 		const evidenceSessionDir = getEvidenceSessionDir?.();
 		const modelLabel = ctx.model.name || ctx.model.id;
 		const command: HubDurableCommand = {
@@ -632,10 +636,10 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
      const valid = () => {
       const owner = readRecord<{pid:number;instance:string|null}>(join(directory, `${key}.owner.json`));
       const claimed = meta.task as Partial<typeof task> | null;
-      return !!evidenceSessionDir && getEvidenceSessionDir?.()===evidenceSessionDir && Date.now()<expiresAt && !callSignal.aborted && dir===directory && ctx===attached && sameTask(command) && worktreeIdentity(attached.cwd)===command.worktreeIdentity && meta.worktreeIdentity===command.worktreeIdentity && claimed?.taskId===task.taskId && claimed.inputRevision===task.inputRevision && child.pid===meta.ownerPid && owner?.pid===meta.ownerPid && !!owner.instance && owner.instance===processInstance(owner.pid) && !readRecord(cancelPath(directory,key));
+      return !!evidenceSessionDir && getEvidenceSessionDir?.()===evidenceSessionDir && Date.now()<expiresAt && !callSignal.aborted && dir===directory && sameAttachment(ctx, attached) && sameTask(command) && worktreeIdentity(attached.cwd)===command.worktreeIdentity && meta.worktreeIdentity===command.worktreeIdentity && claimed?.taskId===task.taskId && claimed.inputRevision===task.inputRevision && child.pid===meta.ownerPid && owner?.pid===meta.ownerPid && !!owner.instance && owner.instance===processInstance(owner.pid) && !readRecord(cancelPath(directory,key));
      };
      const admit = () => valid() && journalCurrent(false);
-     if (!session || !journal || !evidenceSessionDir || !isAbsolute(evidenceSessionDir) || !valid() || !journalCurrent(true)) throw Error('research binding rejected');
+     if (!session || !journal || !evidenceSessionDir || !isAbsolute(evidenceSessionDir) || !valid() || !journalCurrent(true)) throw refused(requestNotCurrent('the research helper'));
      const binding = new AbortController();
      const refresh = () => { try { if (valid() && journalCurrent(false)) return; } catch { /* Lost live binding. */ } binding.abort(); };
      const watch = setInterval(refresh, 50);
@@ -644,7 +648,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
       const { text, budgetStop } = await withDurableLocalRole({
        ...session, ...task, requestId, cwd: attached.cwd, signal, admit,
       }, { evidenceSessionDir, journalFile: journal }, owner => inRequest(requestId, () => read.research!(args, owner)));
-      if (signal.aborted || !valid() || !journalCurrent(true)) throw Error('research binding rejected');
+      if (signal.aborted || !valid() || !journalCurrent(true)) throw refused(requestEndedMeanwhile('the research helper'));
       if (budgetStop) publishRecord(join(directory, `${key}.research-budget.${budgetStop.dispatchId}.json`), { ...budgetStop, ...task, requestId: command.requestId, worktreeIdentity: command.worktreeIdentity } satisfies SubmissionBudgetStop);
       return steered(text);
      } finally { clearInterval(watch); }
@@ -666,17 +670,17 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
      const valid = () => {
       const owner = readRecord<{pid:number;instance:string|null}>(join(directory, `${key}.owner.json`));
       const claimed = meta.task as Partial<typeof task> | null;
-      return !!evidenceSessionDir && getEvidenceSessionDir?.()===evidenceSessionDir && Date.now()<expiresAt && !callSignal.aborted && dir===directory && ctx===attached && sameTask(command) && worktreeIdentity(attached.cwd)===command.worktreeIdentity && meta.worktreeIdentity===command.worktreeIdentity && claimed?.taskId===task.taskId && claimed.inputRevision===task.inputRevision && child.pid===meta.ownerPid && owner?.pid===meta.ownerPid && !!owner.instance && owner.instance===processInstance(owner.pid) && !readRecord(cancelPath(directory,key));
+      return !!evidenceSessionDir && getEvidenceSessionDir?.()===evidenceSessionDir && Date.now()<expiresAt && !callSignal.aborted && dir===directory && sameAttachment(ctx, attached) && sameTask(command) && worktreeIdentity(attached.cwd)===command.worktreeIdentity && meta.worktreeIdentity===command.worktreeIdentity && claimed?.taskId===task.taskId && claimed.inputRevision===task.inputRevision && child.pid===meta.ownerPid && owner?.pid===meta.ownerPid && !!owner.instance && owner.instance===processInstance(owner.pid) && !readRecord(cancelPath(directory,key));
      };
      const admit = () => valid() && journalCurrent(false);
-     if (!session || !journal || !evidenceSessionDir || !isAbsolute(evidenceSessionDir) || !valid() || !journalCurrent(true)) throw Error('dispatch binding rejected');
+     if (!session || !journal || !evidenceSessionDir || !isAbsolute(evidenceSessionDir) || !valid() || !journalCurrent(true)) throw refused(requestNotCurrent('the agent'));
      const binding = new AbortController();
      const refresh = () => { try { if (valid() && journalCurrent(false)) return; } catch { /* Lost live binding. */ } binding.abort(); };
      const watch = setInterval(refresh, 50);
      try {
       const signal = AbortSignal.any([callSignal, binding.signal]);
       const text = await withDurableLocalRole({ ...session, ...task, requestId, cwd: attached.cwd, signal, admit }, { evidenceSessionDir, journalFile: journal }, owner => inRequest(requestId, () => read.dispatch!(args, owner, tool)));
-      if (signal.aborted || !valid() || !journalCurrent(true)) throw Error('dispatch binding rejected');
+      if (signal.aborted || !valid() || !journalCurrent(true)) throw refused(requestEndedMeanwhile('the agent'));
       return steered(text);
      } finally { clearInterval(watch); }
     }), read.tool && command.operatorTools?.length ? { names: new Set(command.operatorTools.map(tool => tool.name)), waits: DURABLE_WAIT_TOOLS, call: async (name, args, callSignal) => {

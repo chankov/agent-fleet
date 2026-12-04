@@ -190,7 +190,19 @@ test('predecessor disposition requires a correlated private binding and no execu
 	privateDirectory(root);
 	privateDirectory(directory);
 	const store = roleAttemptStorePath(input);
-	assert.equal(inspectDurablePredecessor(input), 'unverified');
+	// A dispatch that ran as a native child never had a Durable worker: nothing to retire, and it may
+	// continue once, under the same once-only successor rule.
+	const native = { ...input, dispatchId: 'native-dispatch' };
+	assert.equal(inspectDurablePredecessor(native), 'absent');
+	assert.equal(prepareDurableContinuation(native, 'latest'), 'absent');
+	assert.deepEqual(readdirSync(directory), [], 'inspection writes nothing');
+	assert.equal(reserveDurableSuccessor(native, 'latest', 'owner-1'), true);
+	assert.equal(reserveDurableSuccessor(native, 'latest', 'owner-2'), false);
+	assert.equal(prepareDurableContinuation(native, 'latest'), 'successor_reserved');
+	assert.equal(prepareDurableContinuation(native, 'later-no-launch'), 'absent');
+	assert.equal(prepareDurableContinuation({ ...native, dispatchId: 'another-native-dispatch' }, 'latest'), 'absent', 'a reservation belongs to one dispatch');
+	for (const name of readdirSync(directory)) rmSync(join(directory, name));
+	assert.equal(inspectDurablePredecessor(input), 'absent');
 	assert.deepEqual(readdirSync(directory), []);
 	bindRoleAttempt(store, original);
 	assert.equal(inspectDurablePredecessor(input), 'bound_not_started');

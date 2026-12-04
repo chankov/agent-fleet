@@ -180,10 +180,13 @@ type DurablePredecessor = Pick<ResearcherReadAttempt, 'agentDirectory' | 'cwd' |
  * and must establish that no live owner can still claim the original attempt.
  * A claimed attempt is never eligible here, even if it has a settled receipt.
  */
-export function inspectDurablePredecessor(input: DurablePredecessor): 'bound_not_started' | 'claimed' | 'retired' | 'unverified' {
+export function inspectDurablePredecessor(input: DurablePredecessor): 'absent' | 'bound_not_started' | 'claimed' | 'retired' | 'unverified' {
 	try {
 		const storeDir = roleAttemptStorePath(input);
-		const info = lstatSync(storeDir);
+		const info = lstatSync(storeDir, { throwIfNoEntry: false });
+		// No Durable worker was ever bound to this dispatch: it ran as a native child, which the
+		// recovery ledger tracks. There is no worker here that could still start, and nothing to retire.
+		if (!info) return 'absent';
 		if (!info.isDirectory() || (info.mode & 0o077) || (process.getuid && info.uid !== process.getuid())) return 'unverified';
 		const marker = readAttemptRecord<AttemptMarker>(markerPath(storeDir));
 		if (!marker || marker.phase !== 'bound' || marker.authority !== false || marker.backend !== 'pi-durable-1.7.0' ||
@@ -218,22 +221,27 @@ export function retireDurablePredecessor(input: DurablePredecessor) {
 	} catch { return 'unverified' as const; }
 }
 
-function successorPath(input: DurablePredecessor, latestAttemptId: string): string {
-	const key = createHash('sha256').update(latestAttemptId).digest('hex');
-	return join(roleAttemptStorePath(input), `successor-${key}.json`);
+// A native predecessor has no role store: its one successor is reserved beside the stores, in the
+// Hub session's own private directory, under the same once-only rule.
+function successorPath(input: DurablePredecessor, latestAttemptId: string, native: boolean): string {
+	const store = roleAttemptStorePath(input);
+	if (!native) return join(store, `successor-${createHash('sha256').update(latestAttemptId).digest('hex')}.json`);
+	return join(dirname(store), `successor-${createHash('sha256').update(`${input.dispatchId}\0${latestAttemptId}`).digest('hex')}.json`);
 }
 
+/** 'retired' and 'absent' may continue: the first has a retired Durable worker, the second never had one. */
 export function prepareDurableContinuation(input: DurablePredecessor, latestAttemptId: string) {
 	const state = retireDurablePredecessor(input);
-	if (state !== 'retired') return state;
+	if (state !== 'retired' && state !== 'absent') return state;
 	try {
-		return lstatSync(successorPath(input, latestAttemptId), { throwIfNoEntry: false }) ? 'successor_reserved' : 'retired';
+		return lstatSync(successorPath(input, latestAttemptId, state === 'absent'), { throwIfNoEntry: false }) ? 'successor_reserved' : state;
 	} catch { return 'unverified'; }
 }
 
 export function reserveDurableSuccessor(input: DurablePredecessor, latestAttemptId: string, requestId: string): boolean {
-	if (inspectDurablePredecessor(input) !== 'retired') return false;
-	try { return publishRecord(successorPath(input, latestAttemptId), { latestAttemptId, requestId }); }
+	const state = inspectDurablePredecessor(input);
+	if (state !== 'retired' && state !== 'absent') return false;
+	try { return publishRecord(successorPath(input, latestAttemptId, state === 'absent'), { latestAttemptId, requestId }); }
 	catch { return false; }
 }
 

@@ -1250,6 +1250,12 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			activeGoalId: () => { const goal = goalStore.current(); return goal?.status === "active" && goal.taskId === noProgress.taskId() ? goal.goalId : null; },
 			fleetInstructionActive: () => !!coms.activeInstructionId(),
 			damageGuardNativeRegistrationReady: () => !processBlock() && damageGuardNativeRegistrationReady(pi),
+			explicitComsPeer: agent => {
+				const peers = comsReady && identity ? peersInScope() : [];
+				const route = resolveDispatchBackend({ agentName: agent, policy: dispatchPolicy, livePeerNames: peers.map(peer => peer.name), requestedBackend: "coms" }) as { backend: string; peerName?: string };
+				const peer = route.backend === "coms" ? peers.find(entry => entry.name.toLowerCase() === String(route.peerName).toLowerCase()) : undefined;
+				return peer ? `${peer.session_id}:${(peer as { read_only?: boolean }).read_only === true ? "read-only" : "writable"}` : null;
+			},
 		},
 		actions: {
 			budget: budgetCtx, artifacts: assertionsArtifactsCtx, hubState: hubStateCtx,
@@ -1341,7 +1347,11 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
     const predecessor = { ...owner, operationId: request.operationId, attemptId: basis.attemptId, dispatchId: basis.dispatchId, role: 'reviewer' as const };
     const disposition = prepareDurableContinuation(predecessor, request.attemptId);
     if (disposition === 'successor_reserved') return refuse('successor_reserved', 'another attachment already reserved this continuation. Inspect the successor before retrying.');
-    if (disposition !== 'retired') return refuse('durable_predecessor_' + disposition, disposition === 'claimed' ? 'the predecessor was already claimed; effects may exist.' : 'the predecessor binding could not be verified.');
+    // 'absent': the original ran as a native child and left no Durable worker. It may continue only when the
+    // runtime saw that process close; after a Hub that went down mid-run the child may still be alive, so
+    // nothing is replayed.
+    if (disposition === 'absent' && !basis.settled) return refuse('durable_predecessor_unsettled', 'the original reviewer ran as a native process whose end was not observed. Inspect it with /af-recover inspect, then abandon the operation or reconcile it.');
+    if (disposition !== 'retired' && disposition !== 'absent') return refuse('durable_predecessor_' + disposition, disposition === 'claimed' ? 'the predecessor was already claimed; effects may exist.' : 'the predecessor binding could not be verified.');
     const lifetime = signal ? AbortSignal.any([signal, owner.signal]) : owner.signal;
     const context = { ...owner, signal: lifetime };
     return runContinuation(id, request, lifetime, onUpdate, ctx, {

@@ -110,6 +110,10 @@ A message with an image attached, and any `/command`, take the ordinary path.
 A cancel that arrives after the answer was already recorded keeps that answer. A held goal pauses
 when its request is cancelled; `/af-goal resume` continues it.
 
+A stop also ends the agents that request started. The Hub records each of them as stopped by you,
+so your next message may dispatch the same agent again without `/af-retry`. A stopped editor
+releases its writer scope once the Hub has seen its process close.
+
 ## When a request is interrupted
 
 Durable never repeats something whose effect it cannot prove. Three cases:
@@ -123,10 +127,19 @@ Durable never repeats something whose effect it cannot prove. Three cases:
   interrupted run without a model request or tool call, records your decision in the model's
   history, and accepts input again. Say in your next message what was already applied. A held
   goal pauses; resume it with `/af-goal resume` after reconciling.
-- **A specialist or researcher was interrupted.** It is never restarted automatically. Its
-  assignment stays unsettled for its task, an editor's writer scope stays reserved, and
-  `/af-recover` shows what is known. Under a confirmed goal, a read-only specialist that the
-  watchdog stopped may be retried once (see [hub-goal.md](hub-goal.md#one-automatic-retry)).
+- **A specialist or researcher was interrupted.** It is never restarted automatically, and
+  `/af-recover` shows what is known. If the Hub did not see its process close (the Hub itself
+  went down, for example), its assignment stays unsettled for its task and an editor's writer
+  scope stays reserved. `/af-recover continue <operationId> <attemptId>` (or `recover_task`)
+  analyses a reviewer whose process the Hub saw end (the watchdog stopped it, or it failed) and,
+  after your confirmation, continues the original review. A reviewer whose end was not observed
+  is not continued.
+  Under a confirmed goal, a read-only specialist that the watchdog stopped may be retried once
+  (see [hub-goal.md](hub-goal.md#one-automatic-retry)).
+
+When a research or dispatch call returns nothing, the operator is told why: the request was no
+longer current (stopped, cancelled, or the session, task or checkout changed), its Fleet run
+allowance ended, or the tool is not available in the Hub window.
 
 ## Continuing a session
 
@@ -183,7 +196,14 @@ Specialists and researchers run on the native runtime, as child Pi processes of 
 Damage Control guards every call. See
 [Local Durable worker permissions](agents.md#local-durable-worker-permissions).
 
-Coms peers work as before. On a Durable Hub:
+Coms peers work as before. Writing `coms` (or `comms`), `external reviewer` or `peer reviewer` in
+your message gives the operator the peer tools. On a Durable Hub:
+
+- `dispatch_agent` with `backend: "coms"` sends one reviewer to the peer its route names
+  (`reviewer: { peer: claude-reviewer }`). If that peer is not in the pool, or is not read-only,
+  nothing starts and the refusal gives the command that starts it, for example
+  `just fleet peer claude-reviewer --read-only --project af` (add `--runner claude-code` for a
+  Claude Code peer). Once the peer is live the same dispatch can be repeated;
 
 - a peer's message to the Hub becomes a request of its own, and the answer goes back to the peer
   when that request ends;

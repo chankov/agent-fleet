@@ -297,6 +297,70 @@ process.disconnect();
     assert.deepEqual(unread.undelivered, ["also cover the empty case"], "the turn made no further call: the message is the next request");
 });
 
+test("a message typed while an agent works does not stop the agent: Pi hands each event a new context object", { timeout: 30_000 }, async t => {
+    const root = mkdtempSync(join(tmpdir(), "fleet-steer-dispatch-"));
+    const agentDir = join(root, "agent"), cwd = join(root, "worktree"), evidence = join(root, "evidence");
+    mkdirSync(agentDir); mkdirSync(cwd); mkdirSync(evidence);
+    const originalDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    t.after(() => { if (originalDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = originalDir; rmSync(root, { recursive: true, force: true }); });
+    // The operator's host: it claims the request, asks the window to dispatch one reviewer and records what came back.
+    const host = join(root, "host.mjs"), out = join(root, "out"), go = join(root, "go");
+    writeFileSync(host, `import { readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+const [dir, key, mode] = process.argv.slice(2);
+if (mode) process.exit(1);
+const command = JSON.parse(readFileSync(dir + "/" + key + ".command.json", "utf8"));
+const stat = readFileSync("/proc/" + process.pid + "/stat", "utf8");
+const instance = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() + ":" + stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+writeFileSync(dir + "/" + key + ".owner.json", JSON.stringify({ pid: process.pid, instance }), { mode: 0o600 });
+const id = randomUUID();
+const text = await new Promise(resolve => {
+  process.on("message", m => { if (m?.type === "receipt" && m.id === id) resolve(m.text ?? "REFUSED: " + (m.refusal ?? "no reason")); });
+  process.send({ type: "dispatch_agent", id, request: key, arguments: { agent: "reviewer", task: "review the docs" }, task: command.fleetTask, worktreeIdentity: command.worktreeIdentity, ownerPid: process.pid });
+});
+writeFileSync(${JSON.stringify(out)}, text);
+writeFileSync(dir + "/" + key + ".receipt.json", JSON.stringify({ failure: "fixture_done" }), { mode: 0o600 });
+process.disconnect();
+`);
+    const id = randomUUID(), journal = join(root, "journal.jsonl");
+    writeFileSync(journal, JSON.stringify({ type: "session", id }) + "\n");
+    type SessionHook = (event: object, context: ExtensionContext) => void;
+    const events = new Map<string, SessionHook>();
+    const pi = { on: (name: string, callback: SessionHook) => events.set(name, callback), registerCommand() {}, registerMessageRenderer() {}, getFlag() {}, getThinkingLevel() {},
+        getActiveTools: () => [], getAllTools: () => [], sendMessage() {} } as unknown as ExtensionAPI;
+    // One session, a new context object per event: exactly what Pi's extension runner does.
+    const sessionManager = { getSessionId: () => id, getSessionFile: () => journal };
+    const context = () => ({ mode: "tui", cwd, sessionManager, model: { provider: "fixture", id: "offline" }, ui: { setStatus() {}, setWidget() {} } }) as unknown as ExtensionContext;
+    let working = false, stopped = false;
+    const dispatch = (_args: Record<string, unknown>, owner: { signal: AbortSignal }) => new Promise<string>((resolve, reject) => {
+        working = true;
+        const tick = setInterval(() => {
+            if (owner.signal.aborted) { clearInterval(tick); stopped = true; reject(Error("stopped")); }
+            else if (readdirSync(root).includes("go")) { clearInterval(tick); resolve("the review found nothing"); }
+        }, 10);
+    });
+    const grant = () => Object.assign(async (path: string) => `content of ${path}`, { research: async () => ({ text: "" }), dispatch });
+    const settled: string[] = [];
+    const entry = createDurableEntry(pi, async () => "", grant as never, host,
+        () => ({ taskId: "task-1", inputRevision: "a".repeat(64) }),
+        binding => writeFileSync(journal, JSON.stringify({ type: "custom", customType: "agent-hub-durable-submission", id: randomUUID(), data: binding }) + "\n", { flag: "a" }),
+        undefined, () => 60_000, () => evidence,
+        { started() {}, settled: (_ctx, outcome) => { settled.push(outcome.state); }, undelivered() {} });
+    events.get("session_start")!({}, context());
+    const until = async (done: () => boolean, what: string) => { for (let i = 0; i < 400 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 25)); assert.ok(done(), what); };
+    await entry.input(context(), "ask the reviewer");
+    await until(() => working, "the reviewer started");
+    assert.equal(entry.steer(context(), "also look at the README"), true, "the message steers the running request");
+    // The binding is checked 20 times a second: well past that, the reviewer still works.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(stopped, false, "the typed message did not stop the reviewer");
+    writeFileSync(go, "");
+    await until(() => settled.length === 1, "the request ended");
+    assert.equal(readFileSync(out, "utf8").split("\n\n")[0], "the review found nothing", "the reviewer's result reached the operator");
+    events.get("session_shutdown")!({}, context());
+});
+
 test("the host closes only a request nobody claimed, under the owner lock", t => {
     const store = mkdtempSync(join(tmpdir(), "af-close-unclaimed-"));
     t.after(() => rmSync(store, { recursive: true, force: true }));

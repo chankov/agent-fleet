@@ -88,6 +88,8 @@ export interface DispatchExecutorDeps {
 	activeGoalId?(): string | null;
 	fleetInstructionActive?(): boolean;
 	damageGuardNativeRegistrationReady?(): boolean;
+	/** The live peer an explicit backend:"coms" dispatch of this role would reach (its session and whether it is read-only), or null. */
+	explicitComsPeer?(agent: string): string | null;
 	resolvedAgentModel?(def: AgentState["def"], ctx: ExtensionContext, practices?: readonly string[]): string | undefined;
 	diagnoseChangedTypeScript?: typeof diagnoseChangedTypeScript;
 }

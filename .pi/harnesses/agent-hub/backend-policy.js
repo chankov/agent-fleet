@@ -148,7 +148,7 @@ export function resolveDispatchBackend({ agentName, policy, livePeerNames, reque
 	const match = live.find((n) => String(n).toLowerCase() === name);
 
 	if (requestedBackend === "coms") {
-		if (match === undefined) return { backend: "coms-unavailable" };
+		if (match === undefined) return { backend: "coms-unavailable", peerName: name };
 		const out = { backend: "coms", peerName: String(match), explicit: true };
 		if (sub && sub.timeout_s) out.timeout_s = sub.timeout_s;
 		return out;
@@ -172,22 +172,32 @@ export function resolveDispatchBackend({ agentName, policy, livePeerNames, reque
 	};
 }
 
-// The refusal returned when a coms-required member's peer never appeared
-// within the grace window.
-export function explicitComsRefusal(agentName) {
-	const name = String(agentName || "").toLowerCase();
+/** The command that starts a missing peer, with the Hub's own project so both land in one pool. */
+function peerStartCommand(peer, project, readOnly) {
+	return `just fleet peer ${peer}${readOnly ? " --read-only" : ""}${project && project !== "default" ? ` --project ${project}` : ""}`;
+}
+
+// The refusal for an explicit backend:"coms" whose peer is not in the pool. `peerName` is the
+// routed address (dispatch-policy `peer:`); without a route it is the role's own name.
+// `readOnly`: the role is read-only, so only a peer started with --read-only is accepted.
+export function explicitComsRefusal(agentName, peerName, project, readOnly = false) {
+	const peer = String(peerName || agentName || "").toLowerCase();
 	return (
-		`"${agentName}" requested the explicit coms backend, but no live same-name peer ` +
-		`"${name}" is visible in this Hub's pool. Start it with herdr_spawn_peer (inside Herdr), ` +
-		"refresh /af-coms, or dispatch again with backend: native or backend: auto. No native subagent was started."
+		`"${agentName}" asked for the explicit coms backend, but its peer "${peer}" is not live in this Hub's pool. ` +
+		`Nothing was started. The human starts the peer in another pane with \`${peerStartCommand(peer, project, readOnly)}\` ` +
+		"(add `--runner claude-code` for a Claude Code peer; herdr_spawn_peer does the same when that tool is active), " +
+		"then /af-coms shows it and the dispatch can be repeated. backend: native runs the Hub's own agent instead."
 	);
 }
 
-export function comsRequiredRefusal(agentName, graceS) {
+// The refusal returned when a coms-required member's peer never appeared
+// within the grace window.
+export function comsRequiredRefusal(agentName, graceS, peerName, project, readOnly = false) {
+	const peer = String(peerName || agentName).toLowerCase();
 	return (
 		`"${agentName}" is configured as coms-required (fallback: none) but no live peer named ` +
-		`"${String(agentName).toLowerCase()}" appeared in the pool within ${graceS}s. ` +
-		`Start it with \`just fleet peer ${String(agentName).toLowerCase()}\` (or herdr_spawn_peer inside Herdr), widen the pool with /af-coms, ` +
+		`"${peer}" appeared in the pool within ${graceS}s. ` +
+		`Start it with \`${peerStartCommand(peer, project, readOnly)}\` (or herdr_spawn_peer inside Herdr), widen the pool with /af-coms, ` +
 		"or set `fallback: native` in .pi/agents/dispatch-policy.yaml."
 	);
 }

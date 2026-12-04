@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { beginDurableAssignment, latestDurableDependency, readDurableAssignments, type AssignmentContract } from './durable-assignment-ledger.ts';
 import { withDurableLocalRole, type DurableLocalRoleCall } from './durable-local-role-context.ts';
 import { assignmentFixture, settleTicks } from './tools/dispatch-execution.test-support.ts';
-import { createDispatchExecutor } from './tools/dispatch-execution.ts';
+import { createDispatchExecutor, runClosed, settleAssignment } from './tools/dispatch-execution.ts';
 import { plannedReviewGroup, groupDigest } from './integrated-review.ts';
 import { reviewInput, retainReview, reusableReview } from './review-reuse.ts';
 import { revisionOf } from './scope-gate.js';
@@ -64,6 +64,36 @@ test('missing returns survive reopen and reserve writer scopes. Other tasks, hub
 	assert.deepEqual(readDurableAssignments({...call, hubSession: randomUUID()}), []);
 	renameSync(call.cwd, call.cwd + '-old'); mkdirSync(call.cwd);
 	assert.deepEqual(readDurableAssignments(call), []);
+});
+
+test('a run stopped with its request releases its scope only when the runtime saw its process close', t => {
+	const {owner, left} = fixture(t);
+	let valid = true;
+	const stopped = owner('stopped');
+	const finish = beginDurableAssignment({...stopped, admit: () => valid}, left);
+	valid = false;
+	// The run's own result is kept (no throw). Without an observed close the row and its reservation stay.
+	settleAssignment(finish, {admit: () => valid}, {state: 'succeeded', dispatchId: 'run-1'}, false);
+	assert.equal(readDurableAssignments(owner('read'))[0]?.state, 'running');
+	assert.throws(() => beginDurableAssignment(owner('retry-early'), left), /Unsettled assignment: editor/);
+	// The process was seen to close: the row closes as failed, never as the success the run computed.
+	settleAssignment(finish, {admit: () => valid}, {state: 'succeeded', dispatchId: 'run-1', changedFiles: ['left.ts']}, true);
+	const row = readDurableAssignments(owner('read'))[0];
+	assert.deepEqual([row?.state, row?.dispatchId, row?.changedFiles], ['failed', 'run-1', undefined]);
+	beginDurableAssignment(owner('retry'), left);
+	// A stale owner can never record anything else on its own.
+	let live = true;
+	const other = beginDurableAssignment({...owner('other'), admit: () => live}, {...left, agent: 'reviewer', role: 'reviewer', scope: ['right.ts']});
+	live = false;
+	assert.throws(() => other({state: 'succeeded'}, {closedWithoutOwner: true}), /owner changed/);
+	assert.throws(() => other({state: 'failed'}), /owner changed/);
+	// A live owner's failure still surfaces.
+	assert.throws(() => settleAssignment(() => { throw Error('ledger unavailable'); }, {admit: () => true}, {state: 'failed'}, true), /ledger unavailable/);
+	assert.equal(runClosed({launched: true, closeSeen: true}), true);
+	assert.equal(runClosed({launched: false, closeSeen: false}), true, 'nothing was launched');
+	assert.equal(runClosed({launched: true, closeSeen: false}), false);
+	assert.equal(runClosed({launched: true, closeSeen: true, groupGone: false}), false, 'a surviving process group can still write');
+	assert.equal(runClosed(undefined), false);
 });
 
 test('the most recent failed dependency prevents using an older successful assignment', t => {

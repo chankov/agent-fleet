@@ -106,8 +106,11 @@ export function beginDurableAssignment(owner: DurableLocalRoleCall, contract: As
 		db.exec('COMMIT');
 	} finally { db.close(); }
 
-	return (outcome: AssignmentOutcomeRecord): void => {
-		if (!owner.admit()) throw Error('Durable assignment owner changed before settlement');
+	// `closedWithoutOwner`: the request ended (a stop, a cancel) and the runtime saw this run's process
+	// close. Nothing of it can write any more, so its row may be closed as failed and its scope released.
+	// It can never record a success, and a run whose end nobody observed keeps its row and reservation.
+	return (outcome: AssignmentOutcomeRecord, options?: { closedWithoutOwner?: boolean }): void => {
+		if (!owner.admit() && !(options?.closedWithoutOwner === true && outcome.state === 'failed')) throw Error('Durable assignment owner changed before settlement');
 		const end = new DatabaseSync(path);
 		try {
 			end.exec('PRAGMA busy_timeout = 2000');

@@ -100,9 +100,14 @@ test("resolveDispatchBackend: explicit coms requires the route's live peer witho
 	);
 	assert.deepEqual(
 		resolveDispatchBackend({ agentName: "editor", policy, livePeerNames: [], requestedBackend: "coms" }),
-		{ backend: "coms-unavailable" },
+		{ backend: "coms-unavailable", peerName: "editor" },
 	);
 	const routed = parseDispatchPolicy(SAMPLE).policy;
+	assert.deepEqual(
+		resolveDispatchBackend({ agentName: "reviewer", policy: routed, livePeerNames: ["reviewer"], requestedBackend: "coms" }),
+		{ backend: "coms-unavailable", peerName: "claude-reviewer" },
+		"a same-name peer does not stand in for the routed address, and the refusal can name it",
+	);
 	assert.deepEqual(
 		resolveDispatchBackend({ agentName: "reviewer", policy: routed, livePeerNames: ["reviewer", "claude-reviewer"], requestedBackend: "coms" }),
 		{ backend: "coms", peerName: "claude-reviewer", explicit: true, timeout_s: 3600 },
@@ -120,9 +125,17 @@ test("resolveDispatchBackend: unknown explicit backend fails closed", () => {
 test("explicitComsRefusal names the required peer and remedies", () => {
 	const msg = explicitComsRefusal("Reviewer");
 	assert.match(msg, /explicit coms backend/);
-	assert.match(msg, /reviewer/);
+	assert.match(msg, /its peer "reviewer" is not live/);
+	assert.match(msg, /`just fleet peer reviewer`/, "without a project the plain command");
 	assert.match(msg, /herdr_spawn_peer/);
-	assert.match(msg, /backend: native|backend: auto/);
+	assert.match(msg, /backend: native/);
+	assert.match(msg, /Nothing was started/);
+	// The routed address and the Hub's own project: the command the human can paste.
+	const routed = explicitComsRefusal("Reviewer", "claude-reviewer", "af", true);
+	assert.match(routed, /its peer "claude-reviewer" is not live/);
+	assert.match(routed, /`just fleet peer claude-reviewer --read-only --project af`/, "a read-only role only accepts a read-only peer");
+	assert.match(routed, /--runner claude-code/);
+	assert.match(explicitComsRefusal("Editor", undefined, "af"), /`just fleet peer editor --project af`/);
 });
 
 test("resolveDispatchBackend: native default leaves everything native", () => {
@@ -177,4 +190,5 @@ test("comsRequiredRefusal names the member, the grace window, and the remedies",
 	assert.match(msg, /just fleet peer reviewer/);
 	assert.doesNotMatch(msg, /hub-team|team-up/);
 	assert.match(msg, /fallback: native/);
+	assert.match(comsRequiredRefusal("Reviewer", 20, "claude-reviewer", "af"), /no live peer named "claude-reviewer"[\s\S]*`just fleet peer claude-reviewer --project af`/);
 });

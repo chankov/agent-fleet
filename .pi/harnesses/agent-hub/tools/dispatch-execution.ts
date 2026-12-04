@@ -15,7 +15,7 @@ import { captureOperatorState, OperatorScopeObservationError, operatorReviewStat
 import { earlyOperatorScopeDiagnostic, formatScopeDiagnostic, type ScopeDiagnostic } from "../scope-diagnostic.ts";
 import { minimalChangeRequirement, preflightDeliverables, type AcceptanceRequirement, type DeliverableContract } from "../acceptance.ts";
 import { currentRecoveryAttempt, normalizeResearchContract, withNoProgress } from "../no-progress.ts";
-import { beginDurableAssignment, latestDurableDependency, readDurableAssignments, type AssignmentContract } from '../durable-assignment-ledger.ts';
+import { beginDurableAssignment, latestDurableDependency, readDurableAssignments, type AssignmentContract, type AssignmentOutcomeRecord } from '../durable-assignment-ledger.ts';
 import { currentDurableLocalRole, durableLocalRoleForToolCall, type DurableLocalRoleCall } from '../durable-local-role-context.ts';
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
@@ -437,6 +437,28 @@ async function runWithAutoResearch(d: DispatchExecutorDeps, p: PreparedDispatch,
 	return { result, billed, out, researchRounds };
 }
 
+/** The runtime saw the run's process close (or never launched one): nothing of it can still write. */
+export function runClosed(lifecycle: { launched?: boolean; closeSeen?: boolean; groupGone?: boolean } | undefined): boolean {
+	return lifecycle?.launched === false || (lifecycle?.launched === true && lifecycle.closeSeen === true && lifecycle.groupGone !== false);
+}
+
+/**
+ * Record a finished run in the assignment ledger. A request that ended meanwhile (a stop, a cancel, a
+ * detach) no longer owns its row, and the run keeps its own result: turning it into an anonymous error
+ * would hide a stop the runtime observed. If the runtime saw the process close, the row is closed as
+ * failed, so a stopped editor does not reserve its scope for the rest of the task; otherwise the row
+ * stays unsettled, with its reservation, for the reconnecting Hub.
+ */
+export function settleAssignment(settle: (outcome: AssignmentOutcomeRecord, options?: { closedWithoutOwner?: boolean }) => void, owner: { admit(): boolean } | undefined, outcome: AssignmentOutcomeRecord, closed = false): void {
+	try { settle(outcome); }
+	catch (error) {
+		if (!owner || owner.admit()) throw error;
+		if (!closed) return;
+		try { settle({ state: 'failed', dispatchId: outcome.dispatchId, reason: 'its request ended before the result was recorded' }, { closedWithoutOwner: true }); }
+		catch { /* The row then stays reserved: the safe side. */ }
+	}
+}
+
 async function finishDispatch(d: DispatchExecutorDeps, p: PreparedDispatch, params: DispatchAgentParams, run: RunData, tracking: Tracking, ctx: ExtensionContext, onUpdate: ToolUpdate): Promise<ToolExecutionResult> {
 	const s = d.state;
 	const { result } = run;
@@ -515,6 +537,8 @@ function dispatchExecutionConditions(d: DispatchExecutorDeps, params: DispatchAg
 		...(params.review_mode === "operator-current-state" && process.platform === "linux" ? { operatorReviewSandbox: "isolated-cargo-memlock-v3" } : {}),
 		...(params.backend !== "coms" && d.fleetInstructionActive?.() ? { fleetInstructionContext: true } : {}),
 		...(params.backend !== "coms" && d.damageGuardNativeRegistrationReady?.() ? { damageGuardNativeRegistrationReady: true } : {}),
+		// A peer that was missing or refused and was started (again) is a changed prerequisite: the same coms dispatch may be repeated.
+		...(params.backend === "coms" && d.explicitComsPeer ? { comsPeer: d.explicitComsPeer(agent) } : {}),
         externalBlockerAcknowledged: d.state.getExternalBlockerAcknowledged(),
 	};
 }
@@ -928,8 +952,8 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 				const observed = details.changeResult;
 				const changedWritePaths = submitted && basis?.head && !basis.nested && observed?.attribution === 'certain'
 					? submitted.changed_files.filter(path => observed.paths?.includes(path)) : undefined;
-				settle({...outcome, dispatchId: run.result.dispatchId, resultRevision: details.taskIdentity?.revision?.after,
-					...(submitted ? {changedFiles: submitted.changed_files, evidence: submitted.evidence, changedWritePaths} : {})});
+				settleAssignment(settle, durableOwner, {...outcome, dispatchId: run.result.dispatchId, resultRevision: details.taskIdentity?.revision?.after,
+					...(submitted ? {changedFiles: submitted.changed_files, evidence: submitted.evidence, changedWritePaths} : {})}, runClosed(run.result.lifecycle));
 				settle = undefined;
 			}
 			return result;
@@ -1007,8 +1031,8 @@ function researchExecution(d: DispatchExecutorDeps): ToolExecutor<SpawnResearchP
 			if (settle) {
 				const completed = result.exitCode === 0 && !result.termination && result.dispatchId === state.dispatchId &&
 					result.lifecycle?.launched === true && result.lifecycle.closeSeen;
-				settle({state: completed ? 'succeeded' : 'failed', dispatchId: result.dispatchId,
-					resultRevision: revisionOf(ctx.cwd, revisionScopes(ctx.cwd, normalizeResearchContract(params).readScope))});
+				settleAssignment(settle, durableOwner, {state: completed ? 'succeeded' : 'failed', dispatchId: result.dispatchId,
+					resultRevision: revisionOf(ctx.cwd, revisionScopes(ctx.cwd, normalizeResearchContract(params).readScope))}, runClosed(result.lifecycle));
 				settle = undefined;
 			}
 			const status = result.termination ? result.termination.reason : result.exitCode === 0 ? "done" : "error"; const output = result.output.length > 8000 ? `${result.output.slice(0, 8000)}\n\n... [truncated]` : result.output; const decisionQuestions = extractDecisionQuestions(result.output); const decisionNotice = decisionQuestionNotice(`research r${state.id}`, decisionQuestions); const system1Questions = extractSystem1Questions(result.output); const system1Notice = system1QuestionNotice(`research r${state.id}`, system1Questions, d.isAskSystem1Active?.() === true); return { content: [{ type: "text", text: `[research r${state.id} · ${persona ? d.displayName(def.name) : "ad-hoc"} · read-only] ${status} in ${Math.round(result.elapsed / 1000)}s\n\n${output}${decisionNotice ? `\n\n${decisionNotice}` : ""}${system1Notice ? `\n\n${system1Notice}` : ""}${result.evidencePath ? `\n\nFull execution evidence: ${result.evidencePath}` : ""}` }], details: { handle: `r${state.id}`, persona: persona ? def.name : null, model, status, decisionQuestions, system1Questions, elapsed: result.elapsed, exitCode: result.exitCode, fullOutput: result.output, dispatchId: result.dispatchId, evidencePath: result.evidencePath, transcriptPath: result.transcriptPath, termination: result.termination, lifecycle: (result as any).lifecycle ?? null, researchContract: normalizeResearchContract(params), artifacts: artifacts.map(a => ({ path: a.path, displayPath: a.displayPath, preview: a.preview, resolvedFromKind: a.resolvedFromKind ?? null })) } }; }

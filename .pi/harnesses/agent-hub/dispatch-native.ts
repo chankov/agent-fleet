@@ -151,6 +151,10 @@ function beginNativeRun(deps: NativeDispatchDeps, state: NativeDispatchState, ar
 async function routeDispatch(run: NativeRunBase, requestedBackend: NativeBackend): Promise<NativeDispatchResult | null> {
 	const { deps, state, task, ctx, inputArtifacts, scopeGlobs, personaKey, monitorKey, startTime, histEntry } = run;
 	const livePeerNames = () => deps.isComsReady() && deps.getIdentity() ? deps.peersInScope().map(entry => entry.name) : [];
+	// A routing refusal launches nothing (no child, no peer message): an explicit no-launch fact, so recovery
+	// records it as "not started" and a corrected backend or peer is a fresh admission, never an unknown effect.
+	const notStarted = async (text: string) => ({ ...await run.finishRun(text, 1), lifecycle: { launched: false, closeSeen: false } });
+	const comsProject = (): string | undefined => { const project = (deps.getIdentity() as { project?: unknown } | null | undefined)?.project; return typeof project === "string" ? project : undefined; };
 	const isolationRequired = run.assistSnapshot['write-isolation'];
 	const inspection = isInspectionAccess(run.access);
 	// Researcher and reviewer: a coms route is admitted only to a peer that declares enforced read-only tools (D3).
@@ -159,16 +163,16 @@ async function routeDispatch(run: NativeRunBase, requestedBackend: NativeBackend
 	const confirmationRequired = !!processState && effectiveProcessStage(processState, "confirmation");
 	if (confirmationRequired) {
 		const gate = processPreEffectGate(processState!, "child", personaKey);
-		if (gate) return run.finishRun(gate.message, 1);
-		if (requestedBackend === "coms") return run.finishRun("Confirmation-required stage production needs a guarded native child; coms has no exact effect binding.", 1);
+		if (gate) return notStarted(gate.message);
+		if (requestedBackend === "coms") return notStarted("Confirmation-required stage production needs a guarded native child; coms has no exact effect binding.");
 	}
 	const forceNative = (!!currentDurableLocalRole() && requestedBackend !== "coms") || (readOnlyRole && !inspection) || run.access?.reviewMode === "run-checks" || confirmationRequired || isolationRequired || (run.activeProfileSnapshot ? profileForcesNativePeers(run.activeProfileSnapshot) : false);
-	if (isolationRequired && requestedBackend === "coms") return run.finishRun("Write isolation is native-only; coms dispatch refused because remote isolation cannot be claimed.", 1);
-	if (forceNative && requestedBackend === 'coms') return run.finishRun('Active model profile requires native execution; coms dispatch refused.', 1);
+	if (isolationRequired && requestedBackend === "coms") return notStarted("Write isolation is native-only; coms dispatch refused because remote isolation cannot be claimed.");
+	if (forceNative && requestedBackend === 'coms') return notStarted('Active model profile requires native execution; coms dispatch refused.');
 	const dispatchPolicy = forceNative ? { default: 'native', grace_s: 0, substitutions: {} } : deps.getDispatchPolicy();
 	let route: any = resolveDispatchBackend({ agentName: state.def.name, policy: dispatchPolicy, livePeerNames: livePeerNames(), requestedBackend });
-	if (route.backend === "invalid") return run.finishRun(`Invalid dispatch backend "${route.requestedBackend}". Expected auto|native|coms.`, 1);
-	if (route.backend === "coms-unavailable") return run.finishRun(explicitComsRefusal(deps.displayName(state.def.name)), 1);
+	if (route.backend === "invalid") return notStarted(`Invalid dispatch backend "${route.requestedBackend}". Expected auto|native|coms.`);
+	if (route.backend === "coms-unavailable") return notStarted(explicitComsRefusal(deps.displayName(state.def.name), route.peerName, comsProject(), readOnlyRole));
 	if (route.backend === "await-coms") {
 		const graceS = route.grace_s;
 		const deadline = Date.now() + graceS * 1000;
@@ -178,7 +182,7 @@ async function routeDispatch(run: NativeRunBase, requestedBackend: NativeBackend
 			await new Promise(resolve => setTimeout(resolve, 1000));
 			route = resolveDispatchBackend({ agentName: state.def.name, policy: dispatchPolicy, livePeerNames: livePeerNames(), requestedBackend });
 		}
-		if (route.backend !== "coms") return run.finishRun(comsRequiredRefusal(deps.displayName(state.def.name), graceS), 1);
+		if (route.backend !== "coms") return notStarted(comsRequiredRefusal(deps.displayName(state.def.name), graceS, policyRoute(dispatchPolicy, state.def.name)?.peer, comsProject(), readOnlyRole));
 	}
 	if (route.backend === "native" && route.comsMissedNotice && !deps.wasComsMissNotified(personaKey)) {
 		deps.markComsMissNotified(personaKey);
@@ -188,7 +192,7 @@ async function routeDispatch(run: NativeRunBase, requestedBackend: NativeBackend
 		const peer = deps.peersInScope().find(entry => entry.name.toLowerCase() === String(route.peerName).toLowerCase());
 		const enforcedReadOnly = (peer as { read_only?: boolean } | undefined)?.read_only === true;
 		const readOnlyRefusal = readOnlyRole && !enforcedReadOnly
-			? `${deps.displayName(state.def.name)} is a read-only role; coms peer "${route.peerName}" does not declare enforced read-only tools (start it with \`just fleet peer <name> --read-only\`), so it cannot take this assignment.`
+			? `${deps.displayName(state.def.name)} is a read-only role; coms peer "${route.peerName}" does not declare enforced read-only tools, so it cannot take this assignment. Nothing was started. The human closes that peer and starts it again with \`just fleet peer ${String(route.peerName).toLowerCase()} --read-only${comsProject() && comsProject() !== "default" ? ` --project ${comsProject()}` : ""}\`; then the dispatch can be repeated.`
 			: null;
 		// Self-review is decided before the run (plan task 5): a peer address that authored a file
 		// in this review's scope could not close it, whatever its session. The post-run check stays.
@@ -203,8 +207,8 @@ async function routeDispatch(run: NativeRunBase, requestedBackend: NativeBackend
 		if (profileRefusal) {
 			const allowNativeFallback = !route.explicit && (policyRoute(dispatchPolicy, personaKey)?.fallback ?? "native") !== "none";
 			// Refused before any launch: a corrected backend or peer is a fresh admission, not a retry.
-			if (!allowNativeFallback && selfReviewRefusal) return { ...await run.finishRun(`${selfReviewRefusal} Dispatch the reviewer with backend: native, or route it to a peer that changed none of these files.`, 1), lifecycle: { launched: false, closeSeen: false } };
-			if (!allowNativeFallback) return run.finishRun(profileRefusal.content[0].text, 1);
+			if (!allowNativeFallback && selfReviewRefusal) return notStarted(`${selfReviewRefusal} Dispatch the reviewer with backend: native, or route it to a peer that changed none of these files.`);
+			if (!allowNativeFallback) return notStarted(profileRefusal.content[0].text);
 			if (selfReviewRefusal) ctx.ui.notify(`${selfReviewRefusal} An independent native reviewer runs instead.`, "warning");
 			else if (!deps.wasComsMissNotified(personaKey)) {
 				deps.markComsMissNotified(personaKey);

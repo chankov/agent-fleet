@@ -255,7 +255,7 @@ test("the reviewer role launches with inspection tools, runs checks only in the 
 	// An explicit coms request to an unenforced peer is refused before any launch.
 	const refused = await native.dispatchAgent(def.name, "review remotely", ctx, [], [], undefined, "coms");
 	assert.match(refused.output, /read-only role; coms peer "reviewer" does not declare enforced read-only tools/);
-	assert.match(refused.output, /`just fleet peer <name> --read-only`/, "the refusal names the working launch flag");
+	assert.match(refused.output, /`just fleet peer reviewer --read-only`/, "the refusal names the working launch flag");
 	assert.doesNotMatch(refused.output, /peers\.yaml/, "the refusal does not point at the removed peers.yaml");
 	assert.equal(launches.length, 1);
 	// Active checks keep the shell, inside the sandbox with an empty repository write allowlist.
