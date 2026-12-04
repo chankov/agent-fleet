@@ -19,9 +19,10 @@ import * as os from "os";
 import * as path from "path";
 import { parse as parseYaml } from 'yaml';
 import { safeSourceRead } from './safe-source-read.js';
-import { readDamagePolicy } from './damage-policy.ts';
+import { cachedPolicyLoad, readDamagePolicy } from './damage-policy.ts';
 import { sessionRootsFromEnv, type SessionRoots } from './workspace-context.ts';
 
+const accessDecisions = new WeakMap<object, Map<string, boolean>>();
 /** Explicit file-access check for consumers outside the named tool hook. Invalid policy fails closed. */
 export function currentFileAccessAllowed(root: string, target: string): boolean {
  try {
@@ -33,9 +34,25 @@ export function currentFileAccessAllowed(root: string, target: string): boolean 
  try {
   const selected = fs.existsSync(project) ? project : fs.existsSync(global) ? global : null;
   if (!selected) return true;
-  const policy = parseYaml(safeSourceRead(selected === project ? root : os.homedir(), selected, 65536).toString('utf8'));
-  if (!policy || typeof policy !== 'object' || Array.isArray(policy) || (policy.zeroAccessPaths !== undefined && (!Array.isArray(policy.zeroAccessPaths) || policy.zeroAccessPaths.some((p: unknown) => typeof p !== 'string')))) return false;
-  return !(policy.zeroAccessPaths ?? []).some((p: string) => damageControlPathMatches(path.resolve(root, target), p, root));
+  // Validation runs inside the cached load, so one policy object stands for one
+  // file state and can carry the decisions already made against it.
+  const policy = cachedPolicyLoad(JSON.stringify(['access', root, selected]), selected, () => {
+   const parsed = parseYaml(safeSourceRead(selected === project ? root : os.homedir(), selected, 65536).toString('utf8'));
+   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || (parsed.zeroAccessPaths !== undefined && (!Array.isArray(parsed.zeroAccessPaths) || parsed.zeroAccessPaths.some((p: unknown) => typeof p !== 'string')))) return null;
+   return parsed as { zeroAccessPaths?: string[] };
+  });
+  if (!policy) return false;
+  const resolved = path.resolve(root, target);
+  let decisions = accessDecisions.get(policy);
+  if (!decisions) accessDecisions.set(policy, decisions = new Map());
+  const key = `${root}\0${resolved}`;
+  let allowed = decisions.get(key);
+  if (allowed === undefined) {
+   allowed = !(policy.zeroAccessPaths ?? []).some((p: string) => damageControlPathMatches(resolved, p, root));
+   if (decisions.size > 200_000) decisions.clear();
+   decisions.set(key, allowed);
+  }
+  return allowed;
  } catch { return false; }
 }
 
@@ -45,7 +62,8 @@ export function currentTargetFileAccessAllowed(roots:SessionRoots,target:string)
  try {
   if(roots.mode!=='targeted'||fs.realpathSync(roots.executionRoot)!==roots.executionRoot)return false;
   const policy=readDamagePolicy(roots.executionRoot,roots);
-  return !!policy&&!policy.rules.zeroAccessPaths.some(p=>damageControlPathMatches(path.resolve(roots.executionRoot,target),p,roots.executionRoot));
+  if(!policy)return false;const resolved=path.resolve(roots.executionRoot,target);
+  return !policy.rules.zeroAccessPaths.some(p=>damageControlPathMatches(resolved,p,roots.executionRoot));
  }catch{return false;}
 }
 
@@ -264,22 +282,39 @@ export function requestAccessReceiptFromHub(
 	});
 }
 
-export function damageControlPathMatches(targetPath: string, pattern: string, cwd: string): boolean {
-	const resolvedPattern = pattern.startsWith("~") ? path.join(os.homedir(), pattern.slice(1)) : pattern;
-	if (resolvedPattern.endsWith("/")) {
-		const absolutePattern = path.isAbsolute(resolvedPattern) ? resolvedPattern : path.resolve(cwd, resolvedPattern);
-		return targetPath.startsWith(absolutePattern);
+// One file is checked against every pattern, and a discovery checks every file,
+// so the per-pattern work (home expansion, absolute form, regex) is compiled once
+// and the target's relative path is kept for the next pattern.
+type CompiledPathPattern = { resolved: string; prefix?: string; regex?: RegExp; absolute: boolean };
+const compiledPathPatterns = new Map<string, Map<string, CompiledPathPattern>>();
+let lastRelative: { cwd: string; target: string; relative: string } | undefined;
+function compilePathPattern(pattern: string, cwd: string): CompiledPathPattern {
+	const scope = pattern.startsWith("~") ? `${cwd}\0${os.homedir()}` : cwd;
+	let patterns = compiledPathPatterns.get(scope);
+	if (!patterns) { if (compiledPathPatterns.size > 64) compiledPathPatterns.clear(); compiledPathPatterns.set(scope, patterns = new Map()); }
+	let compiled = patterns.get(pattern);
+	if (compiled) return compiled;
+	const resolved = pattern.startsWith("~") ? path.join(os.homedir(), pattern.slice(1)) : pattern;
+	if (resolved.endsWith("/")) compiled = { resolved, absolute: true, prefix: path.isAbsolute(resolved) ? resolved : path.resolve(cwd, resolved) };
+	else {
+		const source = resolved.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+		compiled = { resolved, absolute: path.isAbsolute(resolved), regex: new RegExp(`^${source}$|^${source}/|/${source}$|/${source}/`) };
 	}
-	const regexPattern = resolvedPattern
-		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
-		.replace(/\*/g, ".*");
-	const regex = new RegExp(`^${regexPattern}$|^${regexPattern}/|/${regexPattern}$|/${regexPattern}/`);
-	const relativePath = path.relative(cwd, targetPath);
+	if (patterns.size > 4096) patterns.clear();
+	patterns.set(pattern, compiled);
+	return compiled;
+}
+export function damageControlPathMatches(targetPath: string, pattern: string, cwd: string): boolean {
+	const compiled = compilePathPattern(pattern, cwd);
+	if (compiled.prefix !== undefined) return targetPath.startsWith(compiled.prefix);
+	const regex = compiled.regex!, resolvedPattern = compiled.resolved;
+	if (lastRelative?.cwd !== cwd || lastRelative.target !== targetPath) lastRelative = { cwd, target: targetPath, relative: path.relative(cwd, targetPath) };
+	const relativePath = lastRelative.relative;
 	// Relative policy patterns describe paths inside the execution root, not
 	// ancestors of that root (e.g. macOS /private/var must not match private/**
 	// for every public project file). Keep absolute/home patterns and paths
 	// outside cwd on the existing full-path matching contract.
 	const withinCwd = relativePath === "" || (!path.isAbsolute(relativePath) && relativePath !== ".." && !relativePath.startsWith(`..${path.sep}`));
-	const candidates = !path.isAbsolute(resolvedPattern) && path.isAbsolute(targetPath) && withinCwd ? [relativePath] : [targetPath, relativePath];
+	const candidates = !compiled.absolute && path.isAbsolute(targetPath) && withinCwd ? [relativePath] : [targetPath, relativePath];
 	return candidates.some(candidate => regex.test(candidate) || candidate.includes(resolvedPattern));
 }

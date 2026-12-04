@@ -199,3 +199,22 @@ test("requestAccessFromHub: unreachable endpoint or nack resolves error", async 
 		server.close();
 	}
 });
+
+test("file access check reuses the parsed policy and sees an edit at once", async () => {
+	const { currentFileAccessAllowed } = await import("./damage-control-shared.ts");
+	const { writeFileSync, mkdirSync, realpathSync } = await import("node:fs");
+	const root = realpathSync(tempDir("dc-policy-"));
+	mkdirSync(join(root, ".pi"));
+	const policy = join(root, ".pi/damage-control-rules.yaml");
+	writeFileSync(policy, "zeroAccessPaths:\n  - secrets/\n");
+	assert.equal(currentFileAccessAllowed(root, join(root, "src/a.ts")), true);
+	assert.equal(currentFileAccessAllowed(root, join(root, "secrets/key")), false);
+	// Many checks against an unchanged file must stay cheap: this took ~0.5 ms each before the cache.
+	const started = process.hrtime.bigint();
+	for (let i = 0; i < 20_000; i++) currentFileAccessAllowed(root, join(root, `src/f${i}.ts`));
+	assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2_000, "20k checks reuse one parsed policy");
+	writeFileSync(policy, "zeroAccessPaths:\n  - secrets/\n  - src/\n");
+	assert.equal(currentFileAccessAllowed(root, join(root, "src/a.ts")), false, "an edited policy applies to an already decided path");
+	writeFileSync(policy, "zeroAccessPaths: nope\n");
+	assert.equal(currentFileAccessAllowed(root, join(root, "docs/a.md")), false, "an invalid policy fails closed");
+});
