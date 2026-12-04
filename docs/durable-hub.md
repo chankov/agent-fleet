@@ -17,7 +17,7 @@ practices, the Verification Contract, coms) is described in the
 |---|---|
 | Pi ran the operator's turn inside the Hub process. Closing the window lost a turn in flight. | Each turn is a Durable **request** that a separate host process runs and records. The window can close and reattach. A request that was interrupted is never run again. |
 | A Hub conversation was a Pi session file, reopened with `--continue`, `--resume` or `--session`. | A Hub conversation is a Durable session, continued with `just fleet --fleet-session <id>`. The Hub prints that command when it starts and when it exits. Pi's history flags are refused for a Hub. |
-| A message typed while the operator worked queued behind the turn or interrupted it. | A message typed while a request runs **steers** it: it reaches the operator with its next tool result. `/hub-stop` stops the request. |
+| A message typed while the operator worked queued behind the turn or interrupted it. | Agents work in the background, so the operator is usually free and reads a message at once. A message typed while a request runs **steers** it: it reaches the operator with its next tool result. `/hub-stop` stops the request and its agents. |
 | Esc interrupted the operator. | Esc does not reach the host. Use `/hub-stop`, or `/hub-cancel <requestId>` for a specific request. |
 | The Hub process watched its own context and compacted its Pi session. | Pi Durable compacts the operator's conversation in the host; `/compact` and `/hub-compact` ask for a Durable compaction. |
 | Ran on any platform Pi supports, also with `--no-session` or `--api-key`. | Needs Linux (x64 or arm64) with procfs, a persistent session and configured Pi credentials. Other launches are refused with the reason. |
@@ -99,11 +99,44 @@ message becomes the next request.
 
 A message with an image attached, and any `/command`, take the ordinary path.
 
+The transcript marks such a message `To Operator · queued until its next step`, because the
+operator has not read it yet.
+
+## Agents work in the background
+
+`dispatch_agent` does not hold the operator's turn. Once a dispatch has passed every admission
+check (role, scope, writer rules, the assignment ledger) and its agent is about to run, the call
+answers `Started <agent> in the background (run <id>)` and the operator goes on: it can answer
+you, read, dispatch a reviewer beside an editor, or end its turn. A refusal still comes back
+directly, as before.
+
+- **Your messages are answered at once.** While no turn runs, a message is a request of its own
+  and the operator reads it immediately. It stays part of the same task, so the running agents
+  keep their task and permissions and are not stopped. The operator line reads
+  `operator  free · agents work in the background`.
+- **The result arrives by itself.** When an agent ends, the Hub runs the same acceptance,
+  evidence, scope and review checks as before and hands the dispatch result to the operator: with
+  its next tool result when a turn is running, otherwise as a new request marked `Agent result`.
+  Each result is delivered once. With an active goal, the goal waits for that turn instead of
+  pushing the operator to continue.
+- **One owner per change.** While an agent that changes files works, the operator cannot use
+  `bash`, and may `write` or `edit` only outside that agent's scope when the runtime confines the
+  agent to it (a `parallel: true` editor). Beside an unconfined editor the operator writes after
+  the result arrives. Read-only agents put no limit on the operator.
+- **Stopping.** `/hub-stop` stops the running request and every background agent;
+  `/hub-stop <agent>` stops one. A stopped agent's output is not returned.
+- **Closing the window** ends its agents, as before: the task is reported as interrupted on the
+  next attach and is continued with `recover_task` or `/af-recover`.
+
+`set_risk_scope`, `spawn_research`, the peer tools and a recovery or restart dispatch still run
+inside the operator's turn. `AGENT_FLEET_DISPATCH_BLOCKING=1` restores the old behaviour, where
+every dispatch holds the turn until its agent returns.
+
 ## Stopping a request
 
 | Command | What it does |
 |---|---|
-| `/hub-stop` | Stops the request that is running now. No ID needed. |
+| `/hub-stop` | Stops the request that is running now and every agent working in the background. No ID needed. `/hub-stop <agent>` stops one background agent and leaves the rest. |
 | `/hub-cancel <requestId>` | Cancels a specific request. |
 | `/hub-cancel-decision <decisionId>` | Cancels a pending guard decision that a request waits for. |
 

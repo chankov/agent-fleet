@@ -46,7 +46,7 @@ export function renderOperatorLine(view: OperatorView | null, agentsRunning: boo
 	const w = Math.max(0, Math.floor(width));
 	if (!w || (!view && !agentsRunning)) return null;
 	const frame = ACTIVITY_FRAMES[activityFrame(now)];
-	if (!view) return metrics.truncateToWidth(`${theme.fg("dim", frame)} ${theme.fg("dim", "operator  waiting for agents")}`, w);
+	if (!view) return metrics.truncateToWidth(`${theme.fg("dim", frame)} ${theme.fg("dim", "operator  free · agents work in the background · you can keep talking · /hub-stop stops them")}`, w);
 	if (view.state === "waiting") {
 		const what = view.label ? `needs you: ${clean(view.label)}` : "needs you";
 		return metrics.truncateToWidth(`${theme.fg("warning", ACTIVITY_HELD)} operator  ${theme.fg("warning", what)}`, w);

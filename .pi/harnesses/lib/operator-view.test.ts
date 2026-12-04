@@ -22,7 +22,7 @@ test("the operator line names the turn, its call and a long silence; idle takes 
 	assert.equal(renderOperatorLine({ state: "working", phase: "thinking", startedAt: 0, updatedAt: 0, label: "read a.ts" }, false, 95_000, 79, plain, metrics),
 		"⬘ operator  thinking · 1m35s  quiet 1m35s", "a narrow terminal keeps the silence and drops the label");
 	assert.equal(renderOperatorLine({ state: "waiting" }, true, 250, 120, plain, metrics), "◆ operator  needs you");
-	assert.equal(renderOperatorLine(null, true, 250, 120, plain, metrics), "⬗ operator  waiting for agents");
+	assert.equal(renderOperatorLine(null, true, 250, 120, plain, metrics), "⬗ operator  free · agents work in the background · you can keep talking · /hub-stop stops them");
 	assert.equal([...renderOperatorLine({ state: "working", phase: "x".repeat(200) }, false, 0, 20, plain, metrics)!].length, 20, "bounded to the width");
 });
 

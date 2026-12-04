@@ -18,6 +18,20 @@ export interface DurableLocalRoleContext {
 	readonly signal: AbortSignal;
 	/** Live check of the submitting attachment, lifetime and original Fleet journal row. */
 	admit(): boolean;
+	/**
+	 * The dispatch passed every admission check and its agent is about to run. From here the
+	 * Hub window may answer the operator's call at once and keep the agent as its own work.
+	 */
+	launched?(run: DurableLaunchedRun): void;
+}
+
+export interface DurableLaunchedRun {
+	readonly agent: string;
+	readonly task: string;
+	/** Changes the working tree, or runs checks whose changed-file observation must stay exact. */
+	readonly tracked: boolean;
+	/** Set when the runtime confines this writer to these paths. */
+	readonly isolatedScope?: readonly string[];
 }
 
 export interface DurableLocalRoleCall extends DurableLocalRoleContext {

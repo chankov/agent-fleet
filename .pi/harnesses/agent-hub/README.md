@@ -733,7 +733,7 @@ called, laid out one after another (a receipt keeps a call's duration, not its s
 agent's own helpers). The operator line shows what the
 operator's own turn is doing (`⬘ operator  thinking · turn 4 · 38s`, with the call in flight when the
 terminal is wide enough). Its mark turns (`⬘ ⬗ ⬙ ⬖`) only while
-something runs: in the accent colour while the operator works, dim as `operator  waiting for agents`
+something runs: in the accent colour while the operator works, dim as `operator  free · agents work in the background · you can keep talking · /hub-stop stops them`
 while only agents work, and it stops as `◆ operator  needs you` when the human is awaited. A turn
 that has reported nothing for 30 seconds says `quiet <time>` instead of only animating. With
 nothing running the line takes no row. While any agent

@@ -294,6 +294,9 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 				if (outcome.state === "effect_unknown") goalLoop.turnUnknown(ctx, "The last Durable request ended without a receipt, so its effect is unknown. Inspect it, close it with /hub-reconcile, then /af-goal resume.");
 				// The host never started: the turn did nothing, and a follow-up would only meet the same failure.
 				else if (outcome.failure === "host_not_started") goalLoop.turnUnknown(ctx, "The Durable Hub could not start its host for the last turn, so nothing ran. Fix what stops the host (see the Hub's error), then /af-goal resume.", "Hub goal paused: the Durable host did not start.");
+				// Agents of this turn still work: the turn that reads their result settles the goal, so
+				// the goal does not push the operator to continue while there is nothing to continue with.
+				else if (!outcome.cancelled && durable.backgroundAgents().length) { /* waiting for agents */ }
 				else goalLoop.settle(ctx, outcome.cancelled);
 			} catch (error) { goalLoop.settleFailed(ctx, error); }
 			finally { goalLoop.endSettle(); queueMicrotask(coms.dispatchReady); }
@@ -2432,6 +2435,15 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		if (durable.busy() && event.source !== "extension" && typeof event.text === "string" && event.text.trim() && !event.text.trimStart().startsWith("/") && !event.images?.length && durable.steer(ctx, event.text)) {
 			goalLoop.onInput(event.text, event.source, "handled", ctx);
 			try { pi.appendEntry(TASK_STEER_ENTRY, { text: event.text.slice(0, TASK_INPUT_MAX_CHARS) }); } catch { /* audit aid only */ }
+			return { action: "handled" };
+		}
+		// The operator is free while its agents work, so the message is a request of its own. It is
+		// still the same task: accepting it as new task input would change the input revision the
+		// running agents are bound to and stop them. Commands and images take the usual path.
+		if (durable.backgroundAgents().length && event.source !== "extension" && typeof event.text === "string" && event.text.trim() && !event.text.trimStart().startsWith("/") && !event.images?.length) {
+			goalLoop.onInput(event.text, event.source, "handled", ctx);
+			try { pi.appendEntry(TASK_STEER_ENTRY, { text: event.text.slice(0, TASK_INPUT_MAX_CHARS) }); } catch { /* audit aid only */ }
+			await durable.input(ctx, `${event.text}\n\n[The human sent this while ${durable.backgroundAgents().map(agent => agent.agent).join(", ")} still work${durable.backgroundAgents().length === 1 ? "s" : ""} in the background. It belongs to the same task and does not stop them.]`);
 			return { action: "handled" };
 		}
 		const outcome = pressureLifecycle.input(event, ctx);

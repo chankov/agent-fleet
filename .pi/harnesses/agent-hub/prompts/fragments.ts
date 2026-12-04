@@ -21,6 +21,7 @@ export function dispatchFragment(fleetActive: boolean): string {
 - Below a wide scope or high risk, architecture and security-review assignments are refused without charging. Use an allowed assignment or widen scope with an honest reason. Never repeat an unchanged refusal.
 - Use the assertion ledger only when \`set_assertions\` is active. Its absence means verification is not open, not acceptance.
 - Use \`dispatch_agent\` for one focused task. Supply artifact paths; the runtime adds clarification and deliverable protocols.
+- A dispatch may answer "Started ... in the background": the agent then works beside you and that answer is not its result. Keep serving the human or end your turn; never wait in a loop, re-dispatch the same agent or report its work as done. Its dispatch result arrives later by itself, marked "Agent result"; act on it then exactly as on a direct return.
 - Check every return for questions. Start with \`details.structuredReturn\`/\`contractNotices\`; use \`details.returnPath\`/\`fullOutput\` for details. specialistCompletion reports worker status; taskAccepted is the runtime verdict.`;
 }
 

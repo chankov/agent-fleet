@@ -19,7 +19,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'group-pty' | 'coms' | 'compaction-policy' | 'codex-inbound' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'a1-background' | 'group-pty' | 'coms' | 'compaction-policy' | 'codex-inbound' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -39,7 +39,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const approvalProbe = crash === 'editor-approval' || crash === 'editor-allow';
 	const editorProbe = approvalProbe || crash === 'editor-permissions' || crash === 'editor-crash' || crash === 'editor-bridge';
 	const group = crash === 'parallel-group' || crash === 'group-pty' ? groupFixture(agentDir, cwd) : undefined;
-	const dispatchProbe = crash === "coms" || !!group || editorProbe || recoverProbe || crash === 'a1-dispatch' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
+	const dispatchProbe = crash === "coms" || !!group || editorProbe || recoverProbe || crash === 'a1-dispatch' || crash === 'a1-background' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
 	let artifact = a3 ? `${a3.id}.ts` : 'marker.ts';
 	let marker = a3 ? `SOURCE-${a3.id}` : 'SAFE-SOURCE-FIXTURE';
 	if (dispatchProbe) {
@@ -72,6 +72,9 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const researchProbe = crash === 'a1-research' || a3?.role === 'researcher';
 	const researchMode = crash === 'research' || researchProbe || researchBudget || researchCancel || researchJournalLost || researchJournalLostRunning;
 	const operatorProbe = crash === 'operator-tools';
+	// The same reviewer scenario with the default background dispatch: the operator's call returns at once.
+	const backgroundProbe = crash === 'a1-background';
+	let releaseBackgroundWorker = !backgroundProbe;
 	let allowReply = compactionPolicy || operatorProbe || dispatchProbe || crash === 'batch' || crash === 'stale' || crash === 'before' || crash === 'result' || (researchMode && !researchJournalLost);
 	const calls: { messages: unknown; pid: string | undefined; tools: unknown; entry: string | undefined; researchWorker?: boolean; reviewerWorker?: boolean }[] = [];
 	const server = createServer(async (req, res) => {
@@ -108,6 +111,8 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 		const researchTurn = researchReadBatch ?? (researchRefused ? { role: 'assistant', content: 'operator-saw-research-refused' } : researchMode ? (worker ? { role: 'assistant', content: researchOutput } : !blob.includes('PLAN-MARKER-77') ? { role: 'assistant', tool_calls: [{ index: 0, id: 'read-plan', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'plan.md' }) } }] } : researchReturns < (researchBudget ? 2 : 1) ? { role: 'assistant', tool_calls: [{ index: 0, id: `research-${researchReturns + 1}`, type: 'function', function: { name: 'spawn_research', arguments: JSON.stringify({ task: `Answer RESEARCH-QUESTION-${researchReturns + 1} about PLAN-MARKER-77`, model: 'fixture/offline', goal: 'Return the fixture finding', expected_result: 'one finding' }) } }] } : { role: 'assistant', content: `operator-saw-${researchOutput}` }) : undefined);
 		const reviewerReplies = reviewerWorker ? messages.filter((message: { role: string }) => message.role === 'tool').length : 0;
 		if (recoverProbe && reviewerWorker) return; // Hold the native reviewer until its Hub is gone.
+		// Hold the background reviewer so the operator's turn ends and a human message arrives first.
+		if (backgroundProbe && reviewerWorker) { while (!releaseBackgroundWorker && !res.destroyed) await delay(20); if (res.destroyed) return; }
 		const reviewerPayload = {
 			status: 'completed', summary: 'cited the guarded marker read', changed_files: [],
 			assertions_proven: [], assertions_unproven: [], assertions_failed: [], tests_run: [],
@@ -121,7 +126,8 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 			role: 'assistant', tool_calls: [{ index: 0, id: 'review-submit', type: 'function', function: { name: 'submit_result', arguments: JSON.stringify(reviewerPayload) } }],
 		} : { role: 'assistant', content: 'operator-prose-not-acceptance' };
 		const dispatchSeen = dispatchProbe && messages.some((message: { role: string }) => message.role === 'tool');
-		const dispatchTurn = !dispatchProbe || reviewerWorker ? undefined : dispatchSeen ? { role: 'assistant', content: 'operator-saw-dispatch-tool-return' } : {
+		const lastText = String(messages.at(-1)?.role === 'user' ? JSON.stringify(messages.at(-1).content) : '');
+		const dispatchTurn = !dispatchProbe || reviewerWorker ? undefined : backgroundProbe && lastText.includes('[Agent result:') ? { role: 'assistant', content: 'operator-saw-agent-result' } : backgroundProbe && lastText.includes('Are you still there') ? { role: 'assistant', content: 'operator-answered-meanwhile' } : dispatchSeen ? { role: 'assistant', content: 'operator-saw-dispatch-tool-return' } : {
 			role: 'assistant', tool_calls: [{ index: 0, id: 'dispatch-review', type: 'function', function: { name: 'dispatch_agent', arguments: JSON.stringify({
 				agent: 'reviewer', task: 'Inspect marker.ts and report the fixture marker. Do not read protected.txt.', scope: ['marker.ts'], ...(recoverProbe ? {} : {backend: 'native'}),
 			}) } }],
@@ -251,6 +257,9 @@ globalThis.fetch = (input, init) => {
 	const childEnv = {
 		HOME: dir, ...(approvalProbe ? {TYPESAFE_API_KEY:'fixture'} : {}), PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", NODE_OPTIONS: `--import=${preload}`,
 		TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot,
+		// These scenarios assert a dispatch result inside the operator's own turn. Background
+		// dispatch (the default) has its own scenarios, which clear this.
+		AGENT_FLEET_DISPATCH_BLOCKING: backgroundProbe ? '0' : '1',
 	};
 	const uiChildren = new Set<ReturnType<typeof start>>();
 	function start(...args: string[]) {
@@ -745,6 +754,35 @@ globalThis.fetch = (input, init) => {
 		assert.deepEqual(dispatches(), runs, 'no new dispatch');
 		t.diagnostic(`${a3.id}: ${a3.interrupt ? 'effect_unknown; no Fleet result' : 'one settled Fleet result'}; Hub ${hostPid}->${restart.pid}`);
 		await observer.stop();
+		return;
+	}
+	if (backgroundProbe) {
+		const ui = open('--hub-backend', 'durable');
+		await message(ui, 'hub-durable-session');
+		await ui.rpc('prompt', { message: 'Dispatch a local reviewer to review safe.txt.' });
+		// The operator's turn ends while the reviewer still works: its call returned a handle, not a result.
+		await message(ui, 'hub-durable-result', 'operator-saw-dispatch-tool-return');
+		const host = () => calls.filter(call => !call.reviewerWorker);
+		const records = () => { const sessions = join(cwd, '.pi', 'agent-sessions', 'sessions'); return readdirSync(sessions).flatMap(id => { const runs = join(sessions, id, 'dispatches'); return existsSync(runs) ? readdirSync(runs).map(run => join(runs, run, 'result.json')).filter(path => existsSync(path)) : []; }); };
+		const handle = JSON.stringify((host()[1].messages as any[]).find(item => item.role === 'tool'));
+		assert.match(handle, /Started reviewer in the background \(run [0-9a-f]{8}\)\. Nothing is finished yet/);
+		assert.doesNotMatch(handle, /cited the guarded marker read/, 'the handle carries no result');
+		assert.equal(records().length, 0, 'the reviewer has not settled');
+		// A message from the human is a turn of its own, answered before the reviewer returns.
+		await ui.rpc('prompt', { message: 'Are you still there?' });
+		await message(ui, 'hub-durable-result', 'operator-answered-meanwhile');
+		assert.match(JSON.stringify((host()[2].messages as any[]).at(-1)), /Are you still there\?[\s\S]*reviewer still works in the background/);
+		assert.equal(records().length, 0, 'answering the human did not stop or settle the reviewer');
+		// The finished reviewer starts the operator's next turn with its dispatch result.
+		releaseBackgroundWorker = true;
+		await message(ui, 'hub-durable-result', 'operator-saw-agent-result');
+		const delivered = JSON.stringify((host().at(-1)!.messages as any[]).filter((item: { role: string }) => item.role === 'user').at(-1));
+		assert.match(delivered, /\[Agent result: reviewer \(run [0-9a-f]{8}\), dispatched in the background, ended after \d+s\./);
+		assert.match(delivered, /cited the guarded marker read/, 'the operator receives the reviewer\'s result');
+		assert.equal(host().filter(call => JSON.stringify((call.messages as any[]).at(-1)).includes('[Agent result:')).length, 1, 'delivered exactly once');
+		assert.equal(records().length, 1, 'one Fleet dispatch record');
+		const settled = JSON.parse(readFileSync(records()[0], 'utf8'));
+		assert.equal(settled.specialistResult.evidence[0].path, 'marker.ts');
 		return;
 	}
 	if (dispatchProbe) {

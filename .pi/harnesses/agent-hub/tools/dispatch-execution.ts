@@ -941,6 +941,9 @@ function createGuardedDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 				} catch (error) { return refusal(d, agent, params.task, 'assignment_not_admitted', String(error)); }
 			}
 			onUpdate?.({ content: [{ type: "text", text: `Dispatching to ${prepared.agent}...` }], details: { agent, task: prepared.task, status: "dispatching" } });
+			// Admitted, reserved and tracked: only the agent's own run is left. The Durable Hub
+			// answers the operator's call here and delivers this function's result later.
+			try { durableOwner?.launched?.({ agent: prepared.agent, task: prepared.task, tracked: tracking.writable, isolatedScope: tracking.isolatedScope }); } catch { /* the hand-off is the window's concern */ }
 			const run = await runWithAutoResearch(d, prepared, params, ctx, onUpdate, signal);
 			const result = await finishDispatch(d, prepared, params, run, tracking, ctx, onUpdate);
 			if (settle) {

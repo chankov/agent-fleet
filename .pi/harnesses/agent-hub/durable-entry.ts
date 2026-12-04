@@ -6,7 +6,7 @@ import {decisionScope} from '../lib/durable-decision-scope.ts';
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, unlinkSync, readdirSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Container, Markdown, Text, replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
@@ -18,7 +18,8 @@ import { refused, requestEndedMeanwhile, requestNotCurrent, serveSubmissionRead,
 import { isLiveSnapshot, renderActivity, liveOperator, liveWaitsForHuman, renderLive } from "./durable-live.ts";
 import type { OperatorView } from "../lib/operator-view.ts";
 import type { ExecutionHistoryStore } from "./ui/history-store.ts";
-import { withDurableLocalRole, type DurableLocalRoleCall, type DurableLocalRoleContext } from './durable-local-role-context.ts';
+import { withDurableLocalRole, type DurableLaunchedRun, type DurableLocalRoleCall, type DurableLocalRoleContext } from './durable-local-role-context.ts';
+import { checkScope } from './scope-gate.js';
 import type { createSubmissionRoleResult, ResearchBudgetStop } from "./durable-session-read.ts";
 
 function panelDirectory(kind: "decision" | "durable"): string | undefined {
@@ -77,6 +78,7 @@ export interface DurableTurnEvents {
 	/** A message sent while a request ran was not read by it: submit it as ordinary input now. */
 	undelivered?(ctx: ExtensionContext, text: string): void;
 }
+interface BackgroundAgent { readonly id: string; readonly agent: string; readonly task: string; readonly tracked: boolean; readonly isolatedScope?: readonly string[]; readonly startedAt: number; readonly run: AbortController; stopped: boolean }
 type DurableInstructionResult = { text: string; sourceEntryId: string };
 type DurableInstructionDone = (result?: DurableInstructionResult) => void;
 
@@ -317,6 +319,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			const text = steers.splice(0).join("\n\n");
 			try { turns?.undelivered?.(ctx, text); } catch (error) { report(error); }
 		}
+		flushAgentResults();
 		const live = liveLines?.join("\n");
 		if (ctx?.mode === "tui" && live !== liveShown) {
 			liveShown = live;
@@ -347,14 +350,21 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
         }
     }});
 	// Sending a message no longer interrupts a running request, so stopping one needs no request id.
-	pi.registerCommand("hub-stop", { description: "Stop the Durable Hub request that is running now", handler: async () => {
+	pi.registerCommand("hub-stop", { description: "Stop the running Durable Hub request and its agents; /hub-stop <agent> stops one background agent", handler: async name => {
 		if (!dir) return;
 		let stopped = 0;
+		const only = String(name ?? "").trim().toLowerCase();
+		if (only) {
+			for (const agent of backgroundAgents.values()) if (!agent.stopped && (agent.agent.toLowerCase() === only || agent.id === only)) { agent.stopped = true; agent.run.abort(); stopped++; show("hub-durable-notice", `Stopping ${agent.agent}; its process is being closed.`); }
+			if (!stopped) show("hub-durable-notice", `No background agent named ${only} is working.${backgroundAgents.size ? ` Working: ${[...backgroundAgents.values()].map(agent => agent.agent).join(", ")}.` : ""}`);
+			return;
+		}
 		for (const key of liveTurns.keys()) {
 			const command = readRecord<HubDurableCommand>(commandPath(dir, key));
 			if (!command || readRecord(receiptPath(dir, key))) continue;
 			if (publishRecord(cancelPath(dir, key), { requestId: command.requestId, ...command.fleetTask, requestedAt: Date.now() })) stopped++;
 		}
+		for (const agent of backgroundAgents.values()) if (!agent.stopped) { agent.stopped = true; agent.run.abort(); stopped++; show("hub-durable-notice", `Stopping ${agent.agent}; its process is being closed.`); }
 		if (!stopped) show("hub-durable-notice", "No Durable Hub request is running.");
 		observe();
 	} });
@@ -479,7 +489,8 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	const textOf = (content: string | readonly { type: string; text?: string }[]) => typeof content === "string" ? content : content.map(part => part.type === "text" ? part.text ?? "" : "").join("");
 	pi.registerMessageRenderer("hub-durable-input", (message, options, theme) => {
 		const box = new Container();
-		const label = sendLabel(agentOf(message.details));
+		// A message sent during a turn is not read yet: it reaches the operator with its next step.
+		const label = sendLabel(agentOf(message.details)) + ((message.details as { queued?: unknown } | undefined)?.queued === true ? " · queued until its next step" : "");
 		box.addChild({ invalidate() {}, render: (width: number) => [labelRule(width, label, "right", text => theme.fg("dim", text), text => theme.fg("muted", text))] });
 		box.addChild(new Markdown(textOf(message.content), options.outputPad, 1, getMarkdownTheme()));
 		return box;
@@ -672,20 +683,45 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
       const claimed = meta.task as Partial<typeof task> | null;
       return !!evidenceSessionDir && getEvidenceSessionDir?.()===evidenceSessionDir && Date.now()<expiresAt && !callSignal.aborted && dir===directory && sameAttachment(ctx, attached) && sameTask(command) && worktreeIdentity(attached.cwd)===command.worktreeIdentity && meta.worktreeIdentity===command.worktreeIdentity && claimed?.taskId===task.taskId && claimed.inputRevision===task.inputRevision && child.pid===meta.ownerPid && owner?.pid===meta.ownerPid && !!owner.instance && owner.instance===processInstance(owner.pid) && !readRecord(cancelPath(directory,key));
      };
-     const admit = () => valid() && journalCurrent(false);
      if (!session || !journal || !evidenceSessionDir || !isAbsolute(evidenceSessionDir) || !valid() || !journalCurrent(true)) throw refused(requestNotCurrent('the agent'));
-     const binding = new AbortController();
-     const refresh = () => { try { if (valid() && journalCurrent(false)) return; } catch { /* Lost live binding. */ } binding.abort(); };
+     // An agent runs as the window's own work, not as part of the operator's turn. Until it is
+     // launched the call is bound to the live request exactly as before. From the launch on it is
+     // bound to the Hub session, task and checkout: the operator's call returns at once, the turn
+     // may end, and the result is delivered as a new request. Other dispatch tools stay in the turn.
+     const background = tool === 'dispatch_agent' && backgroundDispatch();
+     const claimed = meta.task as Partial<typeof task> | null;
+     const sessionValid = () => !!evidenceSessionDir && getEvidenceSessionDir?.()===evidenceSessionDir && dir===directory && sameAttachment(ctx, attached) && sameTask(command) && worktreeIdentity(attached.cwd)===command.worktreeIdentity && claimed?.taskId===task.taskId && claimed.inputRevision===task.inputRevision;
+     const run = new AbortController();
+     let launched: BackgroundAgent | undefined;
+     const current = () => !run.signal.aborted && (launched ? sessionValid() : valid());
+     const admit = () => current() && journalCurrent(false);
+     const stopWithCall = () => { if (!launched) run.abort(); };
+     callSignal.addEventListener('abort', stopWithCall, { once: true });
+     if (callSignal.aborted) run.abort();
+     const refresh = () => { try { if (admit()) return; } catch { /* Lost live binding. */ } run.abort(); };
      const watch = setInterval(refresh, 50);
-     try {
-      const signal = AbortSignal.any([callSignal, binding.signal]);
-      const text = await withDurableLocalRole({ ...session, ...task, requestId, cwd: attached.cwd, signal, admit }, { evidenceSessionDir, journalFile: journal }, owner => inRequest(requestId, () => read.dispatch!(args, owner, tool)));
-      if (signal.aborted || !valid() || !journalCurrent(true)) throw refused(requestEndedMeanwhile('the agent'));
-      return steered(text);
-     } finally { clearInterval(watch); }
+     let handOff!: (agent: BackgroundAgent) => void;
+     const started = new Promise<BackgroundAgent>(resolve => { handOff = resolve; });
+     // The agent outlives the request's lease, so it gets a read grant bound to its own lifetime.
+     const dispatch = background ? grant!(run.signal).dispatch! : read.dispatch!;
+     const work = withDurableLocalRole({ ...session, ...task, requestId, cwd: attached.cwd, signal: run.signal, admit,
+      launched: info => { if (!background || launched || run.signal.aborted) return; launched = beginBackground(info, run); handOff(launched); },
+     }, { evidenceSessionDir, journalFile: journal }, owner => inRequest(requestId, () => dispatch(args, owner, tool)))
+      .then(text => ({ text }), (error: unknown) => ({ error }))
+      .finally(() => { clearInterval(watch); callSignal.removeEventListener('abort', stopWithCall); });
+     const first = await Promise.race([work, started]);
+     if ('id' in first) {
+      void work.then(outcome => endBackground(first, outcome, () => !run.signal.aborted && sessionValid() && journalCurrent(true)));
+      return steered(backgroundStarted(first));
+     }
+     if ('error' in first) throw first.error;
+     if (run.signal.aborted || !valid() || !journalCurrent(true)) throw refused(requestEndedMeanwhile('the agent'));
+     return steered(first.text);
     }), read.tool && command.operatorTools?.length ? { names: new Set(command.operatorTools.map(tool => tool.name)), waits: DURABLE_WAIT_TOOLS, call: async (name, args, callSignal) => {
      // The peer may still answer later: a bounded wait returns `pending` and the reply stays readable by its ID.
      if (name === 'coms_await' && !(typeof args.timeout_ms === 'number' && args.timeout_ms > 0)) args = { ...args, timeout_ms: DURABLE_COMS_AWAIT_MS };
+     const held = backgroundWriteRefusal(name, args, attached.cwd);
+     if (held) return { isError: true, content: [{ type: 'text', text: held }] };
      const scope = guardScope(Date.now() + OPERATOR_DECISION_MS, true);
      if (!scope.valid()) return { isError: true, content: [{ type: 'text', text: 'This Durable request is no longer current (a newer input, a cancel or a detach), so the tool did not run.' }] };
      const invoke = () => read.tool!(name, args, callSignal);
@@ -724,6 +760,65 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		return receiptPath(directory, key);
 	}
 
+	// ── Background agents ────────────────────────────────────────────────────────
+	// A dispatched agent is work of this window, not of the operator's turn: the operator stays
+	// free to answer the human and to dispatch more. A result is handed to the operator with its
+	// next tool result when a turn is running, and otherwise starts a turn of its own.
+	const backgroundDispatch = () => process.env.AGENT_FLEET_DISPATCH_BLOCKING !== "1";
+	const backgroundAgents = new Map<string, BackgroundAgent>();
+	const agentResults: { text: string; wake: boolean }[] = [];
+	const beginBackground = (info: DurableLaunchedRun, run: AbortController): BackgroundAgent => {
+		const agent: BackgroundAgent = { id: randomUUID().slice(0, 8), agent: info.agent, task: info.task, tracked: info.tracked, isolatedScope: info.isolatedScope, startedAt: Date.now(), run, stopped: false };
+		backgroundAgents.set(agent.id, agent);
+		try { turns?.display?.(); } catch { /* display only */ }
+		return agent;
+	};
+	const backgroundStarted = (agent: BackgroundAgent): string =>
+		`Started ${agent.agent} in the background (run ${agent.id}). Nothing is finished yet and this is not its result. ` +
+		`You are not blocked: answer the human, do read-only work, dispatch other agents, or end your turn if there is nothing else to do. ` +
+		`Its dispatch result will reach you by itself, as a tool note or as a new message marked "Agent result"; do not dispatch ${agent.agent} again and do not report its work as done before that.` +
+		(agent.tracked ? ` While it changes files you cannot use bash, and you can write only ${agent.isolatedScope?.length ? "outside its scope" : "after it finishes"}.` : "");
+	const endBackground = (agent: BackgroundAgent, outcome: { text: string } | { error: unknown }, stillCurrent: () => boolean): void => {
+		backgroundAgents.delete(agent.id);
+		const seconds = Math.round((Date.now() - agent.startedAt) / 1000);
+		const head = `[Agent result: ${agent.agent} (run ${agent.id}), dispatched in the background, ended after ${seconds}s. This is its dispatch result, not a message from the human.]`;
+		let body: string, wake = true;
+		if ("text" in outcome && stillCurrent()) body = outcome.text;
+		else if (agent.stopped) { body = "The human stopped this agent. Its work is unfinished and its output is not returned. Do not dispatch it again unless the human asks."; wake = false; }
+		else {
+			const refusal = "error" in outcome ? (outcome.error as { refusal?: unknown } | null)?.refusal : undefined;
+			body = typeof refusal === "string" && refusal ? refusal : requestEndedMeanwhile(agent.agent);
+		}
+		agentResults.push({ text: `${head}\n\n${body}`, wake });
+		if (dir) show("hub-durable-notice", agent.stopped ? `${agent.agent} stopped.` : `${agent.agent} finished after ${seconds}s; its result goes to the operator.`);
+		try { observe(); } catch (error) { report(error); }
+	};
+	/** A turn is not running: results that should continue the work become the next request. */
+	const flushAgentResults = (): void => {
+		if (!ctx || liveTurns.size || !agentResults.some(result => result.wake)) return;
+		const text = agentResults.splice(0).map(result => result.text).join("\n\n");
+		void submit(text, `agent-result:${randomUUID()}`, true).catch(report);
+	};
+	/**
+	 * A change is attributed by where and when it happened. While an agent that changes files
+	 * works, the operator's shell could change anything, and a write inside that agent's
+	 * observed paths could not be told from the agent's own.
+	 */
+	const backgroundWriteRefusal = (name: string, args: Record<string, unknown>, cwd: string): string | undefined => {
+		const writers = [...backgroundAgents.values()].filter(agent => agent.tracked);
+		if (!writers.length) return undefined;
+		const names = writers.map(agent => agent.agent).join(", ");
+		if (name === "bash") return `bash is unavailable while ${names} is changing files: the Hub could not tell a change your command makes from the agent's. Use read, grep, find and ls, or wait for the agent's result.`;
+		if (!["write", "edit"].includes(name) && !(name === "filesystem" && !["read", "stat", "inventory"].includes(String(args.operation)))) return undefined;
+		const open = writers.find(agent => !agent.isolatedScope?.length);
+		if (open) return `${open.agent} is changing files without a confined scope, so every change made now is observed as its own. Write after its result arrives.`;
+		const target = typeof args.path === "string" ? args.path : typeof args.file_path === "string" ? args.file_path : undefined;
+		if (!target) return `The target of this write could not be read, and ${names} is changing files. Write after its result arrives.`;
+		const path = relative(cwd, resolve(cwd, target)).split("\\").join("/");
+		const owner = writers.find(agent => checkScope([path], [...agent.isolatedScope!]).inScope.length);
+		return owner ? `${path} is inside the scope ${owner.agent} is working on (${owner.isolatedScope!.join(", ")}). Write outside it, or after its result arrives.` : undefined;
+	};
+
 	// ── Steering ─────────────────────────────────────────────────────────────────
 	// A message the human sends while a request runs does not cancel it. It reaches the operator with
 	// the result of its next tool call, so the call in flight (a working agent included) finishes first.
@@ -731,9 +826,12 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	// the turn never got to read (it made no further call) becomes the next request.
 	const steers: string[] = [];
 	const STEER_NOTE = "[The human sent this while you were working. It does not cancel your turn: take it into account from your next step on.]";
-	const steered = (text: string): string => steers.length ? `${text}\n\n${STEER_NOTE}\n${steers.splice(0).join("\n\n")}` : text;
+	const steered = (text: string): string => {
+		if (agentResults.length) text = `${text}\n\n${agentResults.splice(0).map(result => result.text).join("\n\n")}`;
+		return steers.length ? `${text}\n\n${STEER_NOTE}\n${steers.splice(0).join("\n\n")}` : text;
+	};
 	const steeredResult = <T extends { content: { type: string; text?: string }[] }>(result: T): T =>
-		steers.length && Array.isArray(result?.content) ? { ...result, content: [...result.content, { type: "text", text: steered("").trimStart() }] } : result;
+		(steers.length || agentResults.length) && Array.isArray(result?.content) ? { ...result, content: [...result.content, { type: "text", text: steered("").trimStart() }] } : result;
 
 	// Keys whose host this process started and has not seen end (including its one restart and its closing).
 	const hostRunning = new Set<string>();
@@ -806,7 +904,9 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 				else reject(Error('Durable instruction ended without a final answer'));
 			}).catch(reject);
 		}),
-		/** A request of this process is running, waiting or cancelling. */ busy: () => liveTurns.size > 0, /** The request in flight for the below-editor operator line, or null. */ operator: (): OperatorView | null => operatorNow,
+		/** A request of this process is running, waiting or cancelling. */ busy: () => liveTurns.size > 0,
+		/** Agents this window dispatched that are still working and were not told to stop, oldest first. */
+		backgroundAgents: (): readonly { id: string; agent: string; task: string; startedAt: number; tracked: boolean }[] => [...backgroundAgents.values()].filter(agent => !agent.stopped).map(({ id, agent, task, startedAt, tracked }) => ({ id, agent, task, startedAt, tracked })), /** The request in flight for the below-editor operator line, or null. */ operator: (): OperatorView | null => operatorNow,
 		/**
 		 * Steer the request in flight with a message from the human instead of interrupting it. False when
 		 * nothing of this process runs: the caller then submits the message as ordinary input.
@@ -815,7 +915,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			if (!dir || !liveTurns.size || !text.trim()) return false;
 			ctx = next;
 			steers.push(text);
-			show("hub-durable-input", text, { steer: true });
+			show("hub-durable-input", text, { steer: true, queued: true });
 			try { observe(); } catch { /* display only */ }
 			return true;
 		},

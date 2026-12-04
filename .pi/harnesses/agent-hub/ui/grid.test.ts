@@ -255,7 +255,7 @@ test("the operator line sits above its agents, turns its mark while something ru
 	assert.notEqual(widget.render(120)[0][0], before);
 	// Only agents work: the same line, the operator named as waiting for them.
 	operator = null; grid.updateWidget();
-	assert.match(widget.render(120)[0], /^[⬘⬗⬙⬖] operator  waiting for agents$/);
+	assert.match(widget.render(120)[0], /^[⬘⬗⬙⬖] operator  free · agents work in the background · you can keep talking · \/hub-stop stops them$/);
 	// The human is awaited: the mark stops, and the agents' ordinary tick is enough.
 	operator = { state: "waiting", label: "a guard decision" }; rows = []; grid.updateWidget();
 	assert.deepEqual(widget.render(120), ["◆ operator  needs you: a guard decision"]);

@@ -36,6 +36,9 @@ test('A1: normal Durable ingress settles a native inspection reviewer', { timeou
 test('A1: Damage Control refuses a native reviewer\'s protected read without settling', { timeout: 110_000 }, async t => {
 	await exercise(t, false, 'a1-dispatch-deny');
 });
+test('A1: a background reviewer leaves the operator free and its result starts the next turn', { timeout: 120_000 }, async t => {
+	await exercise(t, false, 'a1-background');
+});
 
 test('A1: Durable UI slash restart reruns the native reviewer without a Hub turn', { timeout: 110_000 }, async t => {
 	await exercise(t, false, 'a1-command-restart');
