@@ -1,5 +1,192 @@
 # Agent Fleet changelog
 
+## 3.0.0
+
+### Major Changes
+
+- 0907faa: Remove the Legacy Hub backend. The Hub now runs on the Durable backend only, and the launcher refuses, with the reason, every start Durable cannot serve instead of starting a Legacy Hub.
+
+  Before upgrading:
+
+  - The Hub needs Linux (x64 or arm64) with procfs. On any other platform `just fleet` no longer starts a Hub.
+  - `--no-session` and `--api-key` are refused for a Hub: it has to persist its session and uses your configured Pi credentials.
+  - `--continue`, `--resume`, `--session`, `--fork` and `--session-id` are refused for a Hub. Continue a Hub conversation with `just fleet --fleet-session <id>`; the Hub prints that command when it starts and when it exits. Hub conversations that were started on the Legacy backend cannot be reopened in a Hub.
+  - `--hub-backend legacy` is refused. `--hub-backend durable` is still accepted and changes nothing.
+  - `AGENT_FLEET_DURABLE_ENABLED=0` now refuses new Hub sessions instead of selecting Legacy; attaching with `--fleet-session` still works for inspection and cancellation.
+  - Without a working `bwrap` sandbox the Hub and its researchers still start, and reviewer and editor dispatch is refused before launch. Before, such a machine started a Legacy Hub.
+  - Starting the Hub with a plain `pi -e .pi/harnesses/agent-hub/index.ts` is not supported; use `just fleet`.
+
+  What a Durable Hub does is unchanged. Removed with the backend: the operator drift check on the Hub's own turns, which only ran when Pi took the operator's turn in the Hub process.
+
+### Minor Changes
+
+- 0fe05c0: Start Hub sessions on the Durable backend, on Linux (x64 or arm64). Reattach to inspect the full conversation, pending decisions and accepted results. While the operator works, a live panel above the editor shows each tool call it makes (running, done or failed, with its duration) and the newest lines of its answer as it is written. Each result is preceded by a summary of those calls, which a reattached Hub shows too. Input, activity and results use the session background; a full-width rule marks where each message starts: "To Operator" on the right for what you send, "Operator Result" on the left for the answer. A read-only answer with no scope, deliverable or change is reported as a consultation instead of "NOT accepted".
+
+  Recover local role assignments and peer deliveries across restarts, preserve role permissions, and reuse independent review evidence for the matching revision. When an interrupted action has an unknown outcome, the Hub keeps it pending and never replays it. After inspecting the effects, close it with `/hub-reconcile <requestId>` so the session accepts new input and records the interruption in model history. Verified successor peers can recover a correlated answer without resubmitting the original turn. Durable storage now checks compatibility before migration and expires settled peer payloads after their retention window.
+
+  Before upgrading:
+
+  - Node.js 22.19 or newer is required (previously 18).
+  - Run `just fleet deps` (or `just fleet setup --allow-exec`) once. The Hub runtime now pins Pi and Pi Durable 1.10.0 and `just fleet` stops at its preflight until it is installed.
+  - The operator has its full tool catalog (`read`, `bash`, `edit`, `write`, `ask_user`, `dispatch_agent`, `spawn_research` and the rest of the active catalog). Each call runs through the session's Damage Control and Hub checks, and a refused call returns the guard's reason to the model. If the Hub stops during a call, that call is reported with an unknown outcome and is never run again automatically.
+  - Subagents run on the native runtime: researchers with `read`, `grep`, `find` and `ls`, reviewers with their read-only catalog (and `bash` for run-checks), editors with their full catalog in the OS write sandbox, limited to their scope. Give an editor's scope as files or directories and put new files inside a scoped directory. An interrupted subagent is never restarted automatically. See "Local Durable worker permissions" in `docs/agents.md`.
+  - A pasted clipboard image now reaches the operator as an image, and a copy in the session artifacts can be handed to subagents.
+
+- 68dfacc: Goal-led autonomy: the human's confirmed goal decides the task, and the task tier is gone. This entry is the migration summary; the other changesets of this release describe each part.
+
+  - Removed tool: `set_task_tier`. The operator declares risk and scope with `set_risk_scope(risk, scope, reason)`, and only a confirmed new goal starts a task.
+  - Removed setting: `agent-turn-timeout-s`. The watchdog stops a child after `watchdog-silence-min` minutes (default 15) without observed activity; delete the old key.
+  - Reviews close on a valid, complete findings list without an open blocking finding; the finding cap is removed.
+  - One automatic retry of a stopped specialist under an active goal, only when the stop is proven safe; a second stop goes to you.
+  - Usage counters appear only in `/af-hub-report` and `/af-audit`.
+
+  Old sessions with tier and `new_task` records still restore, move in the tree and audit. See section 7 of `docs/MIGRATION-agent-fleet.md`.
+
+### Patch Changes
+
+- 477d0fc: Fix reviews sent to a Claude Code peer never coming back to the Hub.
+
+  - The reviewer brief asked for a fenced `review-findings` block at the end of the reply, while review protocol v1 asked for one JSON object as the whole reply. A peer that did both was rejected as unreadable, so every such review stayed pending. The instructions now agree (the block ends the `report` string), and a final frame with an opening paragraph before it or `review-findings` blocks after it is accepted, with the surrounding text moved into the report.
+  - One failed or slow read of the Claude pane no longer makes the bridge give up on a turn it already submitted. It reads again on the next poll.
+  - When Claude Code ends its turn with a reply that is not a final review frame, the Hub now gets an error with that reply as written. Before, the bridge only logged `remains pending` and the operator kept waiting.
+
+- f95c394: Fix coms replies that never reached a Durable Hub request. A `coms_await` no longer holds the request's other calls, so one slow peer cannot keep back another peer's finished answer, and it waits 2 minutes by default under Durable Hub before returning `pending`. The Claude Code bridge now reads a finished turn from Claude Code's own transcript when the Stop hook is not registered, accepts a finished reply to its own request even when Claude left the sentinel out, reads a sentinel that a narrow pane wrapped across rows, and the peer launcher says when the Stop hook is missing.
+- a252fa3: Automatic compaction with recovery for the Hub operator and every subagent, before Pi's own reserve.
+
+  - The Hub operator's Durable conversation now compacts once it passes 70% of the model's window (Pi's own reserve still wins when larger), and the same request continues by itself. Before, it compacted only near the window's end. Notes on the tool results that pass 50% and 60% ask the operator to write its findings into its reply first, since a summary sees only the first 2000 characters of each tool result.
+  - The operator's `request_compaction` works on the Durable Hub: the host compacts after the turn and continues with `continuationPrompt` in the same request. Before, it queued a compaction that never ran.
+  - Specialists, researchers and delegates get the same notes and, before the adapter compacts a stopped run, one checkpoint turn in which the model writes its findings down (skipped past 80%). A Pi threshold compaction that would start while the run is stopped waits for the adapter's, and when Pi compacted anyway the run now continues instead of ending aborted. A child's result is what it writes after its last continuation.
+  - The Durable operator sees the registered description and schema of `dispatch_agent` and `spawn_research`, and empty optional values (`""`, `null`, `[]`) or a `worktree` that is the current checkout no longer turn an ordinary dispatch into a refused linked-checkout or private-configuration review.
+  - The operator line says `◆ operator  needs you` while the operator's question waits for you.
+  - The start banner and `/af-dispatch-policy` say that the operator's dispatches run natively and that `backend: "coms"` sends a single reviewer to its peer.
+
+- Hub goals now work on a Durable Hub. One Durable request counts as one operator turn: when it ends the goal is evaluated and its follow-up is submitted as the next request, `/hub-cancel` pauses the goal, and a request whose effect is unknown pauses it without repeating anything (close it with `/hub-reconcile`, then `/af-goal resume`). You cannot move in the session tree while a request is in flight. The Durable operator's classification tool is `set_risk_scope(risk, reason)`; it still cannot change the task's scope, and old Durable records that carry a tier are read as before.
+
+  The panel below the prompt has a new operator line between the goal checklist and the agent strip. It shows what the operator's own turn is doing, with one activity mark that turns only while something runs: accent while the operator works, dim while only agents work, stopped as `◆ operator  needs you` when a decision is awaited. On a Durable Hub this line replaces the `◆ operator · …` header of the live panel and the `Durable Hub · …` status row above the editor; the live panel keeps the tool calls and the newest lines of the answer.
+
+  A Durable request whose host never starts no longer blocks the session. Nothing of such a request ran, so the Hub restarts its host once and, if that fails too, records the request as not started and tells you to send the message again; the next message is submitted at once instead of waiting three minutes for a result that cannot arrive, and a held goal pauses. A request that a host did take and then lost is unchanged: its effect is unknown, it is never repeated, and `/hub-reconcile` closes it. A cancel that arrives after the answer was already recorded keeps that answer instead of showing only the cancellation. A re-confirmed goal no longer offers a retry that the earlier confirmation granted, and a long role command no longer re-reads the whole session journal twenty times a second.
+
+  The goal checklist moved above the prompt and every step now carries the same mark, with a different one only for the step being worked on. The strip below the prompt, the Fleet dashboard and `/af-agents-history` draw one tree with one set of status marks, led by the operator. Leaving and continuing a Durable session keeps the goal, the checklist and the process state, and rebuilds the agents history from the session's receipts; the Hub prints the command that continues the session (`just fleet --fleet-session <id>`) at start and on exit. A goal no longer pauses with "the follow-up turn did not start" when you type while its follow-up is being submitted, and a starting host is no longer reported as an unknown effect.
+
+  On a Durable Hub, a message you send while a request runs now steers it instead of interrupting it. Before, any new message revoked the running request's permissions: its agents were stopped and further calls were refused with `Guarded dispatch unavailable`. Now the request keeps running, your message appears in the transcript and reaches the operator with its next tool result, and a message the turn never reads becomes the next request. `/hub-stop` stops the request that is running, without a request id.
+
+  One forwarded Durable call (a dispatch or a research run) is now bounded by a fixed 30 minutes per model attempt for its transport lease, because specialists no longer have a turn deadline to derive it from.
+
+- a252fa3: New guide `docs/durable-hub.md`: how the Hub runs on Pi Durable, its requirements, what happens to a message sent while a request runs, how to stop, continue and recover a session, how the operator's surface differs, and a table of what changed from the removed Legacy backend. The root README, the agent-hub README, the architecture, setup, getting-started, extension and migration guides (new section 8), the goal guide and the coms skill now describe the Durable Hub and the goal features, and no longer give Legacy-only advice (`--continue`/`--resume` for a Hub, a plain `pi -e` Hub launch, Esc to stop the operator, the Hub's own 60/70/80% pressure guard).
+- cc46f38: Fix Durable Hub agents being stopped by a typed message, and the dead ends that followed a stopped agent.
+
+  - A message typed while an agent works no longer stops that agent. Pi hands every event a new context object and the Hub compared the object instead of the session, so each steering message looked like a detach and killed the running reviewer, editor or researcher.
+  - A research or dispatch call that returns nothing now tells the operator why (the request is no longer current, its Fleet run allowance ended, or the tool is unavailable in the Hub window) instead of `Guarded dispatch unavailable`.
+  - An agent stopped with its request (`/hub-stop`, `/hub-cancel`) is recorded as stopped by the human, not as an unknown effect, so the next typed message may dispatch it again without `/af-retry`. A stopped editor releases its writer scope once the Hub has seen its process close; before, the next editor was refused with `Unsettled assignment` for the rest of the task.
+  - `/af-recover continue` and `recover_task` work for a reviewer that ran as a native child and whose process the Hub saw end. They required a Durable worker record that native runs never create, so they always answered `the predecessor binding could not be verified`. A reviewer whose end was not observed (the Hub went down mid-run) is still not continued.
+  - An explicit `backend: "coms"` dispatch whose peer is missing or not read-only is recorded as not started and names the routed peer with the command that starts it (`just fleet peer <peer> --read-only --project <project>`). Once the peer is live the same dispatch can be repeated; before, the refusal counted as an unknown effect and blocked the retry. Other routing refusals that launch nothing are recorded the same way.
+  - `comms`, `external reviewer` and `peer reviewer` in a message turn on the peer tools, like `coms` does.
+
+- 068a7a2: Fleet View polish. `q` now goes back on every Fleet screen, including the System 1 communication viewer (pair → list → Fleet), and the footers say `q/Esc`. The strip below the prompt is now read-only and always lists the working agents. It has no `j`/`k`, Enter, `x`/`r` or `1` keys and no `Alt+I` toggle, so every key reaches the prompt. Use `Alt+A` to work with a run. Task-triage metadata moved from the Fleet Dashboard body to the Fleet config Runtime tab (`c`, then `0`, or `/af-config runtime`). The dashboard header keeps a one-field `triage <stage> · N blockers` badge, so worker rows are no longer pushed down. The btw panel also closes with `Ctrl+Q`; plain `q` stays composer text there. On narrow terminals the Hub footer drops the Agent Fleet version first and keeps the context gauge visible.
+- 858877e: A confirmed Hub goal grants one automatic retry when the watchdog stops a read-only specialist and its whole process tree ended. The operator retries once with `RETRY_OF: <operationId>` as the task's first line and a scope and deliverables within the original; the Hub binds it to the original operation, refuses a wider one, and pauses the goal for `/af-recover` if it stops again. Writers, human stops and stops without proof go to `/af-recover` as before. `/af-audit` and `/af-recover inspect` show the goal's grant.
+
+  The retry runs only while the goal that granted it is active, and only a `RETRY_OF` first line names it. The whole process tree must have ended, delegate children included: each delegate runs in its own process group, and the Hub checks that group too.
+
+  Only the `RETRY_OF` dispatch spends the goal's grant; re-dispatching the original contract without it is refused, and `/af-recover` can take a waiting grant over as an ordinary one-use retry. A grant is spent once per session, so moving in the tree to before the retry cannot launch it again, and the goal is checked again right before the child starts. A narrower scope must be proved (`src/**` is not inside `src/*`).
+
+- d0c77e8: A confirmed new Hub goal now starts a new task. Before, a goal lived in whatever task was current, and only the model's `set_task_tier(new_task)` started a task.
+
+  - `propose_goal` takes the goal's checklist (`checklist`, in `set_assertions` form). Until you answer "Yes", the checklist is a draft: the current ledger, goal and task do not change, and "No" leaves everything as it was. Without a checklist, the current ledger is used, as with `/af-goal --ledger`.
+  - The question says that a new task starts and lists the open process obligations of the current work that the new goal closes. `/af-audit` records them with the reason "new goal".
+  - A checklist row keeps its proof only when the current ledger has it proven for the current task at the current revision with the same text, source and check. Every other row starts open.
+  - A task-triage input that was waiting for a task decision no longer blocks `propose_goal`: the new goal binds it to the new task, so one confirmation is enough.
+  - A new goal is refused while a specialist, research job or panel of the current task is still running.
+  - The switch is one journal record. A resume or a `/tree` move reads the session through it, so a crash right after it still restores the new task with its goal, ledger, process obligations and triage binding. If the Hub cannot finish the switch after writing the record, dependent work stays refused until you resume or move in the tree.
+  - The live goal's own condition again (`/af-goal --ledger` with no new condition, or the operator re-proposing after a checklist change) re-confirms the current ledger in the same task, as before.
+
+  The transition record also carries the request the human confirmed the goal for, so a restart right after the switch restores it; the rows that kept their proof are bounded by the ledger itself, and the record is checked against the reader before it is written.
+
+- 18eedb0: Run dispatched agents in the background, so the Hub operator is never blocked by one.
+
+  - `dispatch_agent` answers `Started <agent> in the background` as soon as the dispatch is admitted and its agent is about to run. The operator can answer you, read, dispatch a reviewer beside an editor, or end its turn. Refusals still come back directly.
+  - A message you type while agents work is read by the operator at once, as a request of its own inside the same task. Before, it waited until the agent returned, although the transcript showed it as sent.
+  - When an agent ends, the Hub runs the same acceptance, evidence, scope and review checks as before and delivers the dispatch result once: with the operator's next tool result, or as a new request marked `Agent result`. An active goal waits for that turn.
+  - While an agent that changes files works, the operator has no `bash` and may write only outside that agent's scope, and only when the runtime confines the agent to it. Read-only agents put no limit on the operator.
+  - `/hub-stop` also stops background agents; `/hub-stop <agent>` stops one.
+  - A message sent during a running turn is marked `queued until its next step` in the transcript.
+  - `AGENT_FLEET_DISPATCH_BLOCKING=1` restores the old behaviour.
+
+- e1f5eea: Fix the Hub window freezing for about a minute each time it started an agent.
+
+  Before starting an agent without a scope, the Hub checks every file of the repository against `.pi/damage-control-rules.yaml`. Each check read and parsed the whole rules file again, so a repository with tens of thousands of files blocked the window for 60 to 70 seconds before the agent's process even started. The parsed rules are now reused until the file changes, an edit to the rules still applies to the very next check, and an invalid rules file still denies access.
+
+- 9eeabf0: Hub goal (`/af-goal`). A goal is a completion condition for the current task that you confirm once. While it is held, its checklist (the assertion ledger plus the process obligations) stays under the prompt, and after every turn the Hub checks recorded state and starts the next turn itself until the goal is met. No model judges completion: a goal is met when every row is proven for the current revision and the process is accepted.
+
+  Ways to set a goal:
+
+  - `/af-goal <condition>`: the operator builds the checklist.
+  - Plain words, in any language: the operator calls the new `propose_goal` tool.
+  - `/af-goal --ledger`: confirms the current ledger directly.
+  - A coms peer, the Hermes conductor or a Codex chat sends the request.
+
+  Every way ends in one confirmation that only you can give. A request from outside the Hub is labelled as such, and a Hermes watchdog request cannot propose a goal.
+
+  The goal pauses on any of these:
+
+  - Esc;
+  - a hold such as a pending recovery or task transition;
+  - rows that need you;
+  - two Hub-started turns without recorded progress;
+  - the operator's `pause_goal`.
+
+  `/af-goal` shows the status, and `pause`, `resume` and `clear` are yours alone. The Fleet header shows `◎ goal N/M`, and `/af-audit` lists the goal's transitions.
+
+  `propose_goal` is listed in every session and adds about 560 characters to the tool schemas. `pause_goal` is listed only while a goal is held. See `docs/hub-goal.md`.
+
+- 467b5a1: The Hub follows the session tree. Moving with `/tree` now rebuilds the Hub's recorded state from the branch you moved to, as a resume does. That state is the task, the pending task transition, the process state, the recovery history, the declared tier, the assertion ledger, the goal, the tool catalog and the capability packs. Before, the Hub kept the old branch's state in memory after `/tree`. The process keeps its monitor, coms identity, evidence directory and configuration, and no startup notice repeats.
+
+  The Hub refuses the move, and says why, while it is still settling a turn, a compaction or its recovery turn is pending, input typed after a failed compaction is retained, the active goal's follow-up turn has not started, a dispatch, research, `/af-poll` or `/af-debate` is running, a goal confirmation waits for your answer, or an interrupted operation awaits a continue or retry decision in `/af-recover`. If the restore fails after the move, the Hub says so and refuses dependent work until a restore succeeds. `/af-allow` exemptions stay, as they do across a resume: the workspace does not branch.
+
+  A resume also restores from the current branch now. A session resumed on an older branch gets that branch's state instead of whichever branch was written last. A resume also keeps the session's saved capability packs and decisions; before, startup's own reset replaced them with defaults.
+
+  Hub goal fixes: a follow-up counts as started only when its own run starts, so a queued peer turn is no longer taken for the goal's turn. A second wait for a compaction recovery turn is no longer left without a re-check. The pause notice for rows that need you shows each row id as one safe line. `/af-audit` no longer reports that a goal replaced another when the two goals were confirmed on sibling branches.
+
+- 69e09de: The task tier is gone from the Hub's state, journal and screen. Nothing assumes or restores a tier any more, the no-progress guard no longer fingerprints it, and the brief, the operator prompt, `/af-audit`, the Fleet dashboard and the status line no longer show it. The status line and the operator prompt also stop showing dispatch, research and review counters; `/af-hub-report` now lists the current task's dispatches, research runs, review rounds and active minutes, and `/af-audit` keeps its records. Old sessions whose journal carries a tier still restore, move in the tree and audit; the tier is ignored.
+- 75b7220: The harness runtime dependencies now install Pi 1.10.0 instead of 1.1.0. `just fleet deps` (and the setup step that runs `npm ci` in `.pi/harnesses`) installs the Pi library that native File Discovery uses for its `find` and `ls` runs. File Discovery now accepts Pi 1.1.0, 1.7.0 and 1.10.0, the three versions whose tool results it was checked against; with any other installed version native discovery is unavailable, as before. Native specialists, research helpers and peers still run on any Pi 1.1.0 or later; the Hub itself runs on the pinned Pi and Pi Durable 1.10.0.
+
+  Pi Durable upgrades saved conversations to SQLite schema 3 on first use. Fleet tests the migration on a copy first. Back up your sessions before upgrading if you need to return to Pi 1.7.0.
+
+  The repository's own tests now run on Pi 1.10.0.
+
+- 8be4981: A review now closes on its findings list instead of counting findings in the reviewer's text: the list must be valid and complete (every open finding has a status) and have no open blocking finding. All other closure conditions stay: the independent-review practice, a reviewer who did not author the change, a stable revision, full scope, independent runtime evidence and the same task. The tier-based finding cap (1/2/5), the reviewer's numeric finding budget and the "FINDING BUDGET EXCEEDED" notice are removed; a blocking finding must still enforce a registered requirement. Recommendations and late findings for the human appear in `/af-audit` as `review_finding`. An approving reviewer that returns no list does not close the review: ask it once more.
+
+  A new findings list (a review focus, changed requirements or a wider scope) carries the previous list's open findings, which still need a status by number. Glob scopes are compared with the scope gate's matching, so a narrower glob continues the list. A location with a column (`file:12:5`) reads as line 12 of that file.
+
+  Only a reviewer assigned `independent-review` changes the findings list; advice from another practice never marks a finding fixed. A task has one list: a reviewer that returns reads the latest version any reviewer kept, and a list answered against an older version is refused as stale. A private-configuration review also closes on a findings list. An approval kept before findings lists is not reused. There is no cap on the number of findings; one list is bounded by size (1 MiB) with a diagnostic.
+
+- 78e58ad: A reviewer now returns a numbered findings list: native reviewers in `submit_result`'s new `review` field, coms peers as a fenced `review-findings` JSON block. A follow-up review receives the open findings by number and the numbered changes since the previous round, and gives each open finding a status; a commit between rounds no longer forces a full review. A new blocking finding counts only with a registered requirement and inside the change it names (or as a regression in an untouched file); otherwise it goes to the human. An invalid list is refused and the operator asks once more. The dispatch result reports the list in `details.reviewFindings`. Review closure itself is unchanged until the list replaces the finding count.
+- 13b2a69: Give the reviewer a read-only shell in every review, so it can read commits and diffs with git.
+
+  - A native reviewer now has `bash` in an ordinary review, not only in the check modes. The shell runs inside the same write-denying sandbox (bubblewrap on Linux, Seatbelt on macOS): the source tree is read-only at the operating-system level, and the reviewer's brief forbids commands that change files, the index, branches or configuration. When the sandbox is unavailable the review runs on the read tools as before and is told it has no shell. Under exact-action confirmation a review keeps no shell.
+  - "Review the last two commits" works again on a tree with uncommitted changes: dispatch the reviewer without `review_mode`, and it reads the commits with `git show`. The refusals of the checkpoint modes (`review_head requires a committed current-state review`, `operator_state_dirty_commit_target`) now say this.
+  - The researcher and a read-only Claude Code peer are unchanged: neither has a shell.
+
+- b59bd29: The operator tool `set_task_tier` is replaced by `set_risk_scope(risk, scope, reason)`. It declares the current task's correctness risk and process scope and binds a pending task-triage input to the same task; it has no tier and no `new_task`. The model can no longer start a new task: the task-supersession question, its reserved task ids and task triage's new-task path are gone, and a new task starts only when the human confirms a new goal. Sessions journaled with `set_task_tier` still restore; the Hermes dashboard shows the new tool.
+- f888eed: Four Hub rules no longer depend on the task tier (trivial, small, feature, project); they follow the task's declared scope and risk, or are the same for every task.
+
+  - Nested delegation is always available, within its own caps (4 helpers, depth 1). Before, only feature and project tasks could delegate.
+  - A specialist's session is recycled after 5 runs for every task (or earlier by context), instead of 3 at trivial and small. `session-recycle-runs` can still lower it.
+  - An assignment with the `architecture` practice, or a `reviewer` with `security`, needs a declared scope `wide` or risk `high`; before, it needed tier feature or project. The refusal says to widen the scope (or raise the risk) with a reason, and a corrected classification lets the same dispatch run again. The dispatch-triage candidate filter uses the same check.
+  - The ledger and evidence tools are active for a high risk or a wide scope (and, as before, while a goal is held or prepared, or on an explicit verification request); before, tier feature or project activated them.
+
+  A confirmed new goal's task now also opens with the ledger tools when it replaces a goal that was held.
+
+- 0d17f44: Specialists, research helpers and delegates no longer have a turn deadline. Before, a run was stopped after 10 or 30 minutes by task tier, however actively it worked. Now the watchdog stops one only after a period without observed activity: `watchdog-silence-min` minutes (default 15, integer 1–1440) in `## agent-hub`.
+
+  - Observed activity is any line the child writes (model output, tool progress, a tool start or end) and its delegated helpers' events. A child that keeps working is never stopped for time.
+  - A human approval wait for the child (Damage-Control access escalation or a System 1 damage-guard hold) stops the clock; it restarts when you answer.
+  - Each nested delegate has its own clock with the same threshold, so a hung delegate is stopped even while a sibling keeps the parent busy. Its activity, tool progress included, also counts for its parent, and a human approval wait for the parent holds the delegates' clocks too.
+  - `/af-watchdog off` does not disable this rule; only the threshold can change.
+  - A stopped run reports `silence_timeout` with how long nothing was observed, the threshold and the setting that changes it.
+  - `agent-turn-timeout-s` is retired: the Hub ignores it with a warning and `doctor` flags it. Remove the key and use `watchdog-silence-min` if 15 minutes does not fit.
+
+  Deadlines of individual tools (`recon-search-timeout-s`) and of the Hub's own short model calls (drift judge, return extraction) remain. Coms peers are unchanged: a peer that does not answer in time stays `pending`, and the Hub can wait for its reply by `msg_id`.
+
 ## 2.3.2
 
 ### Patch Changes
