@@ -66,6 +66,7 @@ export interface ComsListParams {
 }
 
 export interface ComsSendParams {
+	directRequest?: { task: string; request: string };
 	require_delivery_v1?: boolean;
 	expected_session?: string;
 	review_protocol?: "v1";
@@ -113,7 +114,9 @@ export interface ComsListResult {
 export interface CreateComsPeerDeps {
 	pi: ExtensionAPI;
 	getContext: () => ExtensionContext | null;
+	getContextPercent?: () => number | null;
 	onPeersChanged?: () => void;
+	onDirectPrepared?: () => void;
 	getDeliveryOwner?: () => string | undefined;
 	acceptInbound?: () => string | null;
  instructionReceipts?: boolean;
@@ -146,6 +149,8 @@ export class ComsConnectError extends Error {
 }
 
 export function createComsPeer(deps: CreateComsPeerDeps) {
+	const contextPercent = (ctx: ExtensionContext | null) =>
+		deps.getContextPercent ? deps.getContextPercent() : ctx?.getContextUsage()?.percent ?? null;
 	const { pi } = deps;
 	const peerCards = new Map<string, AgentCard & { staleCount: number }>();
 	const pendingReplies = new Map<string, PendingReply>();
@@ -414,13 +419,14 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 
 	function handlePing(socket: net.Socket, envelope: PingEnvelope): void {
 		const ctx = deps.getContext();
+		const percent = contextPercent(ctx);
 		const card: AgentCard = {
 			name: identity?.name ?? "unknown",
 			purpose: identity?.purpose ?? "",
 			model: ctx?.model?.id ?? identity?.model ?? "unknown",
 			color: identity?.color ?? "#36F9F6",
-			context_used_pct: ctx?.getContextUsage()?.percent ?? null,
-   context_measurement: ctx?.getContextUsage()?.percent == null ? "unknown" : "measured",
+			context_used_pct: percent,
+   context_measurement: percent == null ? "unknown" : "measured",
 			queue_depth: waitingInboundCount(),
 			pane_id: herdrPaneId() ?? null,
 			status: peerStatus(),
@@ -473,7 +479,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 			if (ctx) identity.delivery_binding = piBinding(ctx,identity.project,!!identity.read_only);
 			writeRegistryAtomic(buildLiveRegistryEntry(identity, {
 				now: nowIso(), pid: process.pid, model: ctx?.model?.id,
-				contextUsedPct: ctx?.getContextUsage()?.percent, queueDepth: waitingInboundCount(),
+				contextUsedPct: contextPercent(ctx), queueDepth: waitingInboundCount(),
 			}), identity.project);
 		} catch { /* best effort */ }
 	}
@@ -564,7 +570,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 		catch (error) { throw new ComsConnectError("bind", error); }
 		const startedAt = nowIso();
 		let contextUsedPct: number | null = null;
-		try { contextUsedPct = options.ctx.getContextUsage()?.percent ?? null; }
+		try { contextUsedPct = contextPercent(options.ctx); }
 		catch { /* unavailable measurement must not prevent registration */ }
 		// Publish a complete entry atomically on the FIRST write. Native readers
 		// require heartbeat_at; waiting for keepalive otherwise exposes ENTRY_INVALID.
@@ -604,7 +610,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 				source: `coms:${sessionId}`,
 				onError: (error, dialect) => audit({ event: "presence_dialect_rejected", dialect, reason: error?.message ?? String(error) }),
 			});
-			void herdrPresence.report("idle", { name, project, contextUsedPct: 0, queueDepth: 0 });
+			void herdrPresence.report("idle", { name, project, contextUsedPct, queueDepth: 0 });
 			herdrWatch = new HerdrAgentWatch({ ownPaneId: paneId, onChange: herdrSyncPeerCards });
 			void herdrWatch.start();
 			audit({ event: "presence_backend", backend: "herdr", pane: paneId });
@@ -629,7 +635,7 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 			if (herdrPresence) {
 				void herdrPresence.report(turnState, {
 					name: identity.name, project: identity.project,
-					contextUsedPct: Math.round(deps.getContext()?.getContextUsage()?.percent ?? 0), queueDepth: waitingInboundCount(),
+					contextUsedPct: contextPercent(deps.getContext()), queueDepth: waitingInboundCount(),
 				});
 			}
 			if (herdrWatch) herdrSyncPeerCards(herdrWatch.current());
@@ -712,8 +718,9 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 				reply_timeout_ms: params.reply_timeout_ms ?? null,
 			};
 			if (durable) {
-				journal().prepare(owner, target, envelope);
+				journal().prepare(owner, target, envelope, params.directRequest && { ...params.directRequest, name: target.name });
 				prepared = true;
+				if (params.directRequest) deps.onDirectPrepared?.();
 				audit({event:'outbound_prepared',msg_id:msgId,target:target.name,target_session:target.session_id});
 			}
 			await sendEnvelope(target.endpoint,envelope, durable || params.await_reply_on_lost_ack ? () => audit({ event: "outbound_ack_unknown", msg_id: msgId }) : undefined);
@@ -935,10 +942,14 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 
 	function setTurnState(state: ComsTurnState): void {
 		turnState = state;
+		refreshPresence();
+	}
+
+	function refreshPresence(): void {
 		if (herdrPresence && identity) {
-			void herdrPresence.report(state, {
+			void herdrPresence.report(turnState, {
 				name: identity.name, project: identity.project,
-				contextUsedPct: Math.round(deps.getContext()?.getContextUsage()?.percent ?? 0), queueDepth: waitingInboundCount(),
+				contextUsedPct: contextPercent(deps.getContext()), queueDepth: waitingInboundCount(),
 			});
 		}
 	}
@@ -1023,12 +1034,22 @@ export function createComsPeer(deps: CreateComsPeerDeps) {
 
 	return {
 		connect, bindDeliveryOwner, send, list, get, await: awaitReply, refresh, respond, settleTurn, dispatchQueued, dispatchReady: dispatchNextInbound, shutdown,
-		activeInstructionId, setTurnState, updateScope, writeLiveRegistry, ping, peersInScope, resolveTarget,
+		activeInstructionId, setTurnState, refreshPresence, updateScope, writeLiveRegistry, ping, peersInScope, resolveTarget,
 		peerCards, pendingReplies, inboundQueue, scope,
 		get identity() { return identity; },
 		/** The inbound message the current turn serves, for provenance only; null for a human or Hub turn. */
 		get servingInbound(): Readonly<Pick<InboundContext, "msg_id" | "sender_name" | "sender_session">> & { instruction: boolean } | null {
 			return currentInbound ? { msg_id: currentInbound.msg_id, sender_name: currentInbound.sender_name, sender_session: currentInbound.sender_session, instruction: !!currentInbound.instruction } : null;
+		},
+		// Only the attached owner can read these local receipts. No peer lookup or network call.
+		peerInbox(session: string, cwd: string) {
+			if (!identity || !server || shuttingDown || journalOwner !== JSON.stringify([fs.realpathSync(cwd), session])) return;
+			const records = journal(), owner = journalOwner;
+			return {
+				list: (unseenOnly = false) => records.peerResults(owner, unseenOnly),
+				read: (id: string) => records.observe(owner, id),
+				publish: (id: string, display: () => void) => records.publishOnce(owner, id, display),
+			};
 		},
 		get ready() { return identity !== null && server !== null; },
 		/** Reason a requested `--coms-read-only` declaration was withheld, else null. */

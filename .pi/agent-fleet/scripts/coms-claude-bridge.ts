@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {deliveryBinding, deliveryJournal, type DeliveryPeer} from '../../harnesses/lib/coms-delivery.ts';
+import { loadSQLite } from "../../harnesses/lib/sqlite.ts";
 import { parseReview } from "../../harnesses/lib/coms-review.ts";
 import {sessionRootsFromEnv,projectForSession,executionRoot,targetEnvironment} from "../../harnesses/lib/workspace-context.ts";
 // .pi/agent-fleet/scripts/coms-claude-bridge.ts
@@ -36,6 +37,8 @@ import {sessionRootsFromEnv,projectForSession,executionRoot,targetEnvironment} f
 //       the `_claude-peer` recipe and the entry carries no `read_only`.
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { MANAGED_CLAUDE_REVIEWER, managedReviewerCollision } from "./lib/peer-launch.ts";
+import { GIT_MCP_ALLOWED_TOOLS, pinnedGitMcpConfigIsSafe, pinnedGitMcpConfigJson } from "./fleet-reviewer-git-mcp.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -45,6 +48,7 @@ import {
 	COMS_DIR,
 	bindEndpoint,
 	ensureComsDirs,
+	projectAgentsDir,
 	isPromptEnvelope,
 	makeConnHandler,
 	makeEndpoint,
@@ -52,6 +56,7 @@ import {
 	nowIso,
 	paneAgentStatusToPeerStatus,
 	removeRegistryEntry,
+	pruneDeadEntries,
 	resolveUniqueName,
 	sendEnvelope,
 	ulid,
@@ -104,17 +109,17 @@ function die(msg: string): never {
 
 // ── read-only launch (PLAN-11-01, maintainer decision D3) ──
 //
-// Verified against Claude Code 2.1.330 (`claude --help`, and the session's own
-// `system/init` record under `-p --output-format stream-json`, which lists the
-// effective tools and MCP servers):
-//   --tools Read,Grep,Glob  → built-in tools limited to exactly Glob/Grep/Read;
-//   --strict-mcp-config     → with no --mcp-config: zero MCP servers. Required:
-//                             `--tools` alone keeps every MCP tool (plugin and
-//                             claude.ai connectors — mail, file upload, …);
-//   --disallowedTools …     → deny rules for the mutating/egress built-ins, in
-//                             case a future build re-adds one past `--tools`;
-//   --permission-mode dontAsk → anything that would prompt is denied, so an
-//                             unattended peer never waits on (or gets) approval.
+// Verified against Claude Code 2.1.353 (`claude --version` and `claude --help`).
+// A live `system/init` inventory was not re-run: `-p` starts a model call and
+// writes a session. Help text is the offline evidence:
+//   --tools Read,Grep,Glob  → built-in tools limited to the named set;
+//   --strict-mcp-config     → only built-in MCP servers and `--mcp-config`,
+//                             which accepts a JSON string (not only a file);
+//   --disallowedTools …     → deny rules for the mutating/egress built-ins;
+//   --permission-mode dontAsk → anything that would prompt is denied;
+//   --allowedTools          → comma-separated names that dontAsk may run.
+//                             The managed reviewer lists only the four
+//                             `mcp__fleet-reviewer-git__*` tools.
 
 /** The only built-in tools a read-only Claude Code peer keeps. */
 export const CLAUDE_READ_ONLY_TOOLS = ["Read", "Grep", "Glob"] as const;
@@ -145,18 +150,31 @@ export function claudeReadOnlyArgv(opts: { model?: string; resume?: string } = {
 }
 
 /** True only for argv that claudeReadOnlyArgv() could have produced. */
-export function claudeArgvIsReadOnly(argv: readonly string[] | null | undefined): boolean {
+export function claudeArgvIsReadOnly(argv: readonly string[] | null | undefined, boundCheckout?: string): boolean {
 	if (!argv || argv.length < CLAUDE_READ_ONLY_PREFIX.length) return false;
 	if (CLAUDE_READ_ONLY_PREFIX.some((arg, i) => argv[i] !== arg)) return false;
 	const rest = argv.slice(CLAUDE_READ_ONLY_PREFIX.length);
 	const seen = new Set<string>();
 	for (let i = 0; i < rest.length; i += 2) {
 		const flag = rest[i], value = rest[i + 1];
-		if ((flag !== "--model" && flag !== "--resume") || seen.has(flag)) return false;
+		if ((flag !== "--model" && flag !== "--resume" && flag !== "--mcp-config" && flag !== "--allowedTools") || seen.has(flag)) return false;
 		if (value === undefined || value === "" || value.startsWith("-") || /[\r\n]/.test(value)) return false;
+		if (flag === "--mcp-config" && (!boundCheckout || !pinnedGitMcpConfigIsSafe(value, boundCheckout))) return false;
+		if (flag === "--allowedTools" && value !== GIT_MCP_ALLOWED_TOOLS) return false;
 		seen.add(flag);
 	}
+	const mcp = seen.has("--mcp-config");
+	const allowed = seen.has("--allowedTools");
+	if (mcp !== allowed) return false;
 	return true;
+}
+
+/** Managed reviewer only: pin inline Git MCP JSON and the four dontAsk tool names. Other peers keep their argv. */
+export function withManagedReviewerGitMcp(name: string, argv: string[], checkout: string): string[] {
+	if (name !== MANAGED_CLAUDE_REVIEWER) return argv;
+	const next = [...argv, "--mcp-config", pinnedGitMcpConfigJson(checkout), "--allowedTools", GIT_MCP_ALLOWED_TOOLS];
+	if (!claudeArgvIsReadOnly(next, checkout)) throw new Error("managed reviewer Git MCP failed its pin check");
+	return next;
 }
 
 export interface BridgeArgs {
@@ -177,6 +195,9 @@ export function parseBridgeArgs(argv: string[]): BridgeArgs {
 	const resume = flagValue(argv, "--resume");
 	if (!readOnly && (model !== null || resume !== null)) {
 		throw new Error("--model/--resume configure the Claude Code this bridge launches, which it does only with --read-only");
+	}
+	if (name === MANAGED_CLAUDE_REVIEWER && !readOnly) {
+		throw new Error(`Peer "${MANAGED_CLAUDE_REVIEWER}" is the managed read-only Claude reviewer. Start it with \`just fleet peer ${MANAGED_CLAUDE_REVIEWER}\` (or this bridge with --read-only). Restarting Claude alone does not restore the bridge.`);
 	}
 	return {
 		name,
@@ -227,7 +248,7 @@ export function bridgeRegistryIdentity(reg: {
 		cwd: reg.cwd,
 		explicit: false,
 		started_at: reg.startedAt,
-		...(claudeArgvIsReadOnly(reg.launchedArgv) ? { read_only: true } : {}),
+		...(claudeArgvIsReadOnly(reg.launchedArgv, reg.cwd) ? { read_only: true } : {}),
 	};
 }
 
@@ -242,6 +263,19 @@ export function bridgeRegistryEntry(
 		contextUsedPct: null,
 		queueDepth: live.queueDepth,
 	});
+}
+
+// Serialize the two name checks, Claude readiness and publication. SQLite
+// releases this project-local lock even if the launcher dies during startup.
+export function claimReviewerLaunch(directory: string) {
+	const db = new (loadSQLite().DatabaseSync)(path.join(directory, ".claude-reviewer-launch.sqlite"));
+	try {
+		db.exec("BEGIN IMMEDIATE");
+		return () => db.close();
+	} catch (error) {
+		db.close();
+		throw error;
+	}
 }
 
 async function main(): Promise<void> {
@@ -264,6 +298,26 @@ async function main(): Promise<void> {
 		throw err;
 	}
 
+	ensureComsDirs(project);
+	let releaseLaunch: (() => void) | undefined;
+	if (name === MANAGED_CLAUDE_REVIEWER) {
+		try { releaseLaunch = claimReviewerLaunch(projectAgentsDir(project)); }
+		catch (error) { die(`Cannot reserve claude-reviewer in ${project}: ${error}`); }
+	}
+	const checkReviewerName = () => {
+		if (name !== MANAGED_CLAUDE_REVIEWER) return;
+		const collision = managedReviewerCollision(pruneDeadEntries(project).map(entry => entry.name));
+		if (collision) die(collision);
+	};
+	checkReviewerName();
+	// After spawn, Herdr may already detect our own child. Reject existing sessions first.
+	if (launch && name === MANAGED_CLAUDE_REVIEWER) {
+		const existing = await herdr.paneGet(paneId);
+		if (String(existing.pane?.agent ?? "").toLowerCase() === "claude") {
+			die(`Pane ${paneId} already has Claude Code. Start ${MANAGED_CLAUDE_REVIEWER} in a fresh pane. An existing Claude session is not read-only readiness and does not prove the Git MCP is connected.`);
+		}
+	}
+
 	// ── read-only launch: the bridge owns the Claude process ──
 	// Foreground child on the pane's terminal (stdio inherit, same process
 	// group), started exactly the way exec-at-target.ts starts the recipe's
@@ -272,10 +326,19 @@ async function main(): Promise<void> {
 	let claude: ChildProcess | null = null;
 	let onClaudeExit: (code: number) => void = (code) => { process.exit(code); };
 	if (launch) {
+		const checkout = roots?.executionRoot ?? process.cwd();
+		launch.argv = withManagedReviewerGitMcp(name, launch.argv, checkout);
 		claude = spawn("claude", launch.argv, {
-			cwd: roots?.executionRoot ?? process.cwd(),
+			cwd: checkout,
 			env: roots ? targetEnvironment(roots) : process.env,
 			stdio: "inherit",
+		});
+		// Startup can fail after spawn and before the normal shutdown handlers exist.
+		const owned = claude;
+		process.once('exit', () => {
+			if (!owned.killed && owned.exitCode === null && owned.signalCode === null) {
+				try { owned.kill('SIGTERM'); } catch { /* already gone */ }
+			}
 		});
 		claude.once("error", (err) => die(`could not launch claude: ${err.message}`));
 		claude.once("exit", (code, signal) => onClaudeExit(code ?? (signal === "SIGINT" ? 130 : signal === "SIGTERM" ? 143 : 1)));
@@ -293,9 +356,9 @@ async function main(): Promise<void> {
 	}
 
 	// ── identity ──
-	ensureComsDirs(project);
 	const sessionId = ulid();
-	const uniqueName = resolveUniqueName(project, name);
+	checkReviewerName(); // A second launcher may have registered during readiness.
+	const uniqueName = name === MANAGED_CLAUDE_REVIEWER ? name : resolveUniqueName(project, name);
 	const id: SenderIdentity = {
 		session_id: sessionId,
 		name: uniqueName,
@@ -303,7 +366,9 @@ async function main(): Promise<void> {
 		cwd: executionRoot(process.cwd()),
 	};
 	const queue = new PromptQueue<PromptEnvelope>();
-	const purpose = launch ? "Claude Code (bridged pane, read-only)" : "Claude Code (bridged pane)";
+	const purpose = launch
+		? "Claude Code (bridged pane, read-only; Git MCP not attested)"
+		: "Claude Code (bridged pane)";
 
 	// Built once — `started_at` is registration time and stays put across every
 	// keepalive rebuild below.
@@ -397,6 +462,7 @@ async function main(): Promise<void> {
 		}),
 	);
 	writeRegistryAtomic(registryEntry(), project);
+	releaseLaunch?.();
 	console.error(`coms-claude-bridge: ${uniqueName}@${project} bridging pane ${paneId}`);
 
 	// ── presence ──

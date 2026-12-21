@@ -1,5 +1,5 @@
 // This process, not the Pi UI, owns the Durable scheduler and credentials.
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "./durable-sqlite.ts";
 import { join } from "node:path";
 import { unlinkSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,6 +15,7 @@ import { durableCompactionSettings, COMPACTION_EARLY_PERCENT, COMPACTION_MIN_PER
 /** Appended once to a tool result when the operator conversation passes 50%, and again past 60%. */
 export const OPERATOR_CHECKPOINT_NOTE = "\n\n[Fleet context checkpoint] This conversation will be compacted soon. In the same reply as your next tool call, also write one short line for every value found or decided so far that the task needs (the exact value with its source): what you write yourself is kept in full. This is not the end of the task: do not stop to report, keep working.";
 import { requestSubmissionDispatch, requestSubmissionRead, requestSubmissionResearch, requestSubmissionTool } from "./durable-read-channel.ts";
+import { operatorContext } from "./durable-context.ts";
 import { LiveTracker, writeLive, type LiveSnapshot } from "./durable-live.ts";
 
 /**
@@ -259,9 +260,18 @@ async function run(dir: string, key: string): Promise<void> {
 			try {
 				liveWatch = await root.watch(context, { min: 20 });
 				tracker.advance(liveWatch.value);
+				let measured: ReturnType<typeof operatorContext> | undefined;
 				liveWatch.start(async call => {
 					if (call.kind !== "value" || liveClosed) return;
-					pending = tracker.advance(call.value);
+					// Streaming deltas do not change the committed context. Only
+					// refresh on a new entry, never per token or per UI render.
+					const tail = call.value.entries.at(-1)?.id;
+					if (tail && tail !== measured?.entry) {
+						try { measured = operatorContext(await root.context(context), modelInfo.contextWindow); }
+						catch { measured = undefined; }
+					}
+					if (liveClosed) return;
+					pending = { ...tracker.advance(call.value), operatorContext: measured };
 					liveTimer ??= setTimeout(flush, 200);
 				});
 			} catch { liveWatch = undefined; /* The turn never depends on its display. */ }
@@ -335,6 +345,7 @@ async function run(dir: string, key: string): Promise<void> {
 			// Durable orders the head before its retained suffix, including for
 			// blocking compactions that never had a Hub compaction command.
 			const view = await root.context(context);
+			try { result.operatorContext = operatorContext(view, modelInfo.contextWindow); } catch { /* display only */ }
 			if (view.head?.kind === CompactionEntry.kind) {
 				const message = view.contributions[0]?.[0];
 				if (message?.role !== "user") throw Error("Invalid Durable compaction head");

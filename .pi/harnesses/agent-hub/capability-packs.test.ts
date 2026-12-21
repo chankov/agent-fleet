@@ -197,3 +197,13 @@ test("all output packs are known and peer/workspace are never active without rea
 		}
 	}
 });
+
+test("first explicit Claude reviewer request selects only an available peer pack", () => {
+	for (const userText of ["Please use the claude reviewer.", "claude-reviewer  peer  ⇄ code", "external reviewer via comms", "why it cannot dispatch to that peer via coms ?!?"]) {
+		assert.ok(resolveCapabilityPacks(base({ userText, comsReady: true })).active.includes("peer"), userText);
+		assert.ok(!resolveCapabilityPacks(base({ userText })).active.includes("peer"));
+	}
+	for (const userText of ["Please use the plot reviewer", "review locally", "Claude wrote this", "claude-reviewers"]) {
+		assert.ok(!resolveCapabilityPacks(base({ userText, comsReady: true })).active.includes("peer"));
+	}
+});

@@ -118,6 +118,10 @@ export function fixturePeerTurn(messages: any[], number: number) {
 		return messages.slice(latestUser + 1).some((message) => message.role === 'tool')
 			? { role: 'assistant', content: 'held-delivery-started' }
 			: tool('coms_send', { target: 'reviewer', prompt: 'hold until interrupted' });
+	if (JSON.stringify(messages[latestUser]?.content).includes('local saved peer result'))
+		return messages.slice(latestUser + 1).some((message) => message.role === 'tool')
+			? { role: 'assistant', content: 'local-recovery-finished' }
+			: tool('peer_result', { msg_id: JSON.stringify(messages[latestUser]?.content).match(/local saved peer result ([A-Z0-9]+)/)?.[1] });
 	const lookup = JSON.stringify(messages[latestUser]?.content).match(/recover message ([A-Z0-9]+)/);
 	if (lookup)
 		return messages.slice(latestUser + 1).some((message) => message.role === 'tool')
@@ -127,10 +131,11 @@ export function fixturePeerTurn(messages: any[], number: number) {
 	if (replies.length === 1 && last.includes('journal-v1'))
 		return tool('coms_send', { target: 'reviewer', prompt: 'reply once' });
 	if (replies.length === 2 && id) return tool('coms_get', { msg_id: id });
-	if (replies.length === 3 && last.includes('PEER-REPLY-77'))
+	if ((replies.length === 3 && last.includes('PEER-REPLY-77')) || (replies.length === 4 && last.includes('durable_bridge_unsupported')))
 		return tool('dispatch_agent', {
 			agent: 'reviewer',
 			backend: 'coms',
+			...(replies.length === 3 ? { parallel: true } : {}),
 			practices: ['planning'],
 			task: 'Inspect marker.ts and return your findings.',
 			scope: ['marker.ts'],

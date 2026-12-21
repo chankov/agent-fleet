@@ -6,19 +6,20 @@ import contextContinuityChild from "./context-continuity-child.ts";
 // The adapter only arms under a verified Pi runtime, which it detects from the launcher.
 const piCli = fileURLToPath(new URL("../../../node_modules/@earendil-works/pi-coding-agent/dist/cli.js", import.meta.url));
 
-function child() {
+function child(window = 1000, maxTokens?: number) {
  const handlers = new Map<string, (...args: any[]) => any>(), entries: any[] = [];
  const sent: any[] = [];
- const pi: any = { on: (name: string, handler: any) => handlers.set(name, handler), appendEntry: (type: string, data: unknown) => entries.push({ type, data }), sendMessage: (message: any, options: any) => sent.push({ message, options }) };
+ let tools = ["read","grep"];
+ const pi: any = { getActiveTools: () => [...tools], setActiveTools: (names:string[]) => { tools = [...names]; }, on: (name: string, handler: any) => handlers.set(name, handler), appendEntry: (type: string, data: unknown) => entries.push({ type, data }), sendMessage: (message: any, options: any) => sent.push({ message, options }) };
  const launcher = process.argv[1]; process.argv[1] = piCli;
  try { contextContinuityChild(pi); } finally { process.argv[1] = launcher; }
- const state = { tokens: 0, aborts: 0, compacts: 0 };
- const ctx: any = { cwd: process.cwd(), model: { contextWindow: 1000 }, sessionManager: { getSessionId: () => "s", getBranch: () => [] },
-  getContextUsage: () => ({ tokens: state.tokens, contextWindow: 1000, percent: state.tokens / 10 }), abort: () => { state.aborts++; },
+ const state = { tokens: 0, aborts: 0, compacts: 0, fail: false };
+ const ctx: any = { cwd: process.cwd(), model: { contextWindow: window, maxTokens }, sessionManager: { getSessionId: () => "s", getBranch: () => [] },
+  getContextUsage: () => ({ tokens: state.tokens, contextWindow: window, percent: state.tokens / window * 100 }), abort: () => { state.aborts++; },
   // Like Pi: the compaction is saved (session_compact) before its callback reports completion.
-  compact(options: any) { state.compacts++; void Promise.resolve(handlers.get("session_compact")?.({}, ctx)).then(() => options?.onComplete?.()); } };
+  compact(options: any) { state.compacts++; if(state.fail){ options.onError(new Error("summary failed")); return; } void Promise.resolve(handlers.get("session_compact")?.({}, ctx)).then(() => options?.onComplete?.()); } };
  const emit = (name: string, event: any = {}) => handlers.get(name)!(event, ctx);
- return { state, entries, emit, sent, phases: () => entries.filter(entry => entry.type === "agent-fleet-compaction-monitor").map(entry => entry.data.phase) };
+ return { state, entries, emit, sent, tools:pi.getActiveTools, phases: () => entries.filter(entry => entry.type === "agent-fleet-compaction-monitor").map(entry => entry.data.phase) };
 }
 
 test("native child: a compacted baseline between target and ceiling keeps working until growth re-arms compaction", async () => {
@@ -116,4 +117,140 @@ test("native child: results of one step past 50% and past 60% each carry one che
  await c.emit("session_compact");
  await c.emit("message_end", { message: { role: "assistant", content: [] } });
  assert.match(JSON.stringify(await result(1000)), /Fleet context checkpoint/, "a new episode after compaction");
+});
+
+async function checkpoint() {
+ const c = child();
+ await c.emit("session_start");
+ c.state.tokens = 720;
+ await c.emit("context");
+ await c.emit("turn_end");
+ await c.emit("context");
+ await c.emit("agent_settled", { aborted: true });
+ return c;
+}
+
+test("checkpoint accepts one answer, blocks tool effects and restores the original catalog", async () => {
+ const c = await checkpoint();
+ assert.deepEqual(c.tools(), []);
+ await c.emit("context");
+ await c.emit("message_end", { message: { role:"assistant", content:[
+  {type:"text",text:"findings"}, {type:"toolCall",name:"grep",arguments:{}}
+ ] } });
+ for (const toolName of ["grep","write"]) {
+  const block = await c.emit("tool_call", { toolName });
+  assert.ok(block.block && block.terminate);
+ }
+ assert.equal(c.state.aborts, 2);
+ await c.emit("agent_settled", { aborted:true });
+ assert.equal(c.state.compacts, 1);
+ assert.deepEqual(c.tools(), ["read","grep"]);
+ assert.equal(await c.emit("tool_call", { toolName:"read" }), undefined);
+ assert.equal(c.sent.at(-1).message.customType, "agent-fleet-context-continuation");
+});
+
+test("only one threshold deferral per interruption, native recovery wins exactly once", async () => {
+ const c = await checkpoint();
+ const threshold = () => c.emit("session_before_compact", {reason:"threshold"});
+ assert.deepEqual(await threshold(), {cancel:true});
+ assert.equal(await threshold(), undefined);
+ await c.emit("session_compact");
+ await c.emit("agent_settled", {aborted:false});
+ await c.emit("agent_settled", {aborted:false});
+ assert.equal(c.state.compacts, 0);
+ assert.equal(c.phases().filter(p => p === "native_deferred").length, 1);
+ assert.equal(c.phases().filter(p => p === "continuation_requested").length, 1);
+ assert.deepEqual(c.tools(), ["read","grep"]);
+});
+
+test("cancelled checkpoint releases native compaction and never resumes", async () => {
+ const c = await checkpoint();
+ await c.emit("agent_settled", {aborted:true});
+ assert.equal(await c.emit("session_before_compact", {reason:"threshold"}), undefined);
+ await c.emit("agent_settled", {aborted:false});
+ assert.equal(c.state.compacts, 0);
+ assert.equal(c.sent.length, 1);
+ assert.deepEqual(c.tools(), ["read","grep"]);
+});
+
+test("output room can require direct compaction below the percentage target", async () => {
+ const c = child(16000, 4096);
+ await c.emit("session_start");
+ c.state.tokens = 10880; // exactly 1,024 left beyond Pi's safety margin
+ await c.emit("context");
+ assert.equal(c.state.aborts, 0);
+ c.state.tokens++;
+ await c.emit("context");
+ assert.equal(c.state.aborts, 1);
+ await c.emit("agent_settled", {aborted:true});
+ assert.equal(c.state.compacts, 1);
+ assert.ok(c.phases().includes("checkpoint_skipped"));
+ assert.ok(!c.phases().includes("checkpoint_requested"));
+ c.state.tokens = 11000;
+ await c.emit("context");
+ await c.emit("agent_settled", {aborted:true});
+ assert.equal(c.state.compacts, 1, "an oversized retained baseline cannot create a recovery loop");
+ assert.equal(c.state.aborts, 2);
+});
+
+test("checkpoint rechecks headroom at the request boundary", async () => {
+ const c = child(272000, 128000);
+ await c.emit("session_start");
+ c.state.tokens = 201728;
+ await c.emit("turn_end");
+ await c.emit("context");
+ await c.emit("agent_settled", {aborted:true});
+ c.state.tokens = 269491;
+ await c.emit("context");
+ assert.equal(c.state.aborts, 2);
+ await c.emit("agent_settled", {aborted:true});
+ assert.equal(c.state.compacts, 1);
+ assert.deepEqual(c.tools(), ["read","grep"]);
+});
+
+test("failed compaction cannot retry the checkpoint or replay a tool", async () => {
+ const c = await checkpoint();
+ c.state.fail = true;
+ await c.emit("context");
+ await c.emit("agent_settled", {aborted:false});
+ await c.emit("turn_end");
+ await c.emit("context");
+ await c.emit("agent_settled", {aborted:true});
+ assert.equal(c.state.compacts, 1);
+ assert.equal(c.sent.length, 1);
+ assert.deepEqual(c.tools(), ["read","grep"]);
+ assert.equal(c.phases().filter(p => p === "failed").length, 1);
+ assert.equal(await c.emit("session_before_compact", {reason:"threshold"}), undefined);
+});
+
+test("checkpoint rejects a second model request even if malformed arguments bypass tool_call", async () => {
+ const c = await checkpoint();
+ await c.emit("context");
+ await c.emit("context");
+ assert.equal(c.state.aborts, 2);
+ await c.emit("agent_settled", {aborted:true});
+ assert.equal(c.state.compacts, 1);
+ assert.equal(c.sent.length, 2);
+});
+
+test("a large tool result crossing 95 percent goes directly to compaction", async () => {
+ const c = child(272000,128000);
+ await c.emit("session_start");
+ c.state.tokens = 188613;
+ await c.emit("message_end",{message:{role:"toolResult",content:[{type:"text",text:"x".repeat(51000)}]}});
+ c.state.tokens = 269491;
+ await c.emit("agent_settled", {aborted:true});
+ assert.equal(c.state.compacts, 1);
+ assert.deepEqual(c.sent.map(m=>m.message.customType),["agent-fleet-context-continuation"]);
+});
+
+test("cancelling a checkpoint does not abort the next human input in a standalone session", async () => {
+ const c = await checkpoint();
+ await c.emit("agent_settled",{aborted:true});
+ const before=c.state.aborts;
+ c.state.tokens=100;
+ await c.emit("input",{source:"interactive",text:"next request"});
+ await c.emit("context");
+ assert.equal(c.state.aborts,before);
+ assert.equal(c.sent.length,1);
 });

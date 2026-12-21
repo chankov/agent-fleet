@@ -2,7 +2,7 @@ import { isReviewPersona } from "./run-budget.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { revisionOf, worktreeRevision } from "./scope-gate.js";
+import { revisionOf, snapshotRevision, snapshotWorktree, checkScope } from "./scope-gate.js";
 import type { ProcessObligationState } from "./process-obligations.ts";
 import { isChangeAuthor, selfAuthoredPaths } from "./review-closure.ts";
 import { isFindingsLedger, type FindingsLedger } from "./review-ledger.ts";
@@ -42,7 +42,8 @@ export function reviewInput(cwd:string,taskId:string,agent:string,scope:string[]
  if(!isReviewPersona(agent)||!scope.length||!state.changedFiles.length)return null;
  try {
   const normalized=[...new Set(scope.map(s=>s.trim()).filter(Boolean))].sort();
-  const scopeRevision=worktreeRevision(cwd,normalized,normalized);
+  const registered = checkScope(state.changedFiles, normalized).inScope;
+  const scopeRevision = snapshotRevision(snapshotWorktree(cwd, normalized, { ignoredScopes: registered }), normalized);
   if(scopeRevision==="unavailable")return null;
   const declarations=requirements.map(r=>({id:r.id,tag:r.tag,text:r.text,source:r.source,reference:r.reference,criticalConditions:r.criticalConditions,testCommand:r.testCommand,compilerCommand:r.compilerCommand})).sort((a,b)=>a.id.localeCompare(b.id));
   const inputs=artifacts.map(a=>[a.path,digest(readFileSync(resolve(cwd,a.path)))]).sort(([a],[b])=>a.localeCompare(b));

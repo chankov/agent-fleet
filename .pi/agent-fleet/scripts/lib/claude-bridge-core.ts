@@ -40,7 +40,7 @@ export interface ClaudePaneState {
 export function isClaudePaneReady(pane: ClaudePaneState): boolean {
 	const agent = String(pane.agent ?? "").toLowerCase();
 	const status = String(pane.agent_status ?? "unknown").toLowerCase();
-	return agent === "claude" && ["idle", "working", "blocked", "done"].includes(status);
+	return agent === "claude" && ["idle", "working", "done"].includes(status);
 }
 
 export async function waitForClaudePaneReady(

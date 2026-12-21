@@ -165,4 +165,3 @@ test("an approval kept before findings lists is not reused: the review runs agai
 	assert.notEqual(again.details.status, "review_reused");
 	assert.equal(s.tasks.length, before + 1, "the reviewer ran again");
 });
-

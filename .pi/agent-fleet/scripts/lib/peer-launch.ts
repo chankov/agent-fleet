@@ -33,6 +33,34 @@ import { DEFAULT_PROJECT, teamWorkspaceLabel, validateProject } from "./team-pro
  * that becomes a pane label, a workspace label segment, and a coms address.
  */
 export const PEER_NAME_SAFE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+/** The only peer whose runner and read-only tools are enforced, not optional. */
+export const MANAGED_CLAUDE_REVIEWER = "claude-reviewer";
+
+/** Managed reviewer identity is exact and case-sensitive. Other peers stay case-insensitive. */
+export function peerNameMatches(wanted: string, live: string): boolean {
+	if (wanted === MANAGED_CLAUDE_REVIEWER || live === MANAGED_CLAUDE_REVIEWER) return wanted === live;
+	return live.toLowerCase() === wanted.toLowerCase();
+}
+
+/** A case-equivalent live address blocks the managed name. It is not suffixed. */
+export function managedReviewerCollision(liveNames: readonly string[]): string | null {
+	const hit = liveNames.find(name => name.toLowerCase() === MANAGED_CLAUDE_REVIEWER);
+	if (!hit) return null;
+	return `Managed address "${MANAGED_CLAUDE_REVIEWER}" collides with live peer "${hit}". Close that pane first. The name is case-sensitive and is not suffixed.`;
+}
+
+/** Restart text for a read-only role refused an unrestricted peer. */
+export function readOnlyRestartGuidance(peerName: string, project: string | undefined, model?: string): string {
+	const name = peerName.toLowerCase();
+	const projectFlag = project && project !== "default" ? ` --project ${project}` : "";
+	if (name === MANAGED_CLAUDE_REVIEWER) {
+		return `The human closes that pane and starts it again with \`just fleet peer ${MANAGED_CLAUDE_REVIEWER}${projectFlag}\`. That command already enforces --runner claude-code and --read-only. Restarting only the Claude process does not restore it: the read-only bridge owns Claude and deregisters when that process exits.`;
+	}
+	if (model === "claude-code") {
+		return `The human closes that pane and starts it again with \`just fleet peer ${name} --runner claude-code --read-only${projectFlag}\`. Restarting only the Claude process does not restore it: the read-only bridge owns Claude and deregisters when that process exits.`;
+	}
+	return `The human closes that peer and starts it again with \`just fleet peer ${name} --read-only${projectFlag}\`.`;
+}
 
 export type PeerRunner = "pi" | "claude-code";
 /** Which hidden recipe launches this peer — see the header table. */
@@ -132,14 +160,29 @@ function corePeerCommand(name: string, opts: PeerLaunchOptions, project: string,
  * Turn the flags into the launch argv. Nothing is silently dropped: a flag
  * that cannot apply to the resolved runner is an error, not a no-op.
  */
+function enforceManagedReviewer(opts: PeerLaunchOptions): PeerLaunchOptions {
+	if (opts.name !== MANAGED_CLAUDE_REVIEWER) return opts;
+	if (opts.runner !== undefined && opts.runner !== "claude-code") {
+		throw new Error(
+			`Peer "${MANAGED_CLAUDE_REVIEWER}" is the managed read-only Claude reviewer and cannot use --runner ${JSON.stringify(opts.runner)}. ` +
+				`Use \`just fleet peer ${MANAGED_CLAUDE_REVIEWER}\` (runner and read-only are enforced).`,
+		);
+	}
+	if (opts.persona || opts.noPersona || opts.piArgs?.length) {
+		throw new Error(`Peer "${MANAGED_CLAUDE_REVIEWER}" does not take a pi persona or pi arguments.`);
+	}
+	return { ...opts, runner: "claude-code", readOnly: true };
+}
+
 export function buildPeerLaunchPlan(opts: PeerLaunchOptions, ctx: PeerLaunchContext): PeerLaunchPlan {
-	const name = validateName(opts.name);
-	const project = validateProject(opts.project ?? DEFAULT_PROJECT);
-	const runner = normalizeRunner(opts.runner);
-	const model = opts.model;
+	const managed = enforceManagedReviewer(opts);
+	const name = validateName(managed.name);
+	const project = validateProject(managed.project ?? DEFAULT_PROJECT);
+	const runner = normalizeRunner(managed.runner);
+	const model = managed.model;
 	// Validate the path shape now so a dry run refuses it; values are read only at launch.
-	if (opts.envFile !== undefined) resolveEnvFilePath(opts.envFile, "/repo");
-	const readOnly = opts.readOnly === true;
+	if (managed.envFile !== undefined) resolveEnvFilePath(managed.envFile, "/repo");
+	const readOnly = managed.readOnly === true;
 	const readOnlyField = readOnly ? { read_only: "true" } : {};
 	const common = {
 		name,

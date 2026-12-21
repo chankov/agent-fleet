@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import YAML from "yaml";
 import { fastTestFiles, selectFastTestFiles } from "./run-fast.js";
 import { selectFullSpecializedTestFiles, selectPhaseTestFiles } from "./helpers/test-phases.js";
@@ -103,4 +103,13 @@ test("the full lane assigns every fast or specialised test file to one phase", (
   assert.ok(specialised.includes(".pi/harnesses/lib/system1/config-file-discovery.test.js"));
   assert.ok(fullTestCommands.source.some(command => command.includes("test:damage-relay")));
   assert.match(packageJson.scripts["test:damage-relay"], /run-node-phase\.js --phase=damage-relay/);
+});
+
+test("pending changesets target the published package", () => {
+  const directory = new URL("../../.changeset/", import.meta.url);
+  for (const file of readdirSync(directory)) {
+    if (!file.endsWith(".md") || file === "README.md") continue;
+    const metadata = readFileSync(new URL(file, directory), "utf8").split(/^---\s*$/m)[1];
+    for (const name of Object.keys(YAML.parse(metadata) ?? {})) assert.equal(name, packageJson.name, file);
+  }
 });

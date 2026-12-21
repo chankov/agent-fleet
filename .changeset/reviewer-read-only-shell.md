@@ -1,5 +1,5 @@
 ---
-"agent-fleet": minor
+"@chankov/agent-fleet": minor
 ---
 
 Give the reviewer a read-only shell in every review, so it can read commits and diffs with git.

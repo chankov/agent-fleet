@@ -1,12 +1,13 @@
+import { recordResult } from "./background-status.ts";
 import { BOUND_ASSERTION_IDS_ENV, validateBoundAssertionIds } from "./return-contract.js";
 import { join, relative } from "node:path";
 import { PRIVATE_CONFIG_ENV } from './private-config-current-state.ts';
-import { RUNTIME_TEST_SCOPE_ENV } from "./runtime-test-check.ts";
+import { RUNTIME_TEST_SCOPE_ENV, RUNTIME_TEST_BASIS_ENV } from "./runtime-test-check.ts";
 import { TRACE_OWNER_ENV } from "../lib/execution-trace.ts";
 import { mkdirSync, rmSync, watch, writeFileSync } from "node:fs";
 import { watchHolds } from "./silence-clock.ts";
 import { ingestObserverManifests } from "./proactive-runtime.ts";
-import { contextPct, overWindowDiagnostic } from "./context-window.js";
+import { contextPct, overWindowDiagnostic, resolveContextWindow } from "./context-window.js";
 import { createShadowCoordinator } from "./drift-judge.ts";
 import { createDriftRuntime, type DriftRuntime } from "./drift-runtime.ts";
 import { appendSystem1TimelineCard } from "./timeline.ts";
@@ -63,16 +64,25 @@ function startDriftRuntime(run: PreparedNativeRun): DriftRuntime {
 }
 
 function createSpawnCallbacks(run: PreparedNativeRun, drift: DriftRuntime, usageTotals: { billed: number; out: number }): SpawnPiAgentCallbacks {
-	const { deps, state, ctx, monitorStart, agentWindow, model, wantThinking } = run;
+	const { deps, state, ctx, monitorStart, model, wantThinking } = run;
+	let agentWindow = run.agentWindow;
+	const progress = state.progress ??= {};
+	progress.model = model;
+	progress.thinking = run.thinkingLevel;
 	let fullText = "";
 	let overWindowWarned = false;
 	const live = (fn: () => void) => { if (drift.acceptsCallbacks()) fn(); };
 	return {
+		onActivity: () => { progress.lastActivity = Date.now(); },
 		onProcess: proc => {
 			state.proc = proc;
 			void monitorStart?.then(task => deps.registerMonitorProcess(task, proc));
 		},
 		onModelFallback: ({ from, to, reason }) => {
+			progress.model = to;
+			agentWindow = resolveContextWindow(to, { lookup: deps.modelWindowLookup(ctx), fallbackWindow: deps.getContextWindow() });
+			state.contextTokens = state.contextPct = 0;
+			overWindowWarned = false;
 			state.lastWork = `model fallback: ${deps.shortModel(from)} → ${deps.shortModel(to)}`;
 			ctx.ui.notify(`${deps.displayName(state.def.name)}: overridden model ${from} failed before work began; retrying with persona model ${to} (${reason})`, "warning");
 			deps.updateWidget();
@@ -108,6 +118,7 @@ function createSpawnCallbacks(run: PreparedNativeRun, drift: DriftRuntime, usage
 			if (violation) drift.escalate(violation);
 		}),
 		onToolEnd: (toolName, callId, isError, resultText, durationMs) => live(() => {
+			recordResult(progress, toolName, isError, Date.now());
 			run.trace?.toolEnd(toolName, callId, isError, resultText, durationMs);
 			deps.appendTimelineEvent(state, {
 				kind: "tool-result",
@@ -134,7 +145,7 @@ function createSpawnCallbacks(run: PreparedNativeRun, drift: DriftRuntime, usage
 					overWindowWarned = true;
 					ctx.ui.notify(overWindowDiagnostic({
 						agent: deps.displayName(state.def.name),
-						model,
+						model: progress.model ?? model,
 						pct: state.contextPct,
 						window: agentWindow.window,
 						source: agentWindow.source,
@@ -173,7 +184,7 @@ export async function runPreparedNative(run: PreparedNativeRun): Promise<NativeS
 	// The specialist's delegates run their own silence clocks in its process: mirror a human approval
 	// wait for this specialist to them as a marker file in its delegation directory (delegate.ts).
 	const holdMarker = typeof run.evidenceDir === "string" ? safePathWithin(run.evidenceDir, "delegations", "human-hold") : null;
-	const mirrorHold = (open: boolean) => { if (!holdMarker) return; try { if (open) writeFileSync(holdMarker, ""); else rmSync(holdMarker, { force: true }); } catch { /* no delegation directory: no delegates */ } };
+	const mirrorHold = (open: boolean) => { (state.progress ??= {}).waitingApproval = open; if (!holdMarker) return; try { if (open) writeFileSync(holdMarker, ""); else rmSync(holdMarker, { force: true }); } catch { /* no delegation directory: no delegates */ } };
 	const stopMirroringHolds = watchHolds([run.agentKey, run.dispatchId], mirrorHold);
 	const spawnOptions: SpawnPiAgentOptions = {
   damageRegistration:run.damageRegistration?{
@@ -201,8 +212,8 @@ export async function runPreparedNative(run: PreparedNativeRun): Promise<NativeS
 		env: { ...deps.guardrailEnv(run.agentKey), ...(delegateEnv || {}), [TRACE_OWNER_ENV]: run.dispatchId,
    ...(boundAssertionIds === undefined ? {} : { [BOUND_ASSERTION_IDS_ENV]: JSON.stringify(boundAssertionIds) }),
    [PRIVATE_CONFIG_ENV]: run.resumeContract?.privateConfig ? JSON.stringify(run.resumeContract.privateConfig) : '',
-    // A root repository keeps the declared scope (its revision is the whole repository
-    // either way); nested repositories use the task basis the Hub records (D8).
+    // An empty basis means the entire root repository, without ignored files.
+    [RUNTIME_TEST_BASIS_ENV]: JSON.stringify(run.revisionScopes ?? []),
     [RUNTIME_TEST_SCOPE_ENV]: JSON.stringify(run.revisionScopes?.length ? run.revisionScopes : run.scopeGlobs) },
 		attemptLifecycle: {
    ...drift.attemptLifecycle,

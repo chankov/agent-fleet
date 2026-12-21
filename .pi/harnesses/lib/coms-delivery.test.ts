@@ -23,3 +23,26 @@ test('a peer claims once, returns while the Hub is down, and a reopened sender o
 	journal().finish(peer, 'one', { response: 'done', error: null });
 	assert.deepEqual(journal().observe('owner', 'one'), { status: 'complete', response: 'done', error: null });
 });
+
+test('direct replies belong to one Durable session and retain their task across recovery', t => {
+ const root = mkdtempSync(join(tmpdir(), 'coms-results-'));
+ t.after(() => rmSync(root, {recursive:true, force:true}));
+ const open = () => deliveryJournal(root,'project');
+ const peer = {session_id:'session', endpoint:'socket', started_at:'now'};
+ const envelope = {msg_id:'one',delivery_version:1};
+ open().prepare('owner',peer,envelope,{name:'claude-reviewer',task:'original',request:'r'});
+ assert.equal(open().peerResults('owner')[0].status,'pending');
+ assert.equal(open().publishOnce('owner','one',()=>assert.fail()),false);
+ open().claim(peer,envelope);
+ open().finish(peer,'one',{response:'report',error:null});
+ assert.deepEqual(open().peerResults('another'),[]);
+ assert.deepEqual(deliveryJournal(root,'other').peerResults('owner'),[]);
+ assert.equal(open().publishOnce('another','one',()=>assert.fail()),false);
+ const [row] = open().peerResults('owner');
+ assert.deepEqual([row.id,row.name,row.task,row.request,row.status,row.session,row.startedAt],['one','claude-reviewer','original','r','received','session','now']);
+ assert.equal(open().publishOnce('owner','one',()=>{}),true);
+ assert.equal(open().publishOnce('owner','one',()=>assert.fail()),false);
+ assert.equal(open().peerResults('owner')[0].status,'shown');
+ assert.deepEqual(open().peerResults('owner',true),[]);
+ assert.equal(open().observe('owner','one')?.response,'report');
+});

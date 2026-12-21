@@ -1,5 +1,5 @@
 ---
-"agent-fleet": minor
+"@chankov/agent-fleet": minor
 ---
 
 Run dispatched agents in the background, so the Hub operator is never blocked by one.

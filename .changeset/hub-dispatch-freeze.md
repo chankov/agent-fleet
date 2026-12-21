@@ -1,5 +1,5 @@
 ---
-"agent-fleet": patch
+"@chankov/agent-fleet": patch
 ---
 
 Fix the Hub window freezing for about a minute each time it started an agent.

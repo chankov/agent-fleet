@@ -164,7 +164,9 @@ export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
 		const pending = d.hubState.getPendingHandoff();
 		const authorized = !!(target && pending && pending.target === target.name && params.handoff_token === pending.token);
 		const prompt = authorized ? d.appendMachineHandoffSections(String(params.prompt || "")) : String(params.prompt || "");
-		const sent = await d.getComs().send({ target: params.target, expected_session:target?.session_id, require_delivery_v1:!!currentDurableLocalRole(), prompt, conversation_id: params.conversation_id ?? null, response_schema: (params.response_schema as object | undefined) ?? null, reply_timeout_ms: params.reply_timeout_ms ?? null });
+		const role = currentDurableLocalRole();
+		const sent = await d.getComs().send({ target: params.target, expected_session:target?.session_id, require_delivery_v1:!!role,
+			...(role ? { directRequest: { task: role.taskId, request: role.requestId } } : {}), prompt, conversation_id: params.conversation_id ?? null, response_schema: (params.response_schema as object | undefined) ?? null, reply_timeout_ms: params.reply_timeout_ms ?? null });
 		d.markPeerAddressed(sent.target); if (authorized) d.hubState.setPendingHandoff(null);
 		return { content: [{ type: "text", text: `coms_send → ${sent.target}\nmsg_id ${sent.msg_id}\nhops ${sent.hops}` }], details: { delivery: sent.delivery, msg_id: sent.msg_id, target: sent.target, target_session: sent.target_session, hops: sent.hops } };
 	};

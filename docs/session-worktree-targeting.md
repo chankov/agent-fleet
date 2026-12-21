@@ -95,7 +95,7 @@ the root contract with arbitrary symlinks or just `cd`.
 ## Regression runtime
 
 `npm run test:full` uses the project's Pi SDK from `devDependencies` (currently
-1.7.0, the version the Hub runtime pins), not a version inferred from `PATH` or the Node executable's directory.
+1.10.0, the version the Hub runtime pins), not a version inferred from `PATH` or the Node executable's directory.
 The separate interactive launcher may point to another installation.
 `CONTEXT_CONTINUITY_PI_RUNTIME` is an explicit test-only override pointing to an SDK directory;
 an invalid override is refused without silent fallback. This does not change production

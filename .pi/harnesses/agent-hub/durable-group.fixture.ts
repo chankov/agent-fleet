@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from './durable-sqlite.ts';
 import { evaluateProcessObligations, latestProcessState } from './process-obligations.ts';
+import { digest } from './durable-entry-store.ts';
 import { revisionOf } from './scope-gate.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -18,7 +19,7 @@ function batch(id: number, tools: Tool[]) {
 	})) };
 }
 
-export function groupFixture(agentDir: string, cwd: string) {
+export function groupFixture(agentDir: string, cwd: string, background: boolean) {
 	function attempts() {
 		const root = join(agentDir, 'fleet-durable');
 		if (!existsSync(root)) return [];
@@ -46,7 +47,11 @@ export function groupFixture(agentDir: string, cwd: string) {
 			if (tools.includes('dispatch_agent')) {
 				const continuation = history.findIndex(message => message.role === 'user' && JSON.stringify(message.content).includes('Finalize the integrated group'));
 				if (continuation >= 0) {
-					if (history.slice(continuation + 1).some(row => row.role === 'tool')) return {role: 'assistant', content: 'group-results-returned'};
+					const review = history.slice(continuation + 1);
+					if (review.some(row => row.role === 'tool')) {
+						if (background && !JSON.stringify(review).includes('[Agent result: reviewer ')) return {role: 'assistant', content: 'review-running'};
+						return {role: 'assistant', content: 'group-results-returned'};
+					}
 					return batch(id, [['dispatch_agent', {
 						agent: 'reviewer', backend: 'native', scope: paths, practices: ['independent-review'],
 						after: ['r1', 'editor', 'editor--p2'], task: 'Review both integrated exports against the researched interface.',
@@ -58,6 +63,9 @@ export function groupFixture(agentDir: string, cwd: string) {
 					agent: 'editor', backend: 'native', scope: [path], parallel: true,
 					task: `Implement the shared value export in ${path}. Assignment GROUP-FILE=${path}. Read back the result.`,
 				}]));
+				if (background && !['editor', 'editor--p2'].every(agent => JSON.stringify(history).includes(`[Agent result: ${agent} `))) {
+					return {role: 'assistant', content: 'editors-running'};
+				}
 				return {role: 'assistant', content: 'group-awaiting-review'};
 			}
 			if (tools.includes('read') && !tools.includes('submit_result')) {
@@ -112,6 +120,18 @@ export function groupFixture(agentDir: string, cwd: string) {
 			const editorsLedger = ledger.filter(row => row.role === 'editor');
 			assert.deepEqual(editorsLedger.map(row => row.agent).sort(), ['editor', 'editor--p2']);
 			assert.ok(ledger.every(row => row.state === 'succeeded'), JSON.stringify(ledger));
+			if (background) {
+				const directory = join(ledgers[0], '..');
+				for (const row of ledger.filter(row => row.role !== 'researcher')) {
+					assert.match(row.backgroundRun, /^[a-f0-9]{8}$/);
+					const key = digest(row.requestId);
+					const receipt = JSON.parse(readFileSync(join(directory, key + '.receipt.json'), 'utf8'));
+					assert.ok(receipt.activity.some((a: { backgroundRun?: string }) => a.backgroundRun === row.backgroundRun), JSON.stringify(receipt.activity));
+					const saved = JSON.parse(readFileSync(join(directory, key + '.agent-result.' + row.backgroundRun + '.json'), 'utf8'));
+					assert.equal(saved.requestId, row.requestId);
+					assert.ok(saved.text.startsWith('[Agent result: ' + row.agent + ' '));
+				}
+			}
 			const entries = readFileSync(sessionFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 			const state = latestProcessState(entries);
 			const verdict = evaluateProcessObligations(state, { writable: true, currentRevision: scopes => revisionOf(cwd,[...scopes]) });
@@ -126,7 +146,11 @@ export function groupFixture(agentDir: string, cwd: string) {
 			assert.equal(new Set(ledger.map(row => row.dispatchId)).size, ledger.length, 'one dispatch per assignment');
 			for (const path of paths) {
 				assert.equal(readFileSync(join(cwd,path),'utf8'), updated(path));
-				assert.deepEqual(editorsLedger.filter(row => JSON.stringify(row.scope) === JSON.stringify([path])).length, 1, JSON.stringify(editorsLedger));
+				const assigned = editorsLedger.filter(row => JSON.stringify(row.scope) === JSON.stringify([path]));
+				assert.equal(assigned.length, 1, JSON.stringify(editorsLedger));
+				assert.deepEqual(assigned[0]!.changedWritePaths, [path]);
+				assert.equal(state.changeAuthors?.[path]?.length, 1);
+				assert.deepEqual(state.changeAuthors?.[path], ["native:" + JSON.stringify([cwd, assigned[0]!.agent])]);
 			}
 			if (!reviewed) return;
 			const artifacts = join(cwd, '.pi/agent-sessions/sessions');

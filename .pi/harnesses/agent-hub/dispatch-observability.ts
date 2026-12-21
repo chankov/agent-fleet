@@ -1,3 +1,4 @@
+import { recordResult, type Progress } from "./background-status.ts";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import type { FleetTranscriptStore } from "../lib/fleet-transcript-store.ts";
@@ -7,6 +8,7 @@ import { bumpMessageCount } from "./ui/activity-dots.ts";
 import { noteActivity } from "./silence-clock.ts";
 
 export interface DelegationChild extends Zoomable {
+	progress?: Progress;
 	id: string;
 	parent: string;
 	role: string;
@@ -26,6 +28,7 @@ export interface DelegationChild extends Zoomable {
 }
 
 export interface DelegationObservableState {
+	progress?: Progress;
 	def: { name: string };
 	/** The running dispatch: a helper's event is activity for its silence clock (silence-clock.ts). */
 	dispatchId?: string;
@@ -127,6 +130,9 @@ function handleDelegationEvent(deps: DispatchObservabilityDeps, state: Delegatio
 	}
 	const child = state.delegations.get(e.id);
 	if (!child) return;
+	const progress = child.progress ??= {};
+	if (e.ts) progress.lastActivity = e.ts;
+	if (e.t === "tool_result") recordResult(progress, e.name ?? "unknown", e.isError, e.ts ?? Date.now());
 	if (e.t === "timeline") {
 		const kind = e.kind === "thinking" ? "thinking" : "text";
 		bumpMessageCount(child, kind);

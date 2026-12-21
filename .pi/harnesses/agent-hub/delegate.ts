@@ -1,3 +1,4 @@
+import { delegateProgress } from "./delegate-progress.ts";
 /**
  * delegate — the injected extension that gives an agent-hub specialist a
  * mid-turn `delegate(role, instruction, context?, allow_write?)` tool.
@@ -346,6 +347,7 @@ export default function (pi: ExtensionAPI) {
 				: instruction;
 
 			let res;
+			const progress = delegateProgress(humanHold);
 			liveCount++;
 			try {
 				const providerCap = providerSemaphore.limitFor(roleDef.model);
@@ -386,6 +388,7 @@ export default function (pi: ExtensionAPI) {
 					// specialist, mirrored by the Hub, stops this clock too.
 					silence: config.silenceMs && config.silenceMs > 0 ? { ms: config.silenceMs, keys: [], held: humanHold } : null,
 				}, roleDef.fallbackModel, {
+					onControl: progress.onControl,
 					onProcess: (p) => {
 						if (childProc) liveChildren.delete(childProc);
 						childProc = p;
@@ -411,12 +414,14 @@ export default function (pi: ExtensionAPI) {
 					onTextDelta: (delta) => queueDelta("text", delta),
 					onThinkingDelta: (delta) => queueDelta("thinking", delta),
 					onToolStart: (toolName, argStr, callId) => {
+						progress.onToolStart(toolName, argStr, callId);
 						flushTimeline();
 						emit({ t: "tool_start", id: childId, name: toolName, args: argStr, callId, ts: Date.now() });
 					},
 					onToolEnd: (toolName, callId, isError, resultText, durationMs) => {
 						flushTimeline();
-						emit({ t: "tool_result", id: childId, name: toolName, output: resultText ?? "", callId, isError: isError === true, durationMs, ts: Date.now() });
+						emit({ t: "tool_result", id: childId, name: toolName, output: resultText ?? "", callId, isError, durationMs, ts: Date.now() });
+						progress.onToolEnd(toolName, callId, isError, resultText);
 					},
 					onUsage: (usage, source) => {
 						if (source === "message_end") {
@@ -465,7 +470,7 @@ export default function (pi: ExtensionAPI) {
 					: reason === "turn_timeout"
 						? "exceeded its deadline"
 						: reason === "drift_stop"
-							? "was stopped by the drift watchdog"
+							? `was stopped by the drift watchdog (${progress.reason()})`
 							: "was cancelled by its caller";
 				output = `${reason}: delegate ${childId} ${explanation}; terminationConfirmed=${res.termination.confirmed}.`;
 			} else if (code !== 0) {

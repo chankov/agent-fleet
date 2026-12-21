@@ -108,9 +108,10 @@ test('hook changed during busy waiting is pre-request, not fresh completion', as
 
 // ── read-only launch (PLAN-11-01, decision D3) ──
 import {
- bridgeRegistryEntry, bridgeRegistryIdentity, claudeArgvIsReadOnly, claudeReadOnlyArgv, parseBridgeArgs,
+ bridgeRegistryEntry, bridgeRegistryIdentity, claudeArgvIsReadOnly, claudeReadOnlyArgv, parseBridgeArgs, withManagedReviewerGitMcp,
  CLAUDE_READ_ONLY_DENIED_TOOLS, CLAUDE_READ_ONLY_TOOLS,
 } from './coms-claude-bridge.ts';
+import { GIT_MCP_ALLOWED_TOOLS, pinnedGitMcpConfigJson } from './fleet-reviewer-git-mcp.ts';
 
 const RESTRICTED = ['--tools', 'Read,Grep,Glob', '--disallowedTools', 'Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch', '--strict-mcp-config', '--permission-mode', 'dontAsk'];
 const REG = { sessionId: '01KYFW92KPDGDYT3MAAM6JA6JN', name: 'code-reviewer', purpose: 'Claude Code (bridged pane, read-only)', endpoint: '/x.sock', cwd: '/repo', startedAt: '2026-07-26T18:00:00.000Z' };
@@ -122,6 +123,33 @@ test('the read-only claude argv keeps only Read/Grep/Glob, no MCP servers, mutat
  for (const writer of ['Bash', 'Edit', 'Write', 'NotebookEdit']) assert.ok((CLAUDE_READ_ONLY_DENIED_TOOLS as readonly string[]).includes(writer), writer);
  assert.throws(() => claudeReadOnlyArgv({ model: '--dangerously-skip-permissions' }), /plain value/);
  assert.throws(() => claudeReadOnlyArgv({ resume: 'a\nb' }), /plain value/);
+});
+
+test('the managed reviewer refuses an unrestricted bridge and pins one Git MCP when read-only', async () => {
+	const { mkdtempSync } = await import('node:fs');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const checkout = mkdtempSync(join(tmpdir(), 'managed-reviewer-'));
+	assert.throws(() => parseBridgeArgs(['--name', 'claude-reviewer']), /managed read-only/);
+	const other = parseBridgeArgs(['--name', 'claude-main', '--read-only']);
+	assert.equal(other.launch!.argv.includes('--mcp-config'), false);
+	const peer = claudeReadOnlyArgv({ model: 'opus', resume: 'abc-123' });
+	assert.deepEqual(withManagedReviewerGitMcp('claude-main', peer, checkout), peer);
+	const pinned = withManagedReviewerGitMcp('claude-reviewer', peer, checkout);
+	assert.equal(claudeArgvIsReadOnly(pinned, checkout), true);
+	assert.deepEqual(pinned.slice(0, peer.length), peer);
+	assert.equal(pinned[pinned.indexOf('--mcp-config') + 1], pinnedGitMcpConfigJson(checkout));
+	assert.equal(pinned[pinned.indexOf('--allowedTools') + 1], GIT_MCP_ALLOWED_TOOLS);
+	assert.deepEqual(GIT_MCP_ALLOWED_TOOLS.split(','), [
+		'mcp__fleet-reviewer-git__git_status',
+		'mcp__fleet-reviewer-git__git_log',
+		'mcp__fleet-reviewer-git__git_show',
+		'mcp__fleet-reviewer-git__git_diff',
+	]);
+	assert.equal(withManagedReviewerGitMcp('claude-main', claudeReadOnlyArgv(), checkout).includes('--mcp-config'), false);
+	assert.equal(withManagedReviewerGitMcp('claude-main', claudeReadOnlyArgv(), checkout).includes('--allowedTools'), false);
+	assert.equal(claudeArgvIsReadOnly([...RESTRICTED, '--mcp-config', pinned[pinned.indexOf('--mcp-config') + 1]], checkout), false);
+	assert.equal(claudeArgvIsReadOnly([...pinned, '--allowedTools', `${GIT_MCP_ALLOWED_TOOLS},mcp__other__git_status`], checkout), false);
 });
 
 test('only --read-only makes the bridge launch Claude; the default bridge launches nothing', () => {
@@ -236,4 +264,25 @@ test('the surrounded review of a finished transcript turn completes the request'
  f.d.readTranscript = async () => ({ prompt: '', reply: `${surroundedReview('current')}\n\n${marker}` });
  const wire = await driveClaude(f.env, f.d);
  assert.match(JSON.parse(wire).report, /review-findings/);
+});
+
+test('managed Claude checks the pane before launching its own restricted process', async () => {
+ const {readFileSync} = await import('node:fs');
+ const code = readFileSync(new URL('./coms-claude-bridge.ts', import.meta.url), 'utf8');
+ const check = code.indexOf('already has Claude Code');
+ const spawn = code.indexOf('claude = spawn("claude"');
+ const collision = code.indexOf('checkReviewerName();');
+ assert.ok(collision >= 0 && collision < spawn && code.lastIndexOf('checkReviewerName();') > spawn);
+ assert.ok(check >= 0 && check < spawn && spawn < code.indexOf('const startup = await waitForClaudePaneReady'));
+});
+
+test('only one managed launcher can publish a reviewer per project at a time', async t => {
+ const { claimReviewerLaunch } = await import('./coms-claude-bridge.ts');
+ const { mkdtempSync, rmSync } = await import('node:fs');
+ const dir = mkdtempSync((await import('node:os')).tmpdir() + '/reviewer-launch-');
+ t.after(() => rmSync(dir, {recursive:true, force:true}));
+ const release = claimReviewerLaunch(dir);
+ try { assert.throws(() => claimReviewerLaunch(dir), /locked/); }
+ finally { release(); }
+ claimReviewerLaunch(dir)();
 });

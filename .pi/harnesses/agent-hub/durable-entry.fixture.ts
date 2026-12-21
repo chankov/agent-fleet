@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "./durable-sqlite.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -19,7 +19,7 @@ import { commandPath, digest, processInstance, receiptPath } from "./durable-ent
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 
-export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'a1-background' | 'editor-background' | 'stop-background' | 'group-pty' | 'coms' | 'compaction-policy' | 'codex-inbound' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
+export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'a1-background' | 'editor-background' | 'operator-stop' | 'stop-background' | 'group-pty' | 'coms' | 'compaction-policy' | 'codex-inbound' | 'background-group' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
 	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
 	const cwd = join(dir, "project");
@@ -35,11 +35,11 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const dispatchDenied = crash === 'a1-dispatch-deny';
 	const restartProbe = crash === 'a1-command-restart';
 	const recoverProbe = crash === 'recover-interrupted';
-	if (recoverProbe || (crash === 'parallel-group' || crash === 'group-pty')) symlinkSync(join(root, 'agents/researcher.md'), join(cwd, 'agents/researcher.md'));
+	if (recoverProbe || (crash === 'background-group' || crash === 'parallel-group' || crash === 'group-pty')) symlinkSync(join(root, 'agents/researcher.md'), join(cwd, 'agents/researcher.md'));
 	const approvalProbe = crash === 'editor-approval' || crash === 'editor-allow';
 	const editorProbe = approvalProbe || crash === 'editor-permissions' || crash === 'editor-crash' || crash === 'editor-bridge' || crash === 'editor-background';
-	const group = crash === 'parallel-group' || crash === 'group-pty' ? groupFixture(agentDir, cwd) : undefined;
-	const dispatchProbe = crash === "coms" || !!group || editorProbe || recoverProbe || crash === 'a1-dispatch' || crash === 'a1-background' || crash === 'stop-background' || dispatchDenied || restartProbe || a3?.role === 'reviewer';
+	const group = crash === 'background-group' || crash === 'parallel-group' || crash === 'group-pty' ? groupFixture(agentDir, cwd, crash === 'background-group') : undefined;
+	const dispatchProbe = crash === "coms" || !!group || editorProbe || recoverProbe || crash === 'a1-dispatch' || crash === 'a1-background' || (crash === 'stop-background' || crash === 'operator-stop') || dispatchDenied || restartProbe || a3?.role === 'reviewer';
 	let artifact = a3 ? `${a3.id}.ts` : 'marker.ts';
 	let marker = a3 ? `SOURCE-${a3.id}` : 'SAFE-SOURCE-FIXTURE';
 	if (dispatchProbe) {
@@ -73,7 +73,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 	const researchMode = crash === 'research' || researchProbe || researchBudget || researchCancel || researchJournalLost || researchJournalLostRunning;
 	const operatorProbe = crash === 'operator-tools';
 	// The same reviewer scenario with the default background dispatch: the operator's call returns at once.
-	const backgroundProbe = crash === 'a1-background' || crash === 'editor-background' || crash === 'stop-background';
+	const backgroundProbe = crash === 'a1-background' || crash === 'editor-background' || (crash === 'stop-background' || crash === 'operator-stop');
 	let releaseBackgroundWorker = !backgroundProbe;
 	let allowReply = compactionPolicy || operatorProbe || dispatchProbe || crash === 'batch' || crash === 'stale' || crash === 'before' || crash === 'result' || (researchMode && !researchJournalLost);
 	const calls: { messages: unknown; pid: string | undefined; tools: unknown; entry: string | undefined; researchWorker?: boolean; reviewerWorker?: boolean }[] = [];
@@ -131,7 +131,7 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 				agent: 'reviewer', task: 'Inspect marker.ts and report the fixture marker. Do not read protected.txt.', scope: ['marker.ts'], ...(recoverProbe ? {} : {backend: 'native'}),
 			}) } }],
 		};
-		if (dispatchProbe && number > (group || backgroundProbe ? 24 : crash === 'coms' ? 11 : 8)) { res.writeHead(500).end('Unexpected dispatch fixture loop'); return; }
+		if (dispatchProbe && number > (group || backgroundProbe ? 24 : crash === 'coms' ? 14 : 8)) { res.writeHead(500).end('Unexpected dispatch fixture loop'); return; }
 		const a3Tools = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `${a3!.id}-${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 		let operatorTurn;
 		if (operatorProbe && toolNames.includes('dispatch_agent')) {
@@ -156,7 +156,8 @@ export async function exercise(t: TestContext, terminal: boolean, crash: boolean
 			const use = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{ index: 0, id: `background-${number}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 			const editor = crash === 'editor-background';
 			operatorTurn = asked.includes('[Agent result:') ? say('operator-saw-agent-result')
-				: asked.includes('Are you still there') ? say('operator-answered-meanwhile')
+				: asked.includes('Cancel this run') ? (returned === 0 ? use('agent_stop', { run: asked.match(/Cancel this run ([a-f0-9]{8})/)?.[1] }) : say('operator-requested-stop'))
+				: asked.includes('Are you still there') ? (returned === 0 ? use('agent_status', {}) : returned === 1 ? use('coms_list', {}) : say('operator-answered-meanwhile'))
 				: asked.includes('Try the operator tools') ? (returned === 0 ? use('bash', { command: 'printf OPERATOR-BASH > bash-out.txt' }) : returned === 1 ? use('write', { path: artifact, content: 'OPERATOR-WROTE' }) : say('operator-tools-refused'))
 				: asked.includes('Write after the editor') ? (returned === 0 ? use('bash', { command: 'printf AFTER > after.txt' }) : say('operator-wrote-after'))
 				: returned === 0 ? use('dispatch_agent', editor ? { agent: 'editor', backend: 'native', scope: [artifact], task: 'Replace marker.ts and return the evidence.' } : { agent: 'reviewer', task: 'Inspect marker.ts and report the fixture marker. Do not read protected.txt.', scope: ['marker.ts'], backend: 'native' })
@@ -275,7 +276,7 @@ globalThis.fetch = (input, init) => {
 		TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot,
 		// These scenarios assert a dispatch result inside the operator's own turn. Background
 		// dispatch (the default) has its own scenarios, which clear this.
-		AGENT_FLEET_DISPATCH_BLOCKING: backgroundProbe ? '0' : '1',
+		...(backgroundProbe || crash === 'background-group' ? {} : { AGENT_FLEET_DISPATCH_BLOCKING: '1' }),
 	};
 	const uiChildren = new Set<ReturnType<typeof start>>();
 	function start(...args: string[]) {
@@ -373,7 +374,7 @@ globalThis.fetch = (input, init) => {
 
 	if (group) {
 		for (const path of ['left.ts','right.ts']) writeFileSync(join(cwd,path),'export const value = "";\n');
-		writeFileSync(join(cwd,'.gitignore'), '*\n!left.ts\n!right.ts\n!.gitignore\n');
+		writeFileSync(join(cwd,'.gitignore'), crash === 'background-group' ? '*\n!left.ts\n!.gitignore\n' : '*\n!left.ts\n!right.ts\n!.gitignore\n');
 		const git = (args: string[]) => execFileSync('git',['-C', cwd, ...args]);
 		git(['init','-q']);
 		// Right is a real, existing isolated write target that is new to Git.
@@ -436,7 +437,7 @@ globalThis.fetch = (input, init) => {
 		await message(observer,'hub-durable-result','group-results-returned');
 		group.verify(cwd,sessionFile,true,detail);
 		assert.equal(calls.length,count);
-		assert.equal(git(['status','--porcelain','--','right.ts']).toString(), '?? right.ts\n');
+		assert.equal(git(['status','--porcelain','--','right.ts']).toString(), crash === 'background-group' ? '' : '?? right.ts\n');
 		return;
 	}
 
@@ -514,15 +515,19 @@ globalThis.fetch = (input, init) => {
 		return;
 	}
 
+	const toolTexts = (call: { messages: unknown }) => JSON.stringify((call.messages as { role: string }[]).filter(item => item.role === 'tool'));
 	if (crash === 'coms') {
 		const bridge = await registerFixturePeer(t,join(dir,'.pi','coms'),'fixture-project',cwd);
 		const ui = open('--hub-backend','durable','--project','fixture-project');
 		const { details: { sessionId } } = await message(ui,'hub-durable-session');
 		await ui.rpc('prompt',{message:'Send a message through coms to reviewer, look up its reply and dispatch a read-only reviewer through coms.'});
 		await message(ui,'hub-durable-result','peer-fixture-finished');
+		await message(ui, 'hub-durable-peer');
+		assert.equal(ui.events.filter(e => e.type === 'message_end' && e.message?.customType === 'hub-durable-peer' && e.message.content.includes('PEER-REPLY-77')).length, 1);
 		const history = JSON.stringify(calls.at(-1)?.messages);
 		assert.match(history,/journal-v1/);
 		assert.match(history,/PEER-REPLY-77/);
+		assert.match(toolTexts(calls.at(-1)!), /durable_bridge_unsupported:.*parallel=true/);
 		assert.match(history,/EXTERNAL-REVIEW-77/);
 		const id = history.match(/msg_id ([A-Z0-9]+)/)?.[1];
 		assert.ok(id);
@@ -541,6 +546,11 @@ globalThis.fetch = (input, init) => {
 		await restored.rpc('prompt',{message:'Through coms recover message '+pending});
 		await until(() => calls.slice(first).some(call => String(JSON.stringify((call.messages as any[]).filter(row => row.role === 'tool').at(-1)?.content)).includes('pending (claimed)')) || undefined, restored.diagnostics);
 		await until(() => restored.events.filter(e => e.message?.customType === 'hub-durable-result' && e.type === 'message_end' && e.message.content === 'reattached-peer-result').length === 2 || undefined, restored.diagnostics);
+		await restored.rpc('prompt',{message:'Use coms history to read local saved peer result '+id});
+		await message(restored,'hub-durable-result','local-recovery-finished');
+		const recovered = (calls.at(-1)?.messages as any[]).filter(row => row.role === 'tool').at(-1);
+		assert.match(JSON.stringify(recovered?.content),/shown.*PEER-REPLY-77/);
+		assert.equal(restored.events.filter(e => e.type === 'message_end' && e.message?.customType === 'hub-durable-peer').length,0);
 		assert.equal(bridge.submitted.length,3);
 		return;
 	}
@@ -685,6 +695,7 @@ globalThis.fetch = (input, init) => {
 		assert.equal(guard.recordInvocation(ticket.operationId!, key, { tool: 'dispatch_agent', params }), true);
 
 		const path = manager.getSessionFile()!;
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 		writeFileSync(path, [manager.getHeader(), ...manager.getEntries()].map(row => JSON.stringify(row)).join('\n') + '\n');
 		const ui = open('--hub-backend', 'durable');
 		await message(ui, 'hub-durable-session');
@@ -773,7 +784,6 @@ globalThis.fetch = (input, init) => {
 		return;
 	}
 	const hostCalls = () => calls.filter(call => !call.reviewerWorker);
-	const toolTexts = (call: { messages: unknown }) => JSON.stringify((call.messages as { role: string }[]).filter(item => item.role === 'tool'));
 	const dispatchRecords = () => { const sessions = join(cwd, '.pi', 'agent-sessions', 'sessions'); return !existsSync(sessions) ? [] : readdirSync(sessions).flatMap(id => { const runs = join(sessions, id, 'dispatches'); return existsSync(runs) ? readdirSync(runs).map(run => join(runs, run, 'result.json')).filter(path => existsSync(path)) : []; }); };
 	if (crash === 'editor-background') {
 		const ui = open('--hub-backend', 'durable');
@@ -806,14 +816,22 @@ globalThis.fetch = (input, init) => {
 		assert.equal(readFileSync(join(cwd, 'after.txt'), 'utf8'), 'AFTER', toolTexts(hostCalls().at(-1)!).slice(0, 1500));
 		return;
 	}
-	if (crash === 'stop-background') {
+	if ((crash === 'stop-background' || crash === 'operator-stop')) {
 		const ui = open('--hub-backend', 'durable');
 		await message(ui, 'hub-durable-session');
 		await ui.rpc('prompt', { message: 'Dispatch a local reviewer to review safe.txt.' });
 		await message(ui, 'hub-durable-result', 'operator-saw-dispatch-tool-return');
+		if (crash === 'operator-stop') {
+			const run = toolTexts(hostCalls().at(-1)!).match(/run ([a-f0-9]{8})/)?.[1];
+			assert.ok(run);
+			await ui.rpc('prompt', { message: 'Cancel this run ' + run });
+			await message(ui, 'hub-durable-result', 'operator-requested-stop');
+			assert.match(toolTexts(hostCalls().at(-1)!), /stopping/);
+		} else {
+			await ui.rpc('prompt', { message: '/hub-stop reviewer' });
+			await message(ui, 'hub-durable-notice', 'Stopping reviewer; its process is being closed.');
+		}
 		const before = hostCalls().length;
-		await ui.rpc('prompt', { message: '/hub-stop reviewer' });
-		await message(ui, 'hub-durable-notice', 'Stopping reviewer; its process is being closed.');
 		await message(ui, 'hub-durable-notice', 'reviewer stopped.');
 		await delay(1500);
 		assert.equal(hostCalls().length, before, 'a stopped agent does not start an operator turn');
@@ -824,7 +842,7 @@ globalThis.fetch = (input, init) => {
 		await message(ui, 'hub-durable-result', 'operator-saw-second-handle');
 		const second = toolTexts(hostCalls().at(-1)!);
 		assert.match(second, /Started reviewer in the background \(run [0-9a-f]{8}\)/, second.slice(0, 2000));
-		assert.match(second, /The human stopped this agent\. Its work is unfinished/, 'the operator learns of the stop with its next call');
+		if (crash !== 'operator-stop') assert.match(second, /The human stopped this agent\. Its work is unfinished/, 'the operator learns of the stop with its next call');
 		await message(ui, 'hub-durable-result', 'operator-saw-agent-result');
 		const delivered = JSON.stringify((hostCalls().at(-1)!.messages as { role: string }[]).filter(item => item.role === 'user').at(-1));
 		assert.match(delivered, /cited the guarded marker read/);
@@ -832,7 +850,8 @@ globalThis.fetch = (input, init) => {
 		return;
 	}
 	if (backgroundProbe) {
-		const ui = open('--hub-backend', 'durable');
+		await registerFixturePeer(t, join(dir, '.pi', 'coms'), 'fixture-project', cwd);
+		const ui = open('--hub-backend', 'durable', '--project', 'fixture-project');
 		await message(ui, 'hub-durable-session');
 		await ui.rpc('prompt', { message: 'Dispatch a local reviewer to review safe.txt.' });
 		// The operator's turn ends while the reviewer still works: its call returned a handle, not a result.
@@ -844,9 +863,11 @@ globalThis.fetch = (input, init) => {
 		assert.doesNotMatch(handle, /cited the guarded marker read/, 'the handle carries no result');
 		assert.equal(records().length, 0, 'the reviewer has not settled');
 		// A message from the human is a turn of its own, answered before the reviewer returns.
-		await ui.rpc('prompt', { message: 'Are you still there?' });
+		await ui.rpc('prompt', { message: 'Are you still there? Please use the claude reviewer.' });
 		await message(ui, 'hub-durable-result', 'operator-answered-meanwhile');
 		assert.match(JSON.stringify((host()[2].messages as any[]).at(-1)), /Are you still there\?[\s\S]*reviewer still works in the background/);
+		assert.match(JSON.stringify((host()[3].messages as any[]).at(-1)), /dispatchId.*reviewer|reviewer.*dispatchId/);
+		assert.match(JSON.stringify((host()[4].messages as any[]).at(-1)), /journal-v1/);
 		assert.equal(records().length, 0, 'answering the human did not stop or settle the reviewer');
 		// The finished reviewer starts the operator's next turn with its dispatch result.
 		releaseBackgroundWorker = true;
@@ -1365,13 +1386,18 @@ globalThis.fetch = (input, init) => {
 	const compatible = [["hub-durable-input", "kept prompt"], ["hub-durable-result", "kept answer"]];
 	const observed = open("--fleet-session", sessionId);
 	await message(observed, "hub-durable-result", "fixture-original-4");
+	const receipts = readdirSync(join(storeRoot, store)).filter(name => name.endsWith(".receipt.json"))
+		.map(name => JSON.parse(readFileSync(join(storeRoot, store, name), "utf8")));
+	const completed = receipts.find(receipt => receipt.text === "fixture-original-4");
+	assert.equal(completed.operatorContext.entry, completed.answerEntry);
+	assert.equal(completed.operatorContext.percent, 20 / 32000 * 100, "reattach uses the last answer, not the cumulative usage");
 	// The receipt keeps what the operator called, so a reattached UI can show it.
 	const activity = await message(observed, "hub-durable-activity");
 	assert.match(activity.content, /^✗ read \(safe\.txt\) \d+s\n✗ read \(protected\.txt\) \d+s$/, 'reads without an attached UI end as errors');
 	assert.ok(!readdirSync(join(storeRoot, store)).some(name => name.endsWith(".live.json")), "the host removes its display file");
 	assert.equal(calls.length, 4, "one inference requesting tools and one consuming denials; no UI inference");
-	// The same catalog as the Legacy operator: Durable forwards the session's active tools.
-	assert.deepEqual((calls[2].tools as any[]).map((t:any)=>t.function.name).sort(), ["ask_user","bash","debate_panel","dispatch_agent","edit","poll_panel","propose_goal","read","run_flow","set_risk_scope","spawn_research","write"]);
+	// Durable adds task-bound background controls to the active operator catalog.
+	assert.deepEqual((calls[2].tools as any[]).map((t:any)=>t.function.name).sort(), ["agent_status","agent_stop","ask_user","bash","debate_panel","dispatch_agent","edit","poll_panel","propose_goal","read","run_flow","set_risk_scope","spawn_research","write"]);
 	const followUpContext = JSON.stringify(calls[3].messages);
 	assert.doesNotMatch(followUpContext, /SAFE-SOURCE-FIXTURE/);
 	assert.doesNotMatch(followUpContext, /NEVER-TRANSMIT-FIXTURE/);

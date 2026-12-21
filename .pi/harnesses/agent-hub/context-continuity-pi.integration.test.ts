@@ -27,7 +27,6 @@ const record = (x: any) => appendFileSync(process.env.D7_EVENTS!, JSON.stringify
 let calls = 0, episodes = 0, taskStep = 0;
 let pressureAbort = false;
 let recoveryContext: any;
-let summarizing=false;
 const hub = process.env.D7_HUB === "1";
 const explicit = process.env.D7_EXPLICIT === "1";
 const native = process.env.D7_NATIVE === "1";
@@ -35,11 +34,10 @@ const readOnly = process.env.D7_READ_ONLY === "1";
 const taskReset = process.env.D7_TASK_RESET === "1";
 const semantic = process.env.D7_SEMANTIC === "1";
 export default function(pi: any) {
-  pi.on("session_compact", (e: any) => { summarizing=false; record({event:"restored", result:e.compactionEntry}); });
+  pi.on("session_compact", (e: any) => { record({event:"restored", result:e.compactionEntry}); });
   pi.on("before_agent_start", () => record({event:"before_agent_start"}));
   pi.on("message_end", (e:any)=>{if(e.message.role==="assistant")record({event:"assistant_end",stop:e.message.stopReason});});
   pi.on("session_before_compact", (_event: any, ctx: any) => {
-    summarizing=true;
     if (process.env.D7_CANCEL === "2") { record({event:"cancelled_during_compact"}); ctx.abort(); return {cancel:true}; }
   });
   pi.on("tool_result", (e: any) => record({event:"tool_result", name:e.toolName, error:e.isError,...(taskReset?{status:e.details?.status,reason:e.details?.reason}: {})}));
@@ -68,9 +66,10 @@ export default function(pi: any) {
       const stream = createAssistantMessageEventStream();
       queueMicrotask(() => {
         const inbound = JSON.stringify(ctx.messages);
-        const summary = summarizing;
+        // Pi can emit session_before_compact even when another listener cancels it.
+        const summary = ctx.messages[0]?.role === "system" && ctx.messages[0].content.startsWith("You are a context summarization assistant");
         if(taskReset && !summary)taskStep++;
-        record({event:"provider", call:++calls, summary, hasResult:inbound.includes("write-once"), compactionToolAvailable:pi.getActiveTools().includes("request_compaction"), continuation:inbound.includes("Continue the same permitted task") || inbound.includes("Continue the same authorized task") || inbound.includes("Continue the same authorized physical attempt")});
+        record({event:"provider", call:++calls, summary, active:pi.getActiveTools(), hasCheckpoint:inbound.includes("Checkpoint fact 157"), hasResult:inbound.includes("write-once"), compactionToolAvailable:pi.getActiveTools().includes("request_compaction"), continuation:inbound.includes("Continue the same permitted task") || inbound.includes("Continue the same authorized task") || inbound.includes("Continue the same authorized physical attempt")});
         const msg: any = {role:"assistant",content:[],api:model.api,provider:model.provider,model:model.id,usage:{input:semantic?166000:hub || native ? (explicit?1000:Number(process.env.D7_PRESSURE_TOKENS??45000)):20000,output:20,cacheRead:0,cacheWrite:0,totalTokens:semantic?166020:hub || native ? (explicit?1020:Number(process.env.D7_PRESSURE_TOKENS??45000)+20):20020,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:"stop",timestamp:Date.now()};
         stream.push({type:"start",partial:msg});
         if (summary && process.env.D7_CANCEL === "3") {
@@ -79,7 +78,17 @@ export default function(pi: any) {
           msg.stopReason="aborted"; msg.errorMessage="operator cancellation fixture";
           stream.push({type:"aborted",reason:"aborted",error:msg}); stream.end(); return;
         }
-        if(semantic && !summary && calls<=2){
+        if(process.env.D7_BAD_CHECKPOINT==="1" && !summary && calls===2){
+          const text="Checkpoint fact 157";
+          msg.content.push({type:"text",text});
+          stream.push({type:"text_start",contentIndex:0,partial:msg});
+          stream.push({type:"text_delta",contentIndex:0,delta:text,partial:msg});
+          stream.push({type:"text_end",contentIndex:0,content:text,partial:msg});
+          const tc={type:"toolCall",id:"forbidden",name:"bash",arguments:{command:"echo duplicate >> effect.txt"}};
+          msg.content.push(tc);msg.stopReason="toolUse";
+          stream.push({type:"toolcall_start",contentIndex:1,partial:msg});
+          stream.push({type:"toolcall_end",contentIndex:1,toolCall:tc,partial:msg});
+        } else if(semantic && !summary && calls<=2){
           const tc={type:"toolCall",id:"semantic-read-"+calls,name:"read",arguments:{path:calls===1?"large-a.md":"large-b.md",offset:1,limit:1000}};
           msg.content.push(tc);msg.stopReason="toolUse";stream.push({type:"toolcall_start",contentIndex:0,partial:msg});stream.push({type:"toolcall_end",contentIndex:0,toolCall:tc,partial:msg});
         } else if (taskReset && !summary && [1,3,4,5,6].includes(taskStep)) {
@@ -107,7 +116,7 @@ export default function(pi: any) {
 }
 `;
 
-async function run(cancel: boolean | "during" | "inflight", hub=false, explicit=false, native=false, readOnly=false, localOnly=false, smallSession=false, semantic=false, pressureTokens=45000) {
+async function run(cancel: boolean | "during" | "inflight", hub=false, explicit=false, native=false, readOnly=false, localOnly=false, smallSession=false, semantic=false, pressureTokens=45000, checkpointCase?: "tool-attempt" | "threshold") {
   assert.ok(existsSync(join(runtime, "dist/cli.js")), `Pi runtime missing: ${runtime}`);
   assert.equal(JSON.parse(readFileSync(join(runtime, "package.json"), "utf8")).version, runtimeInfo.version, 'SDK metadata must stay unchanged during the fixture');
   const dir = mkdtempSync(join(tmpdir(), "d7-contract-"));
@@ -120,7 +129,7 @@ async function run(cancel: boolean | "during" | "inflight", hub=false, explicit=
       writeFileSync(join(dir,".ai/system1.json"),JSON.stringify({version:2,mode:"auto",provider:"typesafe",model:"jev-1.13.0",apiKeyEnv:"TYPESAFE_API_KEY",consumers:{contextCompaction:{mode:"automatic",remoteContextApproved:true,earlyOpportunityPercent:60,limits:{timeoutMs:1000,maxStateBytes:8192}}}}));
     }
     if(semantic){writeFileSync(join(dir,"large-a.md"),"Architecture and allowed runtime recovery.\n".repeat(1200));writeFileSync(join(dir,"large-b.md"),"Evidence, permissions and context continuity.\n".repeat(1100));}
-    writeFileSync(join(dir, "agent/settings.json"), JSON.stringify({compaction:{enabled:false,...(smallSession || semantic?{}:{keepRecentTokens:100,reserveTokens:2000})}}));
+    writeFileSync(join(dir, "agent/settings.json"), JSON.stringify({compaction:{enabled:checkpointCase==="threshold",...(smallSession || semantic?{}:{keepRecentTokens:100,reserveTokens:checkpointCase==="threshold"?18000:2000})}}));
     // Exercise the npm-bin symlink to the same bundled entry used by `pi`,
     // not only the direct unbundled CLI path that hid the compatibility bug.
     const bundled=join(runtime,"dist/bundle/cli.js");assert.ok(existsSync(bundled));
@@ -135,7 +144,7 @@ async function run(cancel: boolean | "during" | "inflight", hub=false, explicit=
      // Reset first probe effects; native physical spawn owns the actual acceptance run.
      rmSync(join(dir,"events.jsonl"),{force:true});rmSync(join(dir,"effect.txt"),{force:true});
      if(readOnly)writeFileSync(join(dir,"large.txt"),"write-once ".repeat(500));
-     const nativeResult=await spawnPiAgent({model:"d7-fixture/m",tools:readOnly?"read":"bash",thinking:"off",sessionFile:join(dir,"native.jsonl"),prompt:"Complete write-once fixture.",cwd:dir,turnDeadlineMs:20000,env:{PATH:`${join(dir,"bin")}:${process.env.PATH}`,TMPDIR:tmpdir(),HOME:dir,PI_CODING_AGENT_DIR:join(dir,"agent"),PI_OFFLINE:"1",D7_EVENTS:join(dir,"events.jsonl"),D7_PRESSURE_TOKENS:String(pressureTokens),D7_NATIVE:"1",D7_READ_ONLY:readOnly?"1":"0",D7_CANCEL:"0",NODE_OPTIONS:`--import=${join(root,"bin/test/helpers/system1-no-network.js")}`}});
+     const nativeResult=await spawnPiAgent({model:"d7-fixture/m",tools:readOnly?"read":"bash",thinking:"off",sessionFile:join(dir,"native.jsonl"),prompt:"Complete write-once fixture.",cwd:dir,turnDeadlineMs:20000,env:{PATH:`${join(dir,"bin")}:${process.env.PATH}`,TMPDIR:tmpdir(),HOME:dir,PI_CODING_AGENT_DIR:join(dir,"agent"),PI_OFFLINE:"1",D7_EVENTS:join(dir,"events.jsonl"),D7_PRESSURE_TOKENS:String(pressureTokens),D7_NATIVE:"1",D7_BAD_CHECKPOINT:checkpointCase==="tool-attempt"?"1":"0",D7_READ_ONLY:readOnly?"1":"0",D7_CANCEL:"0",NODE_OPTIONS:`--import=${join(root,"bin/test/helpers/system1-no-network.js")}`}});
      effectiveResult={...result,stdout:nativeResult.output,stderr:nativeResult.stderr,status:nativeResult.exitCode,error:nativeResult.assistantError?new Error(nativeResult.assistantError):undefined};
     }
     const events = existsSync(join(dir,"events.jsonl")) ? readFileSync(join(dir,"events.jsonl"),"utf8").trim().split("\n").map(line=>JSON.parse(line)) : [];
@@ -226,4 +235,34 @@ for(const owner of ["child"])test(`real ${owner} cancellation at compaction boun
  assert.equal(events.filter(e=>e.event==="restored").length,0);
  assert.equal(events.filter(e=>e.event==="provider" && e.continuation).length,0);
  assert.equal(events.filter(e=>e.event==="cancelled_during_compact").length,1);
+});
+
+test("native checkpoint with text and a forbidden call compacts once before resuming with the same tools", async () => {
+ const {result,events,effect}=await run(false,false,false,true,false,false,false,false,45000,"tool-attempt");
+ const requests=events.filter(e=>e.event==="provider");
+ assert.equal(result.status,0,JSON.stringify({events,stderr:result.stderr}));
+ assert.equal(effect,"write-once\n");
+ assert.deepEqual(requests.map(e=>e.summary),[false,false,true,false],JSON.stringify(requests));
+ assert.deepEqual(requests[1].active,[]);
+ assert.ok(requests[2].hasCheckpoint || requests[3].hasCheckpoint, "checkpoint text reaches the summary or the retained history");
+ assert.deepEqual(requests[3].active,requests[0].active);
+ assert.equal(requests[3].continuation,true);
+ assert.equal(events.filter(e=>e.event==="restored").length,1);
+ assert.match(result.stdout,/D7_FINAL/);
+});
+
+test("Pi threshold competing with Fleet recovery yields one summary and one continuation", async () => {
+ const {result,events,effect}=await run(false,false,false,true,false,false,false,false,45000,"threshold");
+ const requests=events.filter(e=>e.event==="provider");
+ assert.equal(result.status,0,JSON.stringify({events,stderr:result.stderr}));
+ assert.equal(effect,"write-once\n");
+ const restored=events.filter(e=>e.event==="restored");
+ assert.equal(restored.length,1);
+ // A split turn can require separate history and turn-prefix inference for one saved summary.
+ const split=restored[0].result.summary.includes("**Turn Context (split turn):**");
+ const summaries=requests.filter(e=>e.summary).length;
+ assert.ok(summaries===1 || (split && summaries===2),JSON.stringify(requests));
+ assert.equal(requests.filter(e=>e.continuation).length,1);
+ assert.deepEqual(requests.at(-1).active,requests[0].active);
+ assert.match(result.stdout,/D7_FINAL/);
 });

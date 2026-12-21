@@ -148,7 +148,7 @@ export async function operatorStateFixture(t:any,scenario='pass',layout:'single'
  d.dispatchAgent=async(_agent?:unknown,_task?:unknown,ctx?:{cwd:string})=>{
   if(scenario==='modified')writeFileSync(join(cwd,'a.ts'),'export const a=2;\n');
   if(scenario==='overlap')d._setOverlap(1);
-  // The child observes the basis the Hub passes in AGENT_FLEET_RUNTIME_TEST_SCOPES: the
+  // The child observes the basis the Hub passes in AGENT_FLEET_RUNTIME_TEST_BASIS: the
   // whole repository at a root repository, each touched nested repository otherwise (D8).
   const revision=layout==='nested'?revisionOf(cwd,revisionScopes(cwd,scope)):worktreeRevision(ctx?.cwd ?? cwd,[]);
   const {validateSpecialistResult}=await import('../specialist-result.ts');

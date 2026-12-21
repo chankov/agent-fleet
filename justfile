@@ -142,7 +142,7 @@ _fleet-fix-codex-permissions:
 
 # Hidden dependency installer used by `just fleet deps`.
 # It installs only Node runtime dependencies (including the Hub's pinned Pi and
-# Pi Durable 1.7.0 in .pi/harnesses). It does NOT launch Pi, activate a
+# Pi Durable 1.10.0 in .pi/harnesses). It does NOT launch Pi, activate a
 # harness, configure STT, install ffmpeg/Herdr, or pair a remote conductor.
 _fleet-deps:
     npm install --prefix .pi/extensions
@@ -180,7 +180,7 @@ _peer-read-only persona name="" model="" project="default":
 # its coms bridge (.pi/agent-fleet/scripts/coms-claude-bridge.ts) in ONE pane.
 # The bridge registers the pane as coms peer <name>.
 _claude-peer name model="" project="default":
-    {{node_ts}} .pi/agent-fleet/scripts/claude-code-preflight.ts || exit $?; {{node_ts}} .pi/agent-fleet/scripts/coms-claude-bridge.ts --name {{name}} --project {{project}} & bridge_pid=$!; trap 'kill $bridge_pid 2>/dev/null' EXIT; {{node_ts}} .pi/agent-fleet/scripts/exec-at-target.ts claude {{ if model != "" { "--model " + model } else { "" } }}
+    if [ "{{name}}" = "claude-reviewer" ]; then echo "claude-reviewer is the managed read-only Claude reviewer. Use: just fleet peer claude-reviewer" >&2; exit 1; fi; {{node_ts}} .pi/agent-fleet/scripts/claude-code-preflight.ts || exit $?; {{node_ts}} .pi/agent-fleet/scripts/coms-claude-bridge.ts --name {{name}} --project {{project}} & bridge_pid=$!; trap 'kill $bridge_pid 2>/dev/null' EXIT; {{node_ts}} .pi/agent-fleet/scripts/exec-at-target.ts claude {{ if model != "" { "--model " + model } else { "" } }}
 
 # Read-only sibling of `_claude-peer` (`--runner claude-code --read-only`). The
 # bridge runs in the FOREGROUND and launches Claude Code itself with enforced

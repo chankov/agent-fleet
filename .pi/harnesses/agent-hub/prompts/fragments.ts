@@ -65,7 +65,7 @@ In spawn_research, task describes the investigation, goal its question, expected
 export function comsFragment(peerActive: boolean, comsReady: boolean, identity: { name: string; project: string } | null): string {
 	return peerActive && comsReady && identity ? `
 ## Peer agents (coms)
-You are peer "${identity.name}" in project "${identity.project}". Use \`coms_list\` for the human-scoped pool and status; the Hub cannot widen it. Send one self-contained prompt, then await/get the returned msg_id without resending. Match send/await deadlines. Prefer \`dispatch_agent\` unless the task needs a standing peer, and never duplicate a dispatch to the peer on its role's route.
+You are peer "${identity.name}" in project "${identity.project}". Use \`coms_list\` for the human-scoped pool and status; the Hub cannot widen it. Send one self-contained prompt, then await/get the returned msg_id without resending. Match send/await deadlines. For an ordinary request to a named or external reviewer (e.g. commit summaries), resolve the requested peer in the pool and use coms_send once. If ambiguous, clarify. Never substitute another reviewer or resend after an unknown outcome. For managed peer review use dispatch_agent with reviewer and backend "coms", without parallel or after. A message cannot satisfy review gates.
 ` : "";
 }
 

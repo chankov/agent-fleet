@@ -1,3 +1,4 @@
+import { observeDispatch, treeEnded } from "./background-status.ts";
 import { profileForcesNativePeers, profilePeerGate, readActiveProfile, type ActiveModelProfile } from './policy/profile-runtime.ts';
 import { resolveAssist, type ResolvedAssistFlags } from "./assist-profile.ts";
 import { randomUUID } from "node:crypto";
@@ -16,6 +17,7 @@ import { completeNativeRun } from "./dispatch-native-complete.ts";
 import type { TaskResumeInput } from "./task-resume-contract.ts";
 import { dispatchAccess, isInspectionAccess, type DispatchAccess } from "./dispatch-access.ts";
 import { carryRetryAdmission } from "./goal-retry.ts";
+import { peerNameMatches, readOnlyRestartGuidance } from "../../agent-fleet/scripts/lib/peer-launch.ts";
 import { comsAuthor, selfAuthoredPaths } from "./review-closure.ts";
 import { isReviewPersona } from "./run-budget.js";
 import type {
@@ -189,10 +191,10 @@ async function routeDispatch(run: NativeRunBase, requestedBackend: NativeBackend
 		ctx.ui.notify(route.comsMissedNotice, "warning");
 	}
 	if (route.backend === "coms") {
-		const peer = deps.peersInScope().find(entry => entry.name.toLowerCase() === String(route.peerName).toLowerCase());
+		const peer = deps.peersInScope().find(entry => peerNameMatches(String(route.peerName), entry.name));
 		const enforcedReadOnly = (peer as { read_only?: boolean } | undefined)?.read_only === true;
 		const readOnlyRefusal = readOnlyRole && !enforcedReadOnly
-			? `${deps.displayName(state.def.name)} is a read-only role; coms peer "${route.peerName}" does not declare enforced read-only tools, so it cannot take this assignment. Nothing was started. The human closes that peer and starts it again with \`just fleet peer ${String(route.peerName).toLowerCase()} --read-only${comsProject() && comsProject() !== "default" ? ` --project ${comsProject()}` : ""}\`; then the dispatch can be repeated.`
+			? `${deps.displayName(state.def.name)} is a read-only role; coms peer "${route.peerName}" does not declare enforced read-only tools, so it cannot take this assignment. Nothing was started. ${readOnlyRestartGuidance(String(route.peerName), comsProject(), peer?.model)}; then the dispatch can be repeated.`
 			: null;
 		// Self-review is decided before the run (plan task 5): a peer address that authored a file
 		// in this review's scope could not close it, whatever its session. The post-run check stays.
@@ -264,17 +266,22 @@ async function dispatchNative(deps: NativeDispatchDeps, args: Omit<NativeDispatc
 	const runAccess = access && { ...access, comsWriter: args.access?.comsWriter };
 	carryRetryAdmission(args.access, runAccess);
 	const run = beginNativeRun(deps, found, { ...effectiveArgs, access: runAccess }, dispatchId);
+	found.progress = {};
+	durableOwner?.observe?.(() => observeDispatch(found, dispatchId));
+	let enteredNative = false;
 	const execute = async () => {
 		const routed = await routeDispatch(run, args.requestedBackend);
 		if (routed) return routed;
 		const prepared = await prepareNativeRun(run, args.resumeRequested, args.resumeContract);
 		if ("output" in prepared) return prepared;
+		enteredNative = true;
 		const outcome = await runPreparedNative(prepared);
 		return { ...await completeNativeRun(prepared, outcome), sessionPath: prepared.agentSessionFile };
 	};
 	let result: NativeDispatchResult;
 	try { result = await execute(); }
 	catch (error) { result = await run.finishRun(`Dispatch exception: ${error instanceof Error ? error.stack : String(error)}`, 1); }
+	durableOwner?.treeEnded?.(!enteredNative || treeEnded(result.lifecycle));
 	run.trace?.finish(result);
 	deps.flushTimelineStore(run.state);
 	return finishExecutionEvidence(run.evidenceDir, result);

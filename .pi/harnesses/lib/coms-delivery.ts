@@ -14,11 +14,17 @@ import {
 	rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
+import { loadSQLite } from './sqlite.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
 export type DeliveryPeer = { session_id: string; endpoint: string; started_at: string; delivery_binding?: string };
 type Message = { msg_id: string; delivery_version?: number; delivery_binding?: string };
+export type PeerRequest = { name: string; task: string; request: string };
+export type PeerReceipt = PeerRequest & {
+ id: string; session: string; startedAt: string;
+ status: 'pending' | 'received' | 'shown' | 'error';
+ shown: boolean;
+};
 type Result = { response: unknown; error: string | null };
 type Observation = {
 	status: 'complete' | 'pending';
@@ -27,7 +33,6 @@ type Observation = {
 	deliveryState?: string;
 };
 
-const require = createRequire(import.meta.url);
 const payloadDigest = (value: string) => createHash('sha256').update(value).digest('hex');
 function epoch(peer: DeliveryPeer) {
 	return JSON.stringify([peer.session_id, peer.endpoint, peer.started_at]);
@@ -99,7 +104,7 @@ export function deliveryJournal(root: string, project: string) {
 		)
 			throw Error('coms journal must be private');
 		if (file.mode & 0o077) chmodSync(path, 0o600); // v0 relied on the private enclosing directory.
-		const SQLite = require('node:sqlite').DatabaseSync;
+		const SQLite = loadSQLite().DatabaseSync;
 		const db: DatabaseSync = new SQLite(path);
 		try {
 			db.exec('PRAGMA busy_timeout=3000');
@@ -151,14 +156,55 @@ export function deliveryJournal(root: string, project: string) {
 	}
 
 	return {
-		prepare(owner: string, peer: DeliveryPeer, message: Message) {
-			withDb(
-				(db) =>
-					db
-						.prepare("INSERT INTO delivery VALUES(?,?,?,?,'prepared',NULL)")
-						.run(message.msg_id, owner, epoch(peer), JSON.stringify(message)),
-				true
-			);
+		prepare(owner: string, peer: DeliveryPeer, message: Message, direct?: PeerRequest) {
+			withDb(db => {
+				// Local metadata only. Never change the delivery envelope or duplicate its result.
+				db.exec('BEGIN IMMEDIATE');
+				try {
+					db.prepare("INSERT INTO delivery VALUES(?,?,?,?,'prepared',NULL)")
+						.run(message.msg_id, owner, epoch(peer), JSON.stringify(message));
+					if (direct) {
+						db.exec('CREATE TABLE IF NOT EXISTS peer_result(id TEXT PRIMARY KEY, name TEXT NOT NULL, task TEXT NOT NULL, request TEXT NOT NULL, shown_at INTEGER)');
+						db.prepare('INSERT INTO peer_result(id,name,task,request) VALUES(?,?,?,?)')
+							.run(message.msg_id, direct.name, direct.task, direct.request);
+					}
+					db.exec('COMMIT');
+				} catch (error) { db.exec('ROLLBACK'); throw error; }
+			}, true);
+		},
+		peerResults(owner: string, unseenOnly = false): PeerReceipt[] {
+			if (!existsSync(path)) return [];
+			return withDb(db => {
+				if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='peer_result'").get()) return [];
+				const rows = db.prepare(`SELECT d.id,d.peer,d.state,r.name,r.task,r.request,r.shown_at,
+					CASE WHEN d.state='complete' THEN json_extract(d.result,'$.error') IS NOT NULL ELSE 0 END AS failed
+					FROM delivery d JOIN peer_result r ON r.id=d.id
+					WHERE d.owner=? ${unseenOnly ? 'AND r.shown_at IS NULL' : ''} ORDER BY d.rowid DESC`).all(owner);
+				return rows.map(row => {
+					const [session,,startedAt] = JSON.parse(String(row.peer));
+					const shown = row.shown_at !== null;
+					return { id:String(row.id), name:String(row.name), task:String(row.task), request:String(row.request),
+						session, startedAt, shown,
+						status: row.failed || row.state==='cancelled' || row.state==='expired' ? 'error'
+							: row.state !== 'complete' ? 'pending' : shown ? 'shown' : 'received' };
+				});
+			});
+		},
+		publishOnce(owner: string, id: string, display: () => void) {
+			if (!existsSync(path)) return false;
+			return withDb(db => {
+				// Two attached windows can both have read the same unseen row. Only the
+				// winner publishes. Do not commit the marker if synchronous display fails.
+				db.exec('BEGIN IMMEDIATE');
+				try {
+					const claimed = db.prepare(`UPDATE peer_result SET shown_at=? WHERE id=? AND shown_at IS NULL
+						AND EXISTS (SELECT 1 FROM delivery d WHERE d.id=peer_result.id AND d.owner=? AND d.state IN ('complete','cancelled','expired'))`)
+						.run(Date.now(),id,owner).changes;
+					if (claimed) display();
+					db.exec('COMMIT');
+					return !!claimed;
+				} catch (error) { db.exec('ROLLBACK'); throw error; }
+			});
 		},
 		rebindPrepared(owner:string, message:Message, previous: readonly string[], successor:DeliveryPeer) {
 			if (!message.delivery_binding?.startsWith('session:') || successor.delivery_binding !== message.delivery_binding) return false;

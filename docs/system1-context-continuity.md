@@ -5,17 +5,26 @@
 > turns run in a Pi Durable host, which compacts the operator's conversation itself at the same 70%
 > target ([Durable Hub](durable-hub.md#compaction)).
 >
-> Children now also get a note on the tool result that passes 50% and again 60% of the window, and
-> one checkpoint turn before the adapter compacts a stopped run (skipped past 80%), so the findings
-> are in the model's own text, which a summary keeps in full. A Pi threshold compaction that would
-> start while the run is stopped for the adapter's waits for it; when Pi compacted anyway, the run
-> still continues. The parent takes a child's result from what it writes after its last
+> Children get a note at 50% and 60% of the window. Before compaction, the adapter
+> allows one text-only checkpoint response. It removes the active tools, blocks tool
+> attempts and restores the original tool list before continuing. Checkpoint text goes
+> into the summary input or the retained history. At 80% or above, skip the checkpoint.
+> The adapter may defer Pi's threshold compaction once per interruption. Overflow
+> recovery is always available. If Pi compacts first, continue from that history once.
+> The parent takes a child's result from what it writes after its last
 > continuation. Statements below about "the Hub" coordinating its
 > own compaction describe the removed Legacy backend and are kept as test history.
 
 ## Runtime behavior
 
 D7 adds a runtime-owned recovery coordinator and shared native child adapter.
+
+The child checks estimated output space before generation when usage and model limits
+are known. It reserves Pi's 4,096-token input margin and up to 1,024 tokens for a tool
+response, capped by the model's output limit. Insufficient space can require immediate
+compaction before the usual percentage target. If the retained baseline still lacks
+space and compaction has not rearmed, the child stops instead of repeating recovery.
+This check leaves the provider's limits unchanged.
 The real `Pi --mode json -p --no-extensions` contract is verified offline against
 Pi 1.1.0, 1.2.0, 1.3.0 and 1.5.2
 with fake inference, actual Pi compaction, persisted tool results, and subsequent

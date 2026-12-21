@@ -1,13 +1,13 @@
 // The SDK owns the conversation schema. Fleet versions the surrounding
 // command/receipt and tool definitions independently of the model.
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from './durable-sqlite.ts';
 import { lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { publishRecord, readRecord } from './durable-entry-store.ts';
 
-const definition = { schema: 1, tools: 1, runtime: '1.7.0' };
-// Runtimes whose stores open unchanged: 1.6.1 and 1.7.0 share SQLite schema 2.
-const compatibleRuntimes: readonly string[] = ['1.6.1', definition.runtime];
+const definition = { schema: 1, tools: 1, runtime: '1.10.0' };
+// Pi 1.6.1 and 1.7.0 use schema 2. Rehearse their upgrade before opening the original.
+const compatibleRuntimes: readonly string[] = ['1.6.1', '1.7.0', definition.runtime];
 export function checkStoreDefinition(dir: string, initialize = false) {
 	const path = join(dir, 'fleet-format.json');
 	let stat = lstatSync(path, { throwIfNoEntry: false });
@@ -32,7 +32,7 @@ export function checkStoreDefinition(dir: string, initialize = false) {
 		throw Error('Unsupported Durable store or tool definition');
 }
 
-// SDK 1.7.0 has two ordered migrations. This check is also used on a
+// SDK 1.10.0 has three ordered migrations. This check is also used on a
 // passive attachment, where importing or starting the scheduler is forbidden.
 export function checkConversationSchema(dir: string) {
 	const path = join(dir, 'conversation.sqlite');
@@ -43,7 +43,7 @@ export function checkConversationSchema(dir: string) {
 	const db = new DatabaseSync(path, { readOnly: true });
 	try {
 		const version = db.prepare('SELECT version FROM durable_schema WHERE singleton=1').get()?.version;
-		if (version !== 1 && version !== 2) throw Error();
+		if (version !== 1 && version !== 2 && version !== 3) throw Error();
 		return version;
 	} catch {
 		throw Error('Unsupported Durable conversation schema');

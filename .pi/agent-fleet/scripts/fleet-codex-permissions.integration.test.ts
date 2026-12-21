@@ -96,16 +96,19 @@ test('native MCP -> real Unix socket -> D6 one-use enforcement, separate approve
  current={...action,attempt:'different'};
 });
 
-test('machine cannot override a durable human denial, changed revision or expired latch',async t=>{
+test('machine cannot override a durable human denial or a changed revision before expiry',async t=>{
  const f=await fixture(t);await f.binding('grant_approve');
  const state=createDamageState(()=>{});state.deny(action);
  const denied=createDamageApproval({state,current:()=>action,baseline:()=>true,relay:f.relay,timeoutMs:80,ask:async()=>({})});
  assert.equal((await denied.request(action,input)).status,'cancelled');
  const list:any=await f.call('fleet_permissions',{target:owner,operation:'list',snapshot:null});assert.deepEqual(list.requests,[]);
  let current=action;
- const stale=createDamageApproval({state:createDamageState(()=>{}),current:()=>current,baseline:()=>true,relay:f.relay,timeoutMs:80,ask:async()=>{throw Error('headless');}});
+ // The decision must be refused because the revision changed. An 80 ms
+ // latch could expire while listing the request on a loaded machine.
+ const stale=createDamageApproval({state:createDamageState(()=>{}),current:()=>current,baseline:()=>true,relay:f.relay,timeoutMs:5000,ask:async()=>{throw Error('headless');}});
  const pending=stale.request(action,input);const snapshot=await waitSnapshot(f.call);current={...action,inputRevision:'r2'};
  await assert.rejects(f.call('fleet_permission_decide',{requestId:'stale-1',snapshot,decision:'allow_once',reason:'fixture reason'}),(e:any)=>e.code==='PERMISSION_NOT_PENDING');
+ assert.ok(Date.now()<snapshot.expiresAt,'revision invalidation must precede expiry');
  assert.equal((await pending).status,'cancelled');
 });
 

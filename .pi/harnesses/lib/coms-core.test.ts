@@ -46,7 +46,7 @@ test("coms serializes inbound turns, reports truthful state, and correlates repl
 			sessionManager: { getBranch: () => branch },
 			ui: { notify() {}, setWidget() {}, setStatus() {} },
 		} as any;
-		const peer = createComsPeer({ pi, getContext: () => ctx });
+		const peer = createComsPeer({ pi, getContext: () => ctx, getContextPercent: () => 73 });
 		return {
 			branch,
 			ctx,
@@ -73,6 +73,7 @@ test("coms serializes inbound turns, reports truthful state, and correlates repl
 	const listed = await sender.peer.list();
 	assert.equal(listed.agents[0]?.name, "receiver");
 	assert.equal(listed.agents[0]?.alive, true);
+	assert.equal(listed.agents[0]?.context_used_pct, 73);
 	receiver.peer.setTurnState("working");
 
 	const first = await sender.peer.send({ target: "receiver", prompt: "first" });

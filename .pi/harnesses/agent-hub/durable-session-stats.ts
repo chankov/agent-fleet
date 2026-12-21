@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from './durable-sqlite.ts';
 import type { SessionStats } from '@earendil-works/pi-coding-agent';
 import type { UsageState } from '@earendil-works/pi-durable';
 

@@ -77,8 +77,8 @@ flowchart TD
 ### Install into a repository
 
 Requirements: Linux (x64 or arm64) for the Hub, Node.js 22.19 or newer, and Pi. A working `bwrap`
-sandbox lets the Hub run reviewers and editors. `just fleet deps` installs the pinned Pi and Pi Durable
-1.7.0 the Hub runs on. See [Durable Hub](docs/durable-hub.md#requirements).
+sandbox enables editors, reviewer shells and active checks. `just fleet deps` installs the pinned Pi and Pi Durable
+1.10.0 the Hub runs on. See [Durable Hub](docs/durable-hub.md#requirements).
 
 From the **target repository**. The first install goes through `npx` — `just
 fleet` does not exist yet, because the managed justfile region is one of the
@@ -101,7 +101,7 @@ Setup writes files but never runs commands, so finish with the npm steps it
 deliberately skipped — the workspace is not launchable until they run:
 
 ```bash
-just fleet deps     # npm install in .pi/extensions, .pi/harnesses (incl. Pi + Pi Durable 1.7.0), and scripts
+just fleet deps     # npm install in .pi/extensions, .pi/harnesses (incl. Pi + Pi Durable 1.10.0), and scripts
 just fleet doctor   # exit 0 = nothing to repair
 just fleet config   # read-only JSON report; inside a session: /af-config or Alt+,
 ```

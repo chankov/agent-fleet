@@ -1,6 +1,6 @@
 // SDK owner for a normal interactive/RPC Hub. All resource paths are fixed at launch.
 import { createAgentSessionRuntime, createAgentSessionServices, createAgentSessionFromServices, SessionManager, SettingsManager, ProjectTrustStore, getAgentDir, InteractiveMode, runPrintMode, runRpcMode, resolveCliModel, resolveModelScopeWithDiagnostics, parseArgs, type AgentSession, type SessionStats } from '@earendil-works/pi-coding-agent';
-import { closeSync, existsSync, fsyncSync, linkSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,8 @@ function persistBinding(manager: SessionManager, binding: unknown) {
  const header = manager.getHeader();
  if (!header) throw Error('Missing Pi session header');
  if (!existsSync(path)) {
+  // Pi 1.10 creates the session directory lazily, after Fleet needs its first journal entry.
+  mkdirSync(dirname(path), {recursive:true,mode:0o700});
   const leaf = manager.getLeafId();
   const tmp = `${path}.${randomUUID()}.tmp`;
   const snapshot = [header,...manager.getEntries()].map(entry=>JSON.stringify(entry)).join('\n')+'\n';

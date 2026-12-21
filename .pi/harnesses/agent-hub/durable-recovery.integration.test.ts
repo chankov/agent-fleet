@@ -9,6 +9,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { createDurableEntry } from "./durable-entry.ts";
+import type { DurableLocalRoleCall } from "./durable-local-role-context.ts";
+import { beginDurableAssignment } from "./durable-assignment-ledger.ts";
 import {exercise} from "./durable-entry.fixture.ts";
 test('crash before host action: UI remains passive and racing starts execute once', {timeout:180_000}, t=>exercise(t,false,'before'));
 test('changed worktree fences activation of the original pending command', {timeout:180_000}, t=>exercise(t,false,'worktree'));
@@ -77,7 +79,11 @@ for (const closes of [true, false]) test(`a host that never claims its request i
     writeFileSync(host, `import { appendFileSync, writeFileSync } from "node:fs";
 const [dir, key, mode = "run"] = process.argv.slice(2);
 appendFileSync(${JSON.stringify(launches)}, key + " " + mode + "\\n");
-if (mode === "close-unclaimed" && ${closes}) writeFileSync(dir + "/" + key + ".receipt.json", JSON.stringify({ failure: "host_not_started" }), { mode: 0o600 });
+if (mode === "close-unclaimed" && ${closes}) {
+  writeFileSync(dir + "/" + key + ".receipt.json", JSON.stringify({ failure: "host_not_started" }), { mode: 0o600 });
+  // Let the window observe the receipt while this helper is still exiting.
+  await new Promise(resolve => setTimeout(resolve, 350));
+}
 `);
     const id = randomUUID();
     const store = join(agentDir, "fleet-durable", digest(`${cwd}\0default\0${id}`));
@@ -213,12 +219,26 @@ test("an attached Hub finds the previous journal, rebuilds its history from the 
     const store = join(agentDir, "fleet-durable", digest(`${cwd}\0default\0${first}`));
     const put = (requestId: string, admittedAt: number, receipt: object) => {
         const key = digest(requestId);
-        writeFileSync(join(store, `${key}.command.json`), JSON.stringify({ requestId, content: "x", inputDigest: digest(JSON.stringify("x")), journalSessionId: first, fleetJournalFile: firstJournal, fleetTask: { taskId: "t", inputRevision: "r" }, worktreeIdentity: "w", instructions: "", model: { provider: "p", modelId: "gpt-fixture" }, display: true, admittedAt }), { mode: 0o600 });
+        writeFileSync(join(store, `${key}.command.json`), JSON.stringify({ requestId, content: "x", inputDigest: digest(JSON.stringify("x")), journalSessionId: first, fleetJournalFile: firstJournal, fleetTask: { taskId: "t", inputRevision: "r" }, worktreeIdentity: worktreeIdentity(cwd), instructions: "", model: { provider: "p", modelId: "gpt-fixture" }, display: true, admittedAt }), { mode: 0o600 });
         writeFileSync(receiptPath(store, key), JSON.stringify(receipt), { mode: 0o600 });
     };
     put("one", 1_000_000, { submissionId: 1, text: "done", usage: {}, conversationUsage: { models: {} }, activity: [
         { tool: "bash", status: "done", ms: 2_000 }, { tool: "dispatch_agent", label: "editor: add the test", status: "done", ms: 131_000 }, { tool: "dispatch_agent", label: "reviewer: review it", status: "error", ms: 0 }] });
     put("two", 2_000_000, { failure: "cancelled", activity: [{ tool: "spawn_research", label: "count the changes", status: "done", ms: 6_000 }] });
+
+    put("three", 3_000_000, { submissionId: 3, text: "waiting", activity: ["01234567", "12345678", "22345678", "32345678"].map(backgroundRun =>
+        ({ tool: "dispatch_agent", label: "reviewer", status: "done", backgroundRun, ms: 100 })) });
+    const assign = (backgroundRun: string, requestId = "three") => beginDurableAssignment({
+        project: "default", taskId: "t", agentDirectory: agentDir, cwd, hubSession: first, toolCallId: randomUUID(), requestId,
+        inputRevision: "r", backgroundRun, signal: new AbortController().signal, admit: () => true,
+        stateLocations: () => { throw Error("unused"); },
+    }, { agent: "reviewer", role: "reviewer", practices: [], scope: [], parallel: true, task: "inspect", after: [], baseRevision: "base", head: null });
+    assign("01234567", "other")({ state: "succeeded", dispatchId: "wrong-request" });
+    assign("12345678");
+    assign("22345678")({ state: "failed", dispatchId: "bad" });
+    const finish = assign("32345678");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    finish({ state: "succeeded", dispatchId: "ok" });
 
     // A second Pi session attaches: a new journal, the same Durable conversation.
     const again = open(second, join(root, "second.jsonl"), first);
@@ -229,11 +249,16 @@ test("an attached Hub finds the previous journal, rebuilds its history from the 
     const rows = again.history.entries().map(row => [row.kind, row.name, row.model ?? null, row.status, row.parent?.name ?? null, row.endedAt! - row.startedAt]);
     assert.deepEqual(rows.slice(0, 3), [
         ["orchestrator", "Operator", "gpt-fixture", "done", null, rows[0][5]],
-        ["agent", "Editor", null, "done", "Operator", 131_000],
+        ["agent", "Editor (dispatch only)", null, "idle", "Operator", 131_000],
         ["agent", "Reviewer", null, "error", "Operator", 0],
     ]);
     assert.equal(again.history.entries()[1].startedAt, 1_002_000, "calls follow one another from the request's start");
-    assert.deepEqual(rows.slice(3).map(row => row.slice(0, 5)), [["orchestrator", "Operator", "gpt-fixture", "idle", null], ["research", "Research", null, "done", "Operator"]]);
+    assert.deepEqual(rows.slice(6).map(row => [row[1], row[3]]), [
+        ["Reviewer (outcome unknown)", "idle"], ["Reviewer (outcome unknown)", "idle"], ["Reviewer", "error"], ["Reviewer", "done"],
+    ]);
+    const worker = again.history.entries().at(-1)!;
+    assert.ok(worker.startedAt > 3_000_000 && worker.endedAt! - worker.startedAt >= 9, "worker times come from the ledger");
+    assert.deepEqual(rows.slice(3, 5).map(row => row.slice(0, 5)), [["orchestrator", "Operator", "gpt-fixture", "idle", null], ["research", "Research", null, "done", "Operator"]]);
 });
 
 test("a message sent while a request runs steers it with its next tool result; one it never reads becomes the next request", { timeout: 30_000 }, async t => {
@@ -259,7 +284,7 @@ if (process.env.STEER_SECOND_CALL === "1") appendFileSync(${JSON.stringify(out)}
 writeFileSync(dir + "/" + key + ".receipt.json", JSON.stringify({ failure: "fixture_done" }), { mode: 0o600 });
 process.disconnect();
 `);
-    const run = async (secondCall: boolean) => {
+    const run = async (secondCall: boolean, text = "also cover the empty case") => {
         rmSync(out, { force: true }); rmSync(go, { force: true });
         process.env.STEER_SECOND_CALL = secondCall ? "1" : "0";
         const id = randomUUID();
@@ -280,9 +305,9 @@ process.disconnect();
         await until(() => results().length === 1, "the first tool call returned");
         assert.equal(results()[0], "content of a.txt", "no message yet: the result is untouched");
         // The human types while the request runs: nothing is cancelled, the message waits for the next step.
-        assert.equal(entry.steer(ctx, "also cover the empty case"), true);
+        assert.equal(entry.steer(ctx, text), true);
         assert.equal(entry.busy(), true, "the request keeps running");
-        assert.ok(shown.some(message => message.customType === "hub-durable-input" && message.content === "also cover the empty case" && message.details?.steer === true), "the message is in the transcript");
+        assert.ok(shown.some(message => message.customType === "hub-durable-input" && message.content === text && message.details?.steer === true), "the message is in the transcript");
         assert.equal(entry.operator()?.detail, "your message waits for its next step · /hub-stop interrupts");
         writeFileSync(go, "");
         await until(() => settled.length === 1, "the request ended");
@@ -292,12 +317,20 @@ process.disconnect();
     const delivered = await run(true);
     assert.equal(delivered.results[1], "content of b.txt\n\n[The human sent this while you were working. It does not cancel your turn: take it into account from your next step on.]\nalso cover the empty case");
     assert.deepEqual(delivered.undelivered, [], "read by the turn: not submitted again");
+    const peer = await run(true, "ask external reviewer via comms");
+    assert.equal(peer.results[1], "content of b.txt", "a frozen catalog cannot serve this request");
+    assert.deepEqual(peer.undelivered, ["ask external reviewer via comms"], "submit once with refreshed tools");
     const unread = await run(false);
     assert.equal(unread.results.length, 1);
     assert.deepEqual(unread.undelivered, ["also cover the empty case"], "the turn made no further call: the message is the next request");
 });
 
-test("a message typed while an agent works does not stop the agent: Pi hands each event a new context object", { timeout: 30_000 }, async t => {
+for (const [scenario, title] of [
+    ["steer", "a message typed while an agent works does not stop the agent: Pi hands each event a new context object"],
+    ["stop", "hub-stop cancels a result waiting for admission without starting another turn"],
+    ["recover", "a background result survives detachment during admission without automatic replay"],
+    ["switch", "a late background reviewer result cannot start an operator turn in a new session"],
+] as const) test(title, { timeout: 30_000 }, async t => {
     const root = mkdtempSync(join(tmpdir(), "fleet-steer-dispatch-"));
     const agentDir = join(root, "agent"), cwd = join(root, "worktree"), evidence = join(root, "evidence");
     mkdirSync(agentDir); mkdirSync(cwd); mkdirSync(evidence);
@@ -305,7 +338,7 @@ test("a message typed while an agent works does not stop the agent: Pi hands eac
     process.env.PI_CODING_AGENT_DIR = agentDir;
     t.after(() => { if (originalDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = originalDir; rmSync(root, { recursive: true, force: true }); });
     // The operator's host: it claims the request, asks the window to dispatch one reviewer and records what came back.
-    const host = join(root, "host.mjs"), out = join(root, "out"), go = join(root, "go");
+    const host = join(root, "host.mjs"), out = join(root, "out");
     writeFileSync(host, `import { readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 const [dir, key, mode] = process.argv.slice(2);
@@ -315,7 +348,7 @@ const stat = readFileSync("/proc/" + process.pid + "/stat", "utf8");
 const instance = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() + ":" + stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
 writeFileSync(dir + "/" + key + ".owner.json", JSON.stringify({ pid: process.pid, instance }), { mode: 0o600 });
 const id = randomUUID();
-const text = await new Promise(resolve => {
+const text = command.content !== "ask the reviewer" ? "unexpected follow-up" : await new Promise(resolve => {
   process.on("message", m => { if (m?.type === "receipt" && m.id === id) resolve(m.text ?? "REFUSED: " + (m.refusal ?? "no reason")); });
   process.send({ type: "dispatch_agent", id, request: key, arguments: { agent: "reviewer", task: "review the docs" }, task: command.fleetTask, worktreeIdentity: command.worktreeIdentity, ownerPid: process.pid });
 });
@@ -323,42 +356,102 @@ writeFileSync(${JSON.stringify(out)}, text);
 writeFileSync(dir + "/" + key + ".receipt.json", JSON.stringify({ failure: "fixture_done" }), { mode: 0o600 });
 process.disconnect();
 `);
-    const id = randomUUID(), journal = join(root, "journal.jsonl");
-    writeFileSync(journal, JSON.stringify({ type: "session", id }) + "\n");
+    const newSession = () => {
+        const id = randomUUID(), journal = join(root, id + ".jsonl");
+        writeFileSync(journal, JSON.stringify({ type: "session", id }) + "\n");
+        return { getSessionId: () => id, getSessionFile: () => journal };
+    };
     type SessionHook = (event: object, context: ExtensionContext) => void;
     const events = new Map<string, SessionHook>();
-    const pi = { on: (name: string, callback: SessionHook) => events.set(name, callback), registerCommand() {}, registerMessageRenderer() {}, getFlag() {}, getThinkingLevel() {},
-        getActiveTools: () => [], getAllTools: () => [], sendMessage() {} } as unknown as ExtensionAPI;
+    const messages: string[] = [];
+    const commands = new Map<string, (args: string) => Promise<void>>();
+    const pi = { on: (name: string, callback: SessionHook) => events.set(name, callback), registerCommand(name: string, command: { handler(args: string): Promise<void> }) { commands.set(name, command.handler); }, registerMessageRenderer() {}, getFlag() {}, getThinkingLevel() {},
+        getActiveTools: () => [], getAllTools: () => [], sendMessage(message: { content: string }) { messages.push(message.content); } } as unknown as ExtensionAPI;
     // One session, a new context object per event: exactly what Pi's extension runner does.
-    const sessionManager = { getSessionId: () => id, getSessionFile: () => journal };
+    let sessionManager = newSession();
     const context = () => ({ mode: "tui", cwd, sessionManager, model: { provider: "fixture", id: "offline" }, ui: { setStatus() {}, setWidget() {} } }) as unknown as ExtensionContext;
-    let working = false, stopped = false;
-    const dispatch = (_args: Record<string, unknown>, owner: { signal: AbortSignal }) => new Promise<string>((resolve, reject) => {
-        working = true;
-        const tick = setInterval(() => {
-            if (owner.signal.aborted) { clearInterval(tick); stopped = true; reject(Error("stopped")); }
-            else if (readdirSync(root).includes("go")) { clearInterval(tick); resolve("the review found nothing"); }
-        }, 10);
+    const previousBlocking = process.env.AGENT_FLEET_DISPATCH_BLOCKING;
+    process.env.AGENT_FLEET_DISPATCH_BLOCKING = scenario === "steer" ? "1" : "0";
+    t.after(() => {
+        if (previousBlocking === undefined) delete process.env.AGENT_FLEET_DISPATCH_BLOCKING;
+        else process.env.AGENT_FLEET_DISPATCH_BLOCKING = previousBlocking;
     });
+    const review = Promise.withResolvers<string>();
+    let signal: AbortSignal | undefined;
+    const dispatch = (_args: Record<string, unknown>, owner: DurableLocalRoleCall) => {
+        signal = owner.signal;
+        owner.launched?.({ agent: "reviewer", task: "review the docs", tracked: false });
+        return review.promise;
+    };
     const grant = () => Object.assign(async (path: string) => `content of ${path}`, { research: async () => ({ text: "" }), dispatch });
-    const settled: string[] = [];
-    const entry = createDurableEntry(pi, async () => "", grant as never, host,
+    const started: string[] = [], settled: string[] = [];
+    const pause = Promise.withResolvers<string>();
+    let admitting = false;
+    const entry = createDurableEntry(pi, async () => {
+        if (scenario === "steer" || !started.length) return "";
+        admitting = true;
+        return pause.promise;
+    }, grant, host,
         () => ({ taskId: "task-1", inputRevision: "a".repeat(64) }),
-        binding => writeFileSync(journal, JSON.stringify({ type: "custom", customType: "agent-hub-durable-submission", id: randomUUID(), data: binding }) + "\n", { flag: "a" }),
+        binding => writeFileSync(sessionManager.getSessionFile(), JSON.stringify({ type: "custom", customType: "agent-hub-durable-submission", id: randomUUID(), data: binding }) + "\n", { flag: "a" }),
         undefined, () => 60_000, () => evidence,
-        { started() {}, settled: (_ctx, outcome) => { settled.push(outcome.state); }, undelivered() {} });
+        { started(text) { started.push(text); }, settled: (_ctx, outcome) => { settled.push(outcome.state); }, undelivered() {} });
     events.get("session_start")!({}, context());
+    t.after(() => events.get("session_shutdown")!({}, context()));
     const until = async (done: () => boolean, what: string) => { for (let i = 0; i < 400 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 25)); assert.ok(done(), what); };
     await entry.input(context(), "ask the reviewer");
-    await until(() => working, "the reviewer started");
+    await until(() => !!signal, "the reviewer started");
+    if (scenario === "recover" || scenario === "stop") {
+        await until(() => settled.length === 1, "operator settled");
+        const id = /run ([0-9a-f]{8})/.exec(readFileSync(out, "utf8"))![1];
+        review.resolve("recoverable reviewer output");
+        await until(() => admitting, "new result request paused before publication");
+        assert.ok(entry.busy(), "no goal or peer can take this slot");
+        if (scenario === "stop") {
+            await commands.get("hub-stop")!("");
+            pause.resolve("");
+            await nextTurn();
+            assert.equal(entry.busy(), false);
+            assert.deepEqual(started, ["ask the reviewer"]);
+            return;
+        }
+        events.get("session_shutdown")!({}, context());
+        const original = sessionManager;
+        sessionManager = newSession();
+        events.get("session_start")!({}, context());
+        pause.resolve("");
+        await nextTurn();
+        await commands.get("hub-agent-result")!(id);
+        assert.ok(!messages.some(text => text.includes("recoverable reviewer output")));
+        events.get("session_shutdown")!({}, context());
+        sessionManager = original;
+        events.get("session_start")!({}, context());
+        assert.ok(!messages.some(text => text.includes("recoverable reviewer output")));
+        await commands.get("hub-agent-result")!(id);
+        assert.ok(messages.at(-1)?.includes("recoverable reviewer output"));
+        assert.deepEqual(started, ["ask the reviewer"]);
+        return;
+    }
+    if (scenario === "switch") {
+        await until(() => settled.length === 1, "the operator ended its turn before the review finished");
+        assert.equal(entry.backgroundAgents().length, 1);
+        events.get("session_shutdown")!({}, context());
+        assert.equal(signal?.aborted, true, "the old reviewer is revoked on detach");
+        sessionManager = newSession();
+        events.get("session_start")!({}, context());
+        review.resolve("the previous session's review");
+        await nextTurn();
+        assert.deepEqual(started, ["ask the reviewer"], "no result from the detached session wakes this operator");
+        assert.deepEqual(entry.backgroundAgents(), []);
+        return;
+    }
     assert.equal(entry.steer(context(), "also look at the README"), true, "the message steers the running request");
     // The binding is checked 20 times a second: well past that, the reviewer still works.
     await new Promise(resolve => setTimeout(resolve, 300));
-    assert.equal(stopped, false, "the typed message did not stop the reviewer");
-    writeFileSync(go, "");
+    assert.equal(signal?.aborted, false, "the typed message did not stop the reviewer");
+    review.resolve("the review found nothing");
     await until(() => settled.length === 1, "the request ended");
     assert.equal(readFileSync(out, "utf8").split("\n\n")[0], "the review found nothing", "the reviewer's result reached the operator");
-    events.get("session_shutdown")!({}, context());
 });
 
 test("the host closes only a request nobody claimed, under the owner lock", t => {

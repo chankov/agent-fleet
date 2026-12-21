@@ -11,7 +11,7 @@ export interface RoleAttemptIdentity {
 	dispatchId: string;
 	operationId: string;
 	attemptId: string;
-	backend: "pi-durable-1.7.0";
+	backend: "pi-durable-1.10.0";
 	role: "researcher" | "reviewer" | "editor";
 	/** Exact admitted built-in subset. Not authority and not a search grant. */
 	catalog: readonly AdmittedRoleTool[];
@@ -144,7 +144,7 @@ export interface RoleToolFrame extends RoleToolBinding {
 	readEvidence?: { path: string; sha256: string; bytes: number; fileVersion?: string } | null;
 	/** Structured SDK tool details. Model prose is not this object. */
 	resultDetails?: { specialistResult?: unknown } | null;
-	sdk: { name: "@earendil-works/pi-agent-core"; version: "1.7.0" };
+	sdk: { name: "@earendil-works/pi-agent-core"; version: "1.10.0" };
 	modelLoop: false;
 	mac: string;
 }
@@ -189,7 +189,7 @@ export function verifyRoleToolFrame(raw: string, expected: RoleToolBinding & { s
 	let parsed: RoleToolFrame;
 	try { parsed = JSON.parse(raw) as RoleToolFrame; }
 	catch { return { ok: false, reason: "unauthenticated_result_frame" }; }
-	if (!parsed || parsed.modelLoop !== false || parsed.sdk?.name !== "@earendil-works/pi-agent-core" || parsed.sdk.version !== "1.7.0") {
+	if (!parsed || parsed.modelLoop !== false || parsed.sdk?.name !== "@earendil-works/pi-agent-core" || parsed.sdk.version !== "1.10.0") {
 		return { ok: false, reason: "sdk_parity_unproven" };
 	}
 	if (parsed.hooks?.beforeToolCall !== true) return { ok: false, reason: "missing_before_tool_hook" };

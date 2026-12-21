@@ -124,7 +124,7 @@ function attemptIdentity(input: ResearcherReadAttempt): RoleAttemptIdentity {
 		project: input.project, worktree: worktreeIdentity(input.cwd), hubSession: input.hubSession, taskId: input.taskId,
 		inputRevision: input.inputRevision,
 		dispatchId: input.dispatchId, operationId: input.operationId, attemptId: input.attemptId,
-		backend: 'pi-durable-1.7.0', role: admittedPilotRole(input.role), catalog: admittedRoleCatalog(input.role, input.catalog),
+		backend: 'pi-durable-1.10.0', role: admittedPilotRole(input.role), catalog: admittedRoleCatalog(input.role, input.catalog),
 		practices: [...input.practices], model: { ...input.model },
 		scope: [...input.scope], inputDigest: createHash('sha256').update(input.prompt).digest('hex'),
 		resultContract: input.resultContract, authority: false,
@@ -189,7 +189,7 @@ export function inspectDurablePredecessor(input: DurablePredecessor): 'absent' |
 		if (!info) return 'absent';
 		if (!info.isDirectory() || (info.mode & 0o077) || (process.getuid && info.uid !== process.getuid())) return 'unverified';
 		const marker = readAttemptRecord<AttemptMarker>(markerPath(storeDir));
-		if (!marker || marker.phase !== 'bound' || marker.authority !== false || marker.backend !== 'pi-durable-1.7.0' ||
+		if (!marker || marker.phase !== 'bound' || marker.authority !== false || marker.backend !== 'pi-durable-1.10.0' ||
 			marker.worktree !== worktreeIdentity(input.cwd) || !/^[a-f0-9]{64}$/.test(input.inputRevision) ||
 			typeof marker.inputDigest !== 'string' || !/^[a-f0-9]{64}$/.test(marker.inputDigest)) return 'unverified';
 		for (const key of ['project', 'hubSession', 'taskId', 'inputRevision', 'dispatchId', 'operationId', 'attemptId', 'role'] as const) {
@@ -731,7 +731,7 @@ async function runAttempt(input: BoundResearcherReadAttempt, identity: RoleAttem
 	}) : undefined;
 	const extension = defineExtension({ name: role === 'researcher' ? 'fleet-researcher-read' : `fleet-${role}-catalog`, tools: submit ? [tool, ...searchTools, submit] : [tool, ...searchTools] });
 	registry.install(extension);
-	// Pi Durable 1.7.0 uses streamSimple for turns and completeSimple for
+	// Pi Durable 1.10.0 uses streamSimple for turns and completeSimple for
 	// compaction. No other model or credential operation is enabled in the pilot.
 	const guardedModels = new Proxy(models, {
 		get(target, key) {

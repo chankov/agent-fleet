@@ -871,6 +871,7 @@
             ".pi/harnesses/agent-hub/durable-role-protocol.ts",
             ".pi/harnesses/agent-hub/durable-role-read-target.ts",
             ".pi/harnesses/agent-hub/durable-role-tool-child.ts",
+            ".pi/harnesses/agent-hub/durable-sqlite.ts",
             ".pi/harnesses/agent-hub/evidence-manifest.ts",
             ".pi/harnesses/agent-hub/integrated-review.ts",
             ".pi/harnesses/agent-hub/operator-current-state.ts",

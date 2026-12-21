@@ -3,7 +3,7 @@
 // module on the path is real: dispatch_agent (snapshots, change attribution, process
 // stages, the no-progress guard), update_assertion's prove gate and /af-recover, wired
 // the way index.ts wires them. Only the child agent is scripted: a native child reports
-// the test it ran over the revision basis the Hub hands it (AGENT_FLEET_RUNTIME_TEST_SCOPES),
+// the test it ran over the revision basis the Hub hands it (AGENT_FLEET_RUNTIME_TEST_BASIS),
 // and a coms peer returns a reply.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

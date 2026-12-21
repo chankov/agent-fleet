@@ -33,13 +33,13 @@ The differences are listed under [Differences for the operator](#differences-for
 
 - Linux on x64 or arm64, with `/proc`.
 - Node.js 22.19 or newer.
-- Pi and Pi Durable 1.7.0 beside the Hub runtime. `just fleet deps` installs them (or
+- Pi and Pi Durable 1.10.0 beside the Hub runtime. `just fleet deps` installs them (or
   `just fleet setup --allow-exec`); the launcher stops at its preflight until they are there.
 - A Pi agent directory outside the worktree (the default `~/.pi/agent` is) and configured Pi
   credentials. `--api-key` is refused.
-- A working `bwrap` user-namespace sandbox for reviewers and editors. Without it the Hub and its
-  researchers still start, the launcher says so, and reviewer and editor dispatch is refused
-  before launch.
+- A working `bwrap` user-namespace sandbox for editors, reviewer shells, active checks and profiles
+  requiring write isolation. Without it the launcher warns you. The Hub still starts and ordinary
+  inspection can use the read tools alone.
 
 ## How a request runs
 
@@ -117,7 +117,7 @@ directly, as before.
 - **The result arrives by itself.** When an agent ends, the Hub runs the same acceptance,
   evidence, scope and review checks as before and hands the dispatch result to the operator: with
   its next tool result when a turn is running, otherwise as a new request marked `Agent result`.
-  Each result is delivered once. With an active goal, the goal waits for that turn instead of
+  With an active goal, the goal waits for that turn instead of
   pushing the operator to continue.
 - **One owner per change.** While an agent that changes files works, the operator cannot use
   `bash`, and may `write` or `edit` only outside that agent's scope when the runtime confines the
@@ -125,8 +125,16 @@ directly, as before.
   the result arrives. Read-only agents put no limit on the operator.
 - **Stopping.** `/hub-stop` stops the running request and every background agent;
   `/hub-stop <agent>` stops one. A stopped agent's output is not returned.
-- **Closing the window** ends its agents, as before: the task is reported as interrupted on the
-  next attach and is continued with `recover_task` or `/af-recover`.
+- **Closing the window** revokes its agents. Recovery uses the recorded assignment and physical
+  attempt. An unconfirmed process exit leaves the outcome unknown and blocks automatic replay.
+- **Reading a return after interruption.** Before forwarding a current background result, the Hub
+  saves its text privately in the session directory. Use `/hub-agent-result <run ID>` with the ID
+  on the ↗ dispatch line to inspect it in the same session and checkout. This does not start a
+  turn or prove the operator received it. A stopped agent's output is withheld. A crash before
+  the save can leave only the original dispatch evidence.
+- **Reading history.** A ↗ records a dispatch. Reattached history uses the matching assignment's
+  times and outcome. Older receipts without a link show “dispatch only”. An unknown result never
+  counts as a successful worker. Task acceptance is a separate decision.
 
 `set_risk_scope`, `spawn_research`, the peer tools and a recovery or restart dispatch still run
 inside the operator's turn. `AGENT_FLEET_DISPATCH_BLOCKING=1` restores the old behaviour, where
@@ -197,6 +205,20 @@ not the Hub conversation; use the `just fleet --fleet-session` line.
 
 Hub conversations started on the Legacy backend cannot be reopened in a Hub.
 
+## Reading the Fleet display
+
+Each native specialist row shows the model and thinking level selected for that
+attempt. A fallback updates the row and uses the replacement model's context window.
+Changing the role default affects the next dispatch.
+
+The footer and Herdr context percentage track the operator's active Durable
+conversation. The host uses the latest applicable model usage plus estimates
+for subsequent messages. During a generation the display follows committed entries.
+After compaction the host estimates the retained prompt until fresh usage arrives.
+The latest receipt restores the reading on reconnect. A dash means no reading
+is available yet, including when opening an older session without measurements.
+The model token count on the operator line is cumulative across requests.
+
 ## Compaction
 
 Every agent in a Hub compacts its own conversation automatically, before Pi's own reserve would,
@@ -221,7 +243,9 @@ in `lib/context-compaction-policy.js`; the children's adapter is described in
 Specialists and researchers run on the native runtime, as child Pi processes of the Hub:
 
 - researchers with `read`, `grep`, `find` and `ls`;
-- reviewers with their read-only catalog, plus `bash` for `review_mode: "run-checks"`;
+- reviewers with read tools and, when permitted, sandboxed `bash` for inspection such as Git
+  history and diffs. Exact-action confirmation withholds the shell. Active checks
+  (`review_mode: "run-checks"`) require the sandbox;
 - editors with their full catalog inside the OS write sandbox, limited to their scope. Give the
   scope as files or directories and put new files inside a scoped directory; an editor without a
   scope is refused before launch.
@@ -245,6 +269,22 @@ your message gives the operator the peer tools. On a Durable Hub:
   readable by its `msg_id` (`coms_get`, or `coms_await` again);
 - local peer deliveries are journaled, so a reply that arrives while the Hub is down is not lost,
   and a verified successor peer can recover a correlated answer without resubmitting the turn.
+
+### Recover a direct peer reply
+
+For new Durable `coms_send` messages, the Hub records the originating task and request
+alongside the existing delivery. A completed reply or error gets its own preview even
+when a human adds instructions during the wait. “Shown” means the Hub submitted the
+preview to Pi, not that anyone read it. A pending delivery remains pending.
+
+Use `/hub-peer-result claude-reviewer` or `/hub-peer-result <msg_id>` for the full
+saved answer in the same project, worktree and Durable session. If the name matches
+several requests, choose an ID from the list. The operator can use `peer_result`
+when peer tools are active. Neither lookup contacts the peer or starts a new review.
+The journal survives context compaction and reattachment. Its existing 30-day
+receipt retention applies. Older deliveries without this index still use `coms_get`
+with their original ID. Internal runs use `/hub-agent-result <run ID>` instead.
+Direct messages do not satisfy independent review gates.
 
 The Hermes monitor sees each request as one Hub turn, the parent of the agents it dispatches.
 
@@ -299,8 +339,11 @@ prompt. Processes that are already running keep their launch configuration.
 
 The store is owner-private and outside the worktree. Before activation the Hub checks the store's
 format and tool versions. For an older supported SQLite schema it rehearses the migration on a
-private copy before upgrading the live database; an unsupported definition stops activation. The
-Hub keeps the conversation and its evidence for later attachments. In the local peer journal,
+private copy before upgrading the live database. An unsupported definition stops activation.
+Pi Durable 1.10.0 upgrades conversations to schema 3. Back up the store before opening it if
+you need to return to 1.7.0, which cannot read schema 3.
+
+The Hub keeps the conversation and its evidence for later attachments. In the local peer journal,
 settled payloads are removed after 30 days, on the next send; open or uncertain deliveries keep
 their payload, and a compact identifier and digest keep an expired message from running again.
 
@@ -308,7 +351,7 @@ their payload, and a compact identifier and digest keep an expired message from 
 
 | File | Role |
 |---|---|
-| `.pi/agent-fleet/scripts/pi-session.ts`, `scripts/lib/hub-backend.ts` | Launch checks; starts the window through the pinned Pi 1.7.0 SDK. |
+| `.pi/agent-fleet/scripts/pi-session.ts`, `scripts/lib/hub-backend.ts` | Launch checks; starts the window through the pinned Pi 1.10.0 SDK. |
 | `.pi/harnesses/agent-hub/durable-sdk-ui.ts` | The window: a Pi session runtime with the Hub and the mandatory guards. |
 | `durable-entry.ts` | Requests, steering, `/hub-*` commands, attach and history restore, the operator line's data. |
 | `durable-entry-host.ts` | The detached host that claims and runs one request. |

@@ -16,7 +16,7 @@ test('a Hub is always a Durable session', () => {
 test('without the sandbox the Hub still starts and says what is refused', () => {
 	const selected = select([], noSandbox);
 	assert.equal(selected.durable, true);
-	assert.match(selected.notice!, /bwrap.*reviewer and editor dispatch is refused/);
+	assert.match(selected.notice!, /bwrap.*inspection.*without bash.*editors.*checks/);
 });
 
 test('a launch Durable cannot serve is refused with its reason, never started another way', () => {

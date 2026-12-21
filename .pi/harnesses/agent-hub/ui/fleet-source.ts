@@ -1,6 +1,13 @@
 import { buildFleetRows, fleetTiming, projectProactive, projectTaskTriage, type TaskTriageProjectionInput, projectSystem1Owner, type DelegateInput, type FleetFilter, type FleetRow, type FleetSource, type PeerInput, type ProactiveLedgerInput, type ResearchInput, type SpecialistInput, type System1CheckInput, type System1OwnerView } from "../../lib/fleet-read-model.ts";
 
+export function agentModelLabel(state: FleetSourceAgent, configured: () => string, format: (model?: string, thinking?: string) => string): string {
+	if (state.lastBackend === "coms") return format(state.comsPeerModel);
+	const attempt = state.progress;
+	return state.lastBackend === "native" && attempt?.model ? format(attempt.model, attempt.thinking) : configured();
+}
+
 export interface FleetSourceAgent {
+	progress?: { model?: string; thinking?: string };
 	def: { name: string; description?: string };
 	status: FleetRow["status"];
 	task?: string;

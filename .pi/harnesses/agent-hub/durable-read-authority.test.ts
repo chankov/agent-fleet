@@ -17,7 +17,7 @@ import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsMana
 // Upstream must expose a top-level, session-bound guarded call on its live
 // ExtensionContext (revoked on detach), resolving the active wrapped tool and
 // original tool_call/tool_result handlers without a parent call or model turn.
-test('guarded read requires authority the Pi 1.7.0 Hub extension does not receive', async t => {
+test('guarded read requires authority the Pi 1.10.0 Hub extension does not receive', async t => {
  const cwd = mkdtempSync(join(tmpdir(), 'hub-authority-'));
  t.after(() => rmSync(cwd, { recursive: true, force: true }));
  for (const path of ['allowed', 'protected']) writeFileSync(join(cwd, path), `fixture-${path}`);

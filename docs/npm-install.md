@@ -192,7 +192,7 @@ npx @chankov/agent-fleet@latest setup --allow-exec --yes
 …or run them afterwards through the recipe setup just installed:
 
 ```bash
-just fleet deps      # npm install in .pi/extensions, .pi/harnesses (incl. Pi + Pi Durable 1.7.0), and .pi/agent-fleet/scripts
+just fleet deps      # npm install in .pi/extensions, .pi/harnesses (incl. Pi + Pi Durable 1.10.0), and .pi/agent-fleet/scripts
 just fleet doctor    # confirm the workspace is whole
 ```
 

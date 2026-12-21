@@ -5,6 +5,7 @@ import { PANE_PROMPT_TIMEOUT_MS, launchPeerInPane } from "../../lib/spawned-peer
 import { herdrPaneId } from "../../lib/herdr-presence.ts";
 import { buildHubPeerSpawnPlan, launchHubPeerInPane } from "../peer-spawn-plan.ts";
 import type { HubPeerSpawnRequest } from "../peer-spawn-plan.ts";
+import { managedReviewerCollision } from "../../../agent-fleet/scripts/lib/peer-launch.ts";
 import { paneTail, peerPersonaExists, spawnDelaySeconds, STAGGER_ENV_VAR, waitForPeerRegistration } from "./fleet-tools.ts";
 import { worktreeTag } from "../../../agent-fleet/scripts/lib/team-project.ts";
 import type { HerdrClosePaneParams, HerdrNotifyParams, HerdrReadPaneParams, HerdrSpawnPaneParams, ToolExecutionResult, ToolExecutor } from "./context.ts";
@@ -49,6 +50,8 @@ export function createHerdrExecutors(d: HerdrExecutorDeps): Pick<import("./conte
 			const target=peerTarget(identity.project,identity.baseProject);
 			if(target)plan={...plan,command:targetPeerCommand(plan.command,target.roots)};
    const profileRefusal = profileSpawnPeerRefusal(plan); if (profileRefusal) return profileRefusal;
+			const collision = managedReviewerCollision(d.peersInScope().map(peer => peer.name));
+			if (plan.name === "claude-reviewer" && collision) throw new Error(collision);
 			if (d.peersInScope().some(peer => peer.name.toLowerCase() === plan.name.toLowerCase())) throw new Error(`Peer "${plan.name}" is already visible in project "${identity.project}"; use coms_send instead of spawning a duplicate.`);
 			let env: Record<string, string> = {};
 			const active = readActiveProfile(); if (active) env[PROFILE_ENV] = JSON.stringify(active);

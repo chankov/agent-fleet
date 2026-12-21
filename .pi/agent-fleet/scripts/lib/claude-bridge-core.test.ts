@@ -120,7 +120,7 @@ test("Claude peer readiness waits for the Claude process, not the early bridge r
 	assert.equal(isClaudePaneReady({ agent: "claude", agent_status: "unknown" }), false);
 	assert.equal(isClaudePaneReady({ agent: "Claude", agent_status: "idle" }), true);
 	assert.equal(isClaudePaneReady({ agent: "claude", agent_status: "working" }), true);
-	assert.equal(isClaudePaneReady({ agent: "claude", agent_status: "blocked" }), true);
+	assert.equal(isClaudePaneReady({ agent: "claude", agent_status: "blocked" }), false, "blocked is not a fresh ready pane");
 
 	let now = 0;
 	const states = [

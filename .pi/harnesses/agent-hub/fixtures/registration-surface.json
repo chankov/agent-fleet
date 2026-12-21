@@ -55,6 +55,7 @@
     "af-task-triage-waive",
     "af-watchdog",
     "af-zoom",
+    "hub-agent-result",
     "hub-cancel",
     "hub-cancel-decision",
     "hub-compact",

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { operatorContext } from './durable-context.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -104,4 +105,63 @@ test("an operator turn whose call in flight is ask_user waits for the human", as
 	assert.equal(liveWaitsForHuman(snapshot("ask_user", "running")), true);
 	assert.equal(liveWaitsForHuman(snapshot("ask_user", "done")), false);
 	assert.equal(liveWaitsForHuman(snapshot("bash", "running")), false);
+});
+
+test('a pending human question stays visible even after twelve newer tool results', () => {
+	const tracker = new LiveTracker(0);
+	tracker.advance(view([]), 0);
+	const entries = [assistant(1, call('question', 'ask_user', {}))];
+	const more = Array.from({ length: 12 }, (_, i) => [assistant(2*i+2, call(String(i), 'read', {})), result(2*i+3, String(i))]).flat();
+	const snapshot = tracker.advance(view([...entries, ...more]), 10);
+	assert.equal(snapshot.activity.length, 12);
+	assert.ok(snapshot.activity.some(a => a.tool === 'ask_user'));
+	assert.equal(tracker.summary().length, 13);
+});
+
+test('a background handle is a dispatch, never a successful worker result', () => {
+	const tracker = new LiveTracker(0);
+	tracker.advance(view([]), 0);
+	const handle = { id: 2, model: [{ role: 'toolResult', toolCallId: 'd', content: [
+		{ type: 'text', text: 'Started reviewer in the background (run 01234567). Nothing is finished yet and this is not its result.' }
+	] }] };
+	const snapshot = tracker.advance(view([assistant(1, call('d', 'dispatch_agent', { agent: 'reviewer' })), handle]), 100);
+	assert.match(renderLive(snapshot, 100, plain).join(' '), /↗ dispatch_agent.*01234567/);
+	assert.match(renderActivity(tracker.summary(), plain)!, /↗ dispatch_agent.*01234567/);
+});
+
+test("operator context includes tool results, drops stale usage at a new compaction head and accepts a smaller new measurement", () => {
+	const answer = {
+		role: "assistant",
+		content: [],
+		usage: { input: 400, output: 100, cacheRead: 200, cacheWrite: 0, totalTokens: 700 },
+	};
+	const tool = { role: "toolResult", content: [{ type: "text", text: "word ".repeat(60) }] };
+	const sample = (head?: number) =>
+		operatorContext(
+			{
+				head: head ? { id: head } : undefined,
+				entries: [{ id: 2 }, { id: 3 }],
+				messages: [answer, tool],
+				contributions: [[answer], [tool]],
+			} as never,
+			1000
+		);
+	assert.ok(sample().percent > 70);
+	assert.ok(sample(4).percent < 20);
+	assert.equal(sample(4).entry, 4);
+});
+
+test('blocking dispatch keeps completion evidence when replayed without the environment override', () => {
+ const previous = process.env.AGENT_FLEET_DISPATCH_BLOCKING;
+ try {
+  process.env.AGENT_FLEET_DISPATCH_BLOCKING = '1';
+  const tracker = new LiveTracker(1000);
+  tracker.advance(view([]), 1000);
+  tracker.advance(view([assistant(1, call('a', 'dispatch_agent', {})), result(2, 'a')]), 2000);
+  delete process.env.AGENT_FLEET_DISPATCH_BLOCKING;
+  assert.equal(tracker.summary()[0].blocking, true);
+ } finally {
+  if (previous === undefined) delete process.env.AGENT_FLEET_DISPATCH_BLOCKING;
+  else process.env.AGENT_FLEET_DISPATCH_BLOCKING = previous;
+ }
 });

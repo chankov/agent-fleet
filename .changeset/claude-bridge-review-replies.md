@@ -1,5 +1,5 @@
 ---
-"agent-fleet": patch
+"@chankov/agent-fleet": patch
 ---
 
 Fix reviews sent to a Claude Code peer never coming back to the Hub.

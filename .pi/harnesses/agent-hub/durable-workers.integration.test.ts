@@ -8,7 +8,7 @@ import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpat
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "./durable-sqlite.ts";
 import test from "node:test";
 import { roleAttemptStorePath, runResearcherReadAttempt, type ResearcherReadAttempt } from './durable-role-attempt.ts';
 import { PILOT_SUBMIT_RESULT_PREFIX, RESEARCH_SDK_CATALOG } from './durable-role-protocol.ts';
@@ -1170,4 +1170,8 @@ test('inspection mode correlates one descriptor-backed result and refuses an unr
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
 	}
+});
+
+test('operator stops a background reviewer by exact run and only human input restarts work', { timeout: 150_000 }, async t => {
+	await exercise(t, false, 'operator-stop');
 });

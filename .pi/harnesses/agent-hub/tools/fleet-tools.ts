@@ -11,6 +11,7 @@ import {
 	peerReadyDelayMs,
 	spawnStaggerSeconds,
 } from "../../lib/spawned-peers.js";
+import { peerNameMatches } from "../../../agent-fleet/scripts/lib/peer-launch.ts";
 import { STAGGER_ENV_VAR, WARMUP_SECONDS, oauthNeedsWarmup } from "../../../agent-fleet/scripts/lib/spawn-stagger.ts";
 import { PERSONA_DIRS } from "../../../agent-fleet/scripts/lib/persona-dirs.ts";
 import type {
@@ -28,11 +29,11 @@ export async function waitForPeerRegistration(
 	peerNamesInScope: () => string[],
 	timeoutMs = PEER_READY_TIMEOUT_MS,
 ): Promise<{ found: boolean; waitedMs: number }> {
-	const wanted = String(name).toLowerCase();
+	const wanted = String(name);
 	const started = Date.now();
 	for (let attempt = 0; ; attempt++) {
 		const live = isComsAvailable() ? peerNamesInScope() : [];
-		if (live.some(peerName => peerName.toLowerCase() === wanted)) {
+		if (live.some(peerName => peerNameMatches(wanted, peerName))) {
 			return { found: true, waitedMs: Date.now() - started };
 		}
 		const remaining = timeoutMs - (Date.now() - started);
@@ -75,7 +76,7 @@ export function registerFleetTools(pi: ExtensionAPI, toolCtx: ToolContext): void
 	pi.registerTool({
 		name: "herdr_spawn_peer",
 		label: "Herdr Spawn Peer",
-		description: "Spawn a reusable sibling coms peer (pi peers load Chrome DevTools MCP; read-only peers load no extension); wait for peer_ready.",
+		description: "Spawn a reusable sibling coms peer (pi peers load Chrome DevTools MCP; read-only peers load no extension). Name claude-reviewer always launches the managed read-only Claude reviewer. Wait for peer_ready.",
 		parameters: Type.Object({
 			name: Type.String({ description: "Peer and pane name; also its persona when a same-named persona exists." }),
 			runner: Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("claude-code")], { description: "Runner (default pi)." })),

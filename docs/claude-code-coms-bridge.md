@@ -157,12 +157,45 @@ only from evidence it checks itself:
 
 | Runner | Launch | Declared when |
 |---|---|---|
-| `claude-code` | `_claude-peer-read-only`: the bridge runs in the foreground and starts `claude --tools Read,Grep,Glob --disallowedTools Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch --strict-mcp-config --permission-mode dontAsk` itself | the bridge spawned exactly that argv; it deregisters when that Claude exits |
+| `claude-code` | `_claude-peer-read-only`: the bridge runs in the foreground and starts `claude --tools Read,Grep,Glob --disallowedTools Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch --strict-mcp-config --permission-mode dontAsk` itself. The managed name `claude-reviewer` is the only peer that also receives one Fleet-owned pinned Git MCP (`fleet-reviewer-git`: status, log, show, diff in the bound checkout) as inline `--mcp-config` JSON, plus `--allowedTools` naming only those four MCP tools. | the bridge spawned exactly that argv, including the inline Git config and the four-tool allowlist when the name is `claude-reviewer`; it deregisters when that Claude exits |
 | pi persona | `_peer-read-only`: pi `--tools read,grep,find,ls --no-mcp --coms-read-only` | coms sees a plain `--tools` allowlist inside `read,grep,find,ls`, and every registered and active tool is inside it |
 
 `--strict-mcp-config` is required: `--tools` alone keeps every MCP tool
-(plugins and claude.ai connectors). With all four flags, Claude Code 2.1.330
-reports exactly `Glob`, `Grep`, `Read` and no MCP servers. pi drops every
+(plugins and claude.ai connectors). With all four flags and no `--mcp-config`,
+Claude Code 2.1.330 reported exactly `Glob`, `Grep`, `Read` and no MCP servers.
+Claude Code 2.1.353 still documents the same flags, including `--mcp-config`
+as a JSON file or string and `--allowedTools` as a comma-separated allowlist
+under `--permission-mode dontAsk`. A live 2.1.353 `system/init` inventory was
+not re-run, because that starts a model call and writes a session.
+`just fleet peer claude-reviewer` (and `herdr_spawn_peer` with that name) forces
+`--runner claude-code` and `--read-only` even when those flags are omitted.
+`--runner pi` and the unrestricted `_claude-peer` recipe are refused for that
+name. Its read-only argv adds exactly one `--mcp-config`, an inline JSON string
+generated in memory (no shared temp file), and one `--allowedTools` whose value
+is exactly `mcp__fleet-reviewer-git__git_status`, `git_log`, `git_show`, and
+`git_diff`. Any other MCP config, extra server, extra allowed tool, or unbound
+checkout fails the read-only argv check, so the peer does not declare
+`read_only` and a read-only dispatch is refused. Other read-only Claude peers
+still get no MCP server and no `--allowedTools`. The Git server accepts only
+typed `git_status`, `git_log`, `git_show`, and `git_diff` calls, binds the
+checkout from its own argv, and refuses local config that would run a clean or
+process filter, a signature helper, an alias, or another git subprocess, or
+that redirects the worktree. Pathspec magic is rejected. It still blocks
+helpers, hooks, pagers, env, lazy fetch, and option injection. Before each Git
+command it builds an owner-only temporary Git directory (mode 0700) with a
+controlled config, an explicit worktree, a private index copy (mode 0600), and
+object access only through the trusted common object store. The snapshot
+follows HEAD's ref chain, preserves shallow boundaries and uses packed refs
+when needed. Standard local Git LFS entries (with helpers disabled), ordinary boolean keys, submodule metadata and URL rewrites
+are accepted without inheriting them into the private config. Unexpected
+`objects/info/alternates` are rejected. `git_show` accepts a commit, not an
+arbitrary object id. It does not write the checkout index. It caps output,
+time, and stdio frames. It answers MCP `ping`. It has no write tool and no
+Bash. Settings and command hooks outside this argv remain trusted: this launch
+does not isolate Claude's ambient settings. A registered peer, a Herdr pane
+status, and `read_only: true` do not prove the Git MCP is connected. The
+managed name is exact `claude-reviewer`; a case-equivalent live peer is a
+collision and is not suffixed. Start it in a fresh pane. `blocked` is not ready. pi drops every
 tool outside a `--tools` allowlist from its registry, so the set cannot grow
 later in the session. When the pi check fails, the peer registers **without**
 `read_only` and shows a warning. The Hub then runs the role natively. A
@@ -217,8 +250,7 @@ Older releases used the ambiguous name-only path `~/.pi/coms/cli/<name>/`. If th
   mtime immediately before submission (after any busy wait) and ignores unchanged or
   malformed records. A newer valid record supports completion, but mtime is not
   authenticated request identity: unrelated fresh hook traffic remains indistinguishable.
-- **Restarts:** the bridge is bound to the pane id, not the Claude process — restart
-  Claude in the pane and the bridge keeps working.
+- **Restarts:** an unrestricted `_claude-peer` bridge is bound to the pane id, not the Claude process — restart Claude in that pane and the bridge keeps working. A read-only bridge owns the Claude process and deregisters when it exits, so restarting only Claude does not restore the peer. Close the pane and start it again with `just fleet peer <name> --runner claude-code --read-only` (for `claude-reviewer`, `just fleet peer claude-reviewer` already enforces both). The same command is what a refused unrestricted dispatch tells the human to run.
 - **Fleet safety:** the bridge and skill never create or close panes; herdr driving
   stays with the Hub (see `.pi/damage-control-rules.yaml`).
 

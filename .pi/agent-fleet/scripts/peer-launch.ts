@@ -34,7 +34,7 @@ import { launchPeerInPane, PANE_PROMPT_TIMEOUT_MS, PEER_READY_TIMEOUT_MS, peerRe
 import { pruneDeadEntries } from "./lib/coms-envelope.ts";
 import { parseEnvFile, resolveEnvFilePath, type LayoutNode } from "./lib/herdr-layout.ts";
 import { assertClaudeCodeAvailable } from "./claude-code-preflight.ts";
-import { buildPeerLaunchPlan, parsePeerArgs, type PeerLaunchPlan } from "./lib/peer-launch.ts";
+import { buildPeerLaunchPlan, parsePeerArgs, peerNameMatches, type PeerLaunchPlan } from "./lib/peer-launch.ts";
 import { assertRuntimeDependencies } from "./lib/runtime-dependencies.js";
 import { worktreeTag } from "./lib/team-project.ts";
 import { PERSONA_DIRS } from "./lib/persona-dirs.ts";
@@ -45,7 +45,8 @@ const REPO_ROOT = workspaceRoot(fs.realpathSync(path.resolve(SCRIPT_DIR, "..", "
 const USAGE =
 	"usage: just fleet peer <name> [--runner pi|claude-code] [--persona <p>|--no-persona] [--model <m>]\n" +
 	"                             [--read-only] [--env-file <path>] [--project <p>] [--direction right|down]\n" +
-	"                             [--here] [--dry-run] [-- PI_ARGS…]";
+	"                             [--here] [--dry-run] [-- PI_ARGS…]\n" +
+	"claude-reviewer always launches --runner claude-code --read-only; do not restart only Claude.";
 
 function die(msg: string): never {
 	console.error(msg);
@@ -66,7 +67,7 @@ function paneEnv(plan: PeerLaunchPlan): Record<string, string> {
 
 /** Poll the coms registry until the peer registers, or the budget runs out. */
 async function waitForRegistration(plan: PeerLaunchPlan): Promise<{ found: boolean; waitedMs: number }> {
-	const wanted = plan.name.toLowerCase();
+	const wanted = plan.name;
 	const started = Date.now();
 	for (let attempt = 0; ; attempt++) {
 		let live: { name: string;targetId?:string;cwd?:string }[] = [];
@@ -76,7 +77,7 @@ async function waitForRegistration(plan: PeerLaunchPlan): Promise<{ found: boole
 			// Registry not readable yet; the timeout below bounds the wait.
 		}
 		const roots=sessionRootsFromEnv();
-  if (live.some((entry) => {if(entry.name.toLowerCase()!==wanted)return false;if(roots?.mode!=='targeted')return true;try{return entry.targetId===roots.targetId&&fs.realpathSync(entry.cwd!)===roots.executionRoot;}catch{return false;}})) {
+  if (live.some((entry) => {if(!peerNameMatches(wanted, entry.name))return false;if(roots?.mode!=='targeted')return true;try{return entry.targetId===roots.targetId&&fs.realpathSync(entry.cwd!)===roots.executionRoot;}catch{return false;}})) {
 			return { found: true, waitedMs: Date.now() - started };
 		}
 		const remaining = PEER_READY_TIMEOUT_MS - (Date.now() - started);

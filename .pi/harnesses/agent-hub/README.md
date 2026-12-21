@@ -136,7 +136,7 @@ Bounded private snapshots support local validated evidence readback, while
 operator history, `/af-hub-report` and `/af-audit` expose metadata-only
 projections. Feedback never creates a new Pi turn. Native delivery without a
 receipt remains unknown; rare async-close errors remain a nonblocking risk.
-The native integration is tested on repo-local Pi 1.7.0, the version the Hub runtime pins; Node 18
+The native integration is tested on repo-local Pi 1.10.0, the version the Hub runtime pins; Node 18
 covers only extracted-package CLI/doctor compatibility, not the TypeScript observer or the Hub,
 which needs Node.js 22.19 or newer.
 
@@ -1363,7 +1363,31 @@ set is always a subset of what the widget shows. To reach a peer outside the poo
 scope first; the dispatcher is told to **ask** rather than attempt it, and not to pass cross-project
 context to a peer the human has not approved.
 
+### Background run control
+
+The Durable operator can call `agent_status({})` to list its task's live runs or
+`agent_status({run})` for one exact handle. Delegate rows name their parent. Activity
+includes errors. Check the last successful tool, failure streak and approval state before
+deciding whether work is stuck. Delegates stop after five consecutive tool errors.
+A tool output limit is a possible symptom. Its underlying cause may be unknown.
+
+Use `agent_stop({run})` with the exact eight-character handle to request cancellation
+of that run and its descendants. Check status again. Only `stopped` confirms termination.
+An unconfirmed stop keeps write protection and blocks redispatch. Stop receipts are
+kept for the last 64 stops in this attachment. The human can still use `/hub-stop <agent>`.
+For a managed peer, `wait_cancelled` confirms only that the local wait ended.
+The remote pane may still be working. An exact run ID retrieves the stop receipt
+even after the task changes. Results from older revisions never wake the new task.
+Cancellation never authorizes a retry.
+
 ### Peer as subagent
+
+A human request for a Claude reviewer or an external reviewer via comms activates
+available peer tools even during background work. If the busy host lacks those tools
+the request waits for the next turn. For ordinary summaries, identify the requested
+peer in the current pool and send once. Keep the same message ID through pending or
+unknown delivery. Managed review requires a single reviewer with `backend: "coms"`
+without `parallel` or `after`. Only the managed route can produce review evidence.
 
 The dispatcher uses a peer as a subagent by pairing the tools: `coms_send(target, prompt)` to
 issue the task, then `coms_await(msg_id)` to block for the reply (or `coms_get` to poll). This sits
@@ -1544,11 +1568,11 @@ lease or socket loss and must never persist or log the token.
 
 ## Requires
 
-- Linux on x64 or arm64 with `/proc`, Node.js 22.19 or newer, and Pi plus Pi Durable 1.7.0 beside the
+- Linux on x64 or arm64 with `/proc`, Node.js 22.19 or newer, and Pi plus Pi Durable 1.10.0 beside the
   Hub runtime: run `just fleet deps` once (the launcher stops at its preflight until they are
   installed). A Pi agent directory outside the worktree and configured Pi credentials.
-- A working `bwrap` user-namespace sandbox for reviewers and editors (without it the Hub and its
-  researchers still run). See [Durable Hub](../../../docs/durable-hub.md#requirements).
+- A working `bwrap` user-namespace sandbox for editors, reviewer shells, active checks and profiles
+  requiring isolation. See [Durable Hub](../../../docs/durable-hub.md#requirements).
 - The three role definitions (`researcher.md`, `reviewer.md`, `editor.md`, installed in
   `.pi/agents/personas/`; a project file with a role's name may replace one) and (strongly recommended)
   [`pi-ask-user`](https://github.com/edlsh/pi-ask-user). A missing role is reported at session start
@@ -1935,12 +1959,12 @@ The Hub runs on the Durable backend only; the full description, with what change
 removed Legacy backend, is in [Durable Hub](../../../docs/durable-hub.md). In short:
 
 - **Starting.** `just fleet` opens a new Durable Hub. It needs Linux (x64 or arm64) with procfs,
-  Node.js 22.19+, Pi and Pi Durable 1.7.0 (`just fleet deps`), a persistent session and configured
+  Node.js 22.19+, Pi and Pi Durable 1.10.0 (`just fleet deps`), a persistent session and configured
   Pi credentials. Every launch Durable cannot serve stops with the reason and starts nothing else:
   another platform, `--no-session`, `--api-key`, Pi's history flags (`--continue`, `--resume`,
   `--session`, `--fork`, `--session-id`) and `--hub-backend legacy`. `--hub-backend durable` is
-  accepted and changes nothing. Without a working `bwrap` sandbox the Hub and its researchers
-  still run and reviewer and editor dispatch is refused before launch.
+  accepted and changes nothing. Without a working `bwrap` sandbox the Hub still starts.
+  Ordinary inspection can run with read tools alone.
 - **Continuing.** `just fleet --fleet-session <id>` attaches to an existing Hub conversation from
   its original worktree, project and Pi agent directory. The Hub prints that command when it
   starts and when it exits. The attached Hub shows the conversation, pending decisions and

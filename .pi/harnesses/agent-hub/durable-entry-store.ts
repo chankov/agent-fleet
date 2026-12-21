@@ -1,4 +1,5 @@
-import { DatabaseSync } from "node:sqlite";
+import type { OperatorContext } from "./durable-context.ts";
+import { DatabaseSync } from "./durable-sqlite.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -39,7 +40,7 @@ export interface CompactProjection { head: number; summary: string; retained: nu
 export type HubDurableReceipt = (
 	| { submissionId: number; inputEntry?: number; answerEntry?: number; text: string; usage: Usage; conversationUsage: UsageState }
 	| { submissionId: number; summary: string; conversationUsage: UsageState }
-	| { submissionId?: number; inputEntry?: number; failure: string; conversationUsage?: UsageState }) & { projection?: CompactProjection; activity?: ActivitySummary[]; compaction?: { requested: boolean; outcome: string; continued: boolean } };
+	| { submissionId?: number; inputEntry?: number; failure: string; conversationUsage?: UsageState }) & { operatorContext?: OperatorContext; projection?: CompactProjection; activity?: ActivitySummary[]; compaction?: { requested: boolean; outcome: string; continued: boolean } };
 
 export function digest(value: string): string {
 	return createHash("sha256").update(value).digest("hex");

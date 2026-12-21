@@ -1,3 +1,4 @@
+import type { OperatorContext } from "./durable-context.ts";
 // Display-only progress of one Durable operator turn. The host derives it from
 // Pi Durable's committed `pi.live` view and replaces `<key>.live.json`; the UI
 // renders it until the receipt arrives. Nothing here is authority, history, or
@@ -6,11 +7,11 @@ import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 export type LiveStatus = 'running' | 'waiting' | 'done' | 'error';
-export type LiveActivity = { callId: string; tool: string; label?: string; status: LiveStatus; startedAt: number; endedAt?: number };
+export type LiveActivity = { callId: string; tool: string; label?: string; backgroundRun?: string; blocking?: boolean; status: LiveStatus; startedAt: number; endedAt?: number };
 export type LivePhase = 'model' | 'thinking' | 'tools' | 'retry' | 'compacting';
-export type LiveSnapshot = { v: 1; startedAt: number; updatedAt: number; turns: number; phase: LivePhase; text?: string; retry?: string; activity: LiveActivity[] };
+export type LiveSnapshot = { operatorContext?: OperatorContext; v: 1; startedAt: number; updatedAt: number; turns: number; phase: LivePhase; text?: string; retry?: string; activity: LiveActivity[] };
 /** What a receipt keeps of the turn's tool calls. */
-export type ActivitySummary = { tool: string; label?: string; status: 'done' | 'error' | 'unfinished'; ms?: number };
+export type ActivitySummary = { tool: string; label?: string; backgroundRun?: string; blocking?: boolean; status: 'done' | 'error' | 'unfinished'; ms?: number };
 
 type Block = { type?: string; text?: string; thinking?: string; id?: string; name?: string; arguments?: Record<string, unknown> };
 type Message = { role?: string; content?: unknown; toolCallId?: string; isError?: boolean };
@@ -36,6 +37,17 @@ export function activityLabel(tool: string, args: Record<string, unknown> | unde
 	return label ? clip(label, LABEL) : undefined;
 }
 
+// Keep the newest items of each priority, then put them back in transcript order.
+function fit<T>(items: T[], limit: number, priority: (item: T) => number): T[] {
+	if (items.length <= limit) return items;
+	const keep = new Set([...items].reverse().sort((a, b) => priority(b) - priority(a)).slice(0, limit));
+	return items.filter(item => keep.has(item));
+}
+function callPriority(call: LiveActivity) {
+	if (call.status === 'waiting' || call.status === 'running') return call.tool === 'ask_user' ? 5 : 3;
+	return call.status === 'error' ? 1 : 0;
+}
+
 export class LiveTracker {
 	readonly startedAt: number;
 	#calls = new Map<string, LiveActivity>();
@@ -46,11 +58,11 @@ export class LiveTracker {
 
 	advance(view: View, now = Date.now()): LiveSnapshot {
 		const live = (view.docs?.['pi.live'] ?? {}) as { run?: { turns?: number }; generation?: { message?: unknown; retry?: { error?: string } }; tools?: Slot[]; compactions?: unknown[] };
-		const results = new Map<string, boolean>();
+		const results = new Map<string, Message>();
 		const ids = (view.entries ?? []).map(entry => typeof entry.id === 'number' ? entry.id : -Infinity);
 		this.#after ??= Math.max(-Infinity, ...ids);
 		for (const [i, entry] of (view.entries ?? []).entries()) if (ids[i] > this.#after) for (const message of (entry.model ?? []) as Message[]) {
-			if (message?.role === 'toolResult' && typeof message.toolCallId === 'string') results.set(message.toolCallId, message.isError === true);
+			if (message?.role === 'toolResult' && typeof message.toolCallId === 'string') results.set(message.toolCallId, message);
 			if (message?.role !== 'assistant') continue;
 			this.#learn(message);
 			// A call that settled between two commits never had a visible slot.
@@ -65,8 +77,17 @@ export class LiveTracker {
 		}
 		for (const call of this.#calls.values()) {
 			call.label = this.#labels.get(call.callId) ?? call.label; // Streamed arguments grow until committed.
-			const isError = results.get(call.callId);
-			if (isError !== undefined && call.endedAt === undefined) { call.status = isError ? 'error' : 'done'; call.endedAt = now; }
+			const result = results.get(call.callId);
+			if (result && call.endedAt === undefined) {
+				call.status = result.isError ? 'error' : 'done';
+				call.endedAt = now;
+				// Display hint only. The ledger, never a tool's prose, determines a worker's outcome.
+				if (!result.isError && call.tool === 'dispatch_agent') {
+					if (process.env.AGENT_FLEET_DISPATCH_BLOCKING === '1') call.blocking = true;
+					const text = blocks(result)[0]?.text;
+					if (typeof text === 'string') call.backgroundRun = /^Started \S+ in the background \(run ([0-9a-f]{8})\)\. Nothing is finished yet/.exec(text)?.[1];
+				}
+			}
 		}
 		const content = blocks(partial);
 		const text = content.flatMap(block => block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('');
@@ -77,14 +98,14 @@ export class LiveTracker {
 			v: 1, startedAt: this.startedAt, updatedAt: now, turns: Number.isSafeInteger(live.run?.turns) ? live.run!.turns! : 0, phase,
 			...(text ? { text: text.length > TEXT_TAIL ? '…' + text.slice(-TEXT_TAIL) : text } : {}),
 			...(live.generation?.retry ? { retry: clip(String(live.generation.retry.error ?? ''), 200) } : {}),
-			activity: [...this.#calls.values()].slice(-KEEP).map(call => ({ ...call })),
+			activity: fit([...this.#calls.values()], KEEP, callPriority).map(call => ({ ...call })),
 		};
 	}
 
 	/** Every call this tracker saw, oldest first, for the receipt. */
 	summary(now = Date.now()): ActivitySummary[] {
 		return [...this.#calls.values()].map(call => ({
-			tool: call.tool, ...(call.label ? { label: call.label } : {}),
+			tool: call.tool, ...(call.blocking ? { blocking: true } : {}), ...(call.backgroundRun ? { backgroundRun: call.backgroundRun } : {}), ...(call.label ? { label: call.label } : {}),
 			status: call.status === 'done' || call.status === 'error' ? call.status : 'unfinished',
 			ms: (call.endedAt ?? now) - call.startedAt,
 		}));
@@ -134,21 +155,30 @@ export function liveOperator(snapshot: LiveSnapshot): { phase: string; turn: num
 }
 
 /** Lines for the live widget; `clean` removes terminal sequences and control characters. The header is omitted where the operator line already shows it. */
-export function renderLive(snapshot: LiveSnapshot, now: number, clean: (text: string) => string, textLines = 6, header = true): string[] {
-	const lines = header ? [`◆ operator · ${PHASE[snapshot.phase] ?? 'working'} · turn ${snapshot.turns} · ${seconds(now - snapshot.startedAt)}`] : [];
-	if (snapshot.retry) lines.push(`  retry: ${clean(snapshot.retry)}`);
+export function livePanel(snapshot: LiveSnapshot, now: number, clean: (text: string) => string, textLines = 6, header = true) {
+	const lines = header ? [{ priority: 6, text: `◆ operator · ${PHASE[snapshot.phase] ?? 'working'} · turn ${snapshot.turns} · ${seconds(now - snapshot.startedAt)}` }] : [];
+	if (snapshot.retry) lines.push({ priority: 4, text: `  retry: ${clean(snapshot.retry)}` });
 	for (const call of snapshot.activity) {
 		const label = call.label ? `  ${clean(call.label)}` : '';
-		lines.push(`  ${ICON[call.status] ?? '·'} ${clean(call.tool)}${label} · ${seconds((call.endedAt ?? now) - call.startedAt)}`);
+		const run = call.backgroundRun ? ` · run ${clean(call.backgroundRun)}` : '';
+		lines.push({ priority: callPriority(call), text: `  ${run ? '↗' : ICON[call.status] ?? '·'} ${clean(call.tool)}${label}${run} · ${seconds((call.endedAt ?? now) - call.startedAt)}` });
 	}
 	const text = snapshot.text ? snapshot.text.split('\n').map(line => clean(line).trimEnd()).filter(Boolean).slice(-textLines) : [];
-	for (const line of text) lines.push(`  │ ${line}`);
-	return lines;
+	for (const line of text) lines.push({ priority: 2, text: `  │ ${line}` });
+	return (limit = Infinity) => fit(lines, limit, line => line.priority).map(line => line.text);
+}
+
+export function renderLive(snapshot: LiveSnapshot, now: number, clean: (text: string) => string, textLines = 6, header = true): string[] {
+	return livePanel(snapshot, now, clean, textLines, header)();
 }
 
 /** One scrollback line for the receipt: what the operator called and how each call ended. */
 export function renderActivity(activity: readonly ActivitySummary[], clean: (text: string) => string): string | undefined {
 	if (!activity.length) return;
 	const mark = { done: '✓', error: '✗', unfinished: '…' } as const;
-	return activity.map(a => `${mark[a.status] ?? '·'} ${clean(a.tool)}${a.label ? ` (${clean(a.label)})` : ''}${a.ms === undefined ? '' : ` ${seconds(a.ms)}`}`).join('\n');
+	return activity.map(a => {
+		const dispatch = a.tool === 'dispatch_agent' && a.status === 'done';
+		const run = a.backgroundRun ? ` · run ${clean(a.backgroundRun)}` : '';
+		return `${dispatch ? '↗' : mark[a.status] ?? '·'} ${clean(a.tool)}${a.label ? ` (${clean(a.label)})` : ''}${run}${a.ms === undefined ? '' : ` ${seconds(a.ms)}`}`;
+	}).join('\n');
 }

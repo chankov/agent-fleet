@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
+import { loadSQLite } from './sqlite.ts';
 import { mkdtempSync, mkdirSync, rmSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { deliveryJournal } from './coms-delivery.ts';
 
 test('upgrade old delivery rows, retain receipts for 30 days, then erase payloads without reopening delivery', (t) => {
+	const { DatabaseSync } = loadSQLite();
 	const root = mkdtempSync(join(tmpdir(), 'delivery-upgrade-'));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const dir = join(root, 'delivery-v1');

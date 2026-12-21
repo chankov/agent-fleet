@@ -1,3 +1,4 @@
+import { observeDispatch } from "./background-status.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -214,6 +215,35 @@ function nativeDeps(state: NativeDispatchState, overrides: Record<string, unknow
 	} as any;
 }
 
+test("an unrestricted managed Claude reviewer is refused with relaunch guidance and nothing starts", async () => {
+	const def = applyRoleCeiling(parseAgentFile("agents/reviewer.md")!);
+	const state = { ...nativeState(), def };
+	let started = 0;
+	const native = createDispatchNative(nativeDeps(state, {
+		getDispatchPolicy: () => ({ default: "native", grace_s: 0, substitutions: { reviewer: { peer: "claude-reviewer", prefer: "coms", fallback: "none" } } }),
+		isComsReady: () => true,
+		getIdentity: () => ({}),
+		peersInScope: () => [{ name: "claude-reviewer", model: "claude-code" }],
+		dispatchViaComs: async () => { started++; return { output: "no", exitCode: 0 }; },
+		spawnPiAgentWithModelFallback: async () => { started++; return { output: "native", exitCode: 0, stderr: "", toolCallsStarted: 0 }; },
+	}));
+	const refused = await native.dispatchAgent(def.name, "review remotely", { ui: { notify() {} } } as any, [], [], undefined, "coms");
+	assert.match(refused.output, /does not declare enforced read-only tools/);
+	assert.match(refused.output, /just fleet peer claude-reviewer/);
+	assert.match(refused.output, /Restarting only the Claude process does not restore it/);
+	assert.equal(started, 0);
+	const other = createDispatchNative(nativeDeps(state, {
+		getDispatchPolicy: () => ({ default: "coms", grace_s: 0, substitutions: {} }),
+		isComsReady: () => true,
+		getIdentity: () => ({}),
+		peersInScope: () => [{ name: "reviewer" }],
+		dispatchViaComs: async () => { started++; return { output: "no", exitCode: 0 }; },
+	}));
+	const piRefused = await other.dispatchAgent(def.name, "review remotely", { ui: { notify() {} } } as any, [], [], undefined, "coms");
+	assert.match(piRefused.output, /`just fleet peer reviewer --read-only`/);
+	assert.equal(started, 0);
+});
+
 test("the reviewer role launches with inspection tools, runs checks only in the write-denying sandbox, and reaches only enforced read-only peers", { skip: process.platform === "linux" && !linuxUserNamespaceSandboxAvailable() }, async t => {
 	const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
 	const { tmpdir } = await import("node:os");
@@ -262,6 +292,20 @@ test("the reviewer role launches with inspection tools, runs checks only in the 
 	const refused = await native.dispatchAgent(def.name, "review remotely", ctx, [], [], undefined, "coms");
 	assert.match(refused.output, /read-only role; coms peer "reviewer" does not declare enforced read-only tools/);
 	assert.match(refused.output, /`just fleet peer reviewer --read-only`/, "the refusal names the working launch flag");
+	const claudeNative = createDispatchNative(nativeDeps(state, {
+		getSessionDir: () => root,
+		getDispatchPolicy: () => ({ default: "native", grace_s: 0, substitutions: { reviewer: { peer: "claude-reviewer", prefer: "coms", fallback: "none" } } }),
+		isComsReady: () => true,
+		getIdentity: () => ({}),
+		peersInScope: () => [{ name: "claude-reviewer", model: "claude-code" }],
+		dispatchViaComs: async () => { throw new Error("unrestricted managed reviewer must not be dispatched"); },
+		currentBudget: () => ({ delegation: true, agentTurnMs: null }),
+	}));
+	const claudeRefused = await claudeNative.dispatchAgent(def.name, "review remotely", ctx, [], [], undefined, "coms");
+	assert.match(claudeRefused.output, /does not declare enforced read-only tools/);
+	assert.match(claudeRefused.output, /just fleet peer claude-reviewer/);
+	assert.match(claudeRefused.output, /Restarting only the Claude process does not restore it/);
+	assert.equal(launches.length, 1, "the unrestricted managed reviewer starts nothing");
 	assert.doesNotMatch(refused.output, /peers\.yaml/, "the refusal does not point at the removed peers.yaml");
 	assert.equal(launches.length, 1);
 	// Active checks keep the shell, inside the sandbox with an empty repository write allowlist.
@@ -580,6 +624,15 @@ test("delegation observability preserves nesting, usage, timeline, and exit hist
 	observability.handleDelegationEvent(state, { t: "spawn", id: "quality-1", role: "verifier", model: "model", ts: 10 });
 	observability.handleDelegationEvent(state, { t: "timeline", id: "quality-1", kind: "text", delta: "working" });
 	observability.handleDelegationEvent(state, { t: "usage", id: "quality-1", input: 7, output: 3 });
+	state.dispatchId = "active";
+	observability.handleDelegationEvent(state, { t: "tool_result", id: "quality-1", name: "grep", ts: 15, isError: false });
+	observability.handleDelegationEvent(state, { t: "tool_result", id: "quality-1", name: "grep", ts: 20, isError: true, output: "private" });
+	const observed = observeDispatch(state, "active", 7_200_011);
+	assert.equal(observed.status, "delegating");
+	assert.equal(observed.children?.[0].elapsedMs, 7_200_001);
+	assert.equal(observed.children?.[0].consecutiveFailures, 1);
+	assert.equal(observed.children?.[0].lastSuccess?.at, 15);
+	assert.doesNotMatch(JSON.stringify(observed), /private/);
 	observability.handleDelegationEvent(state, { t: "exit", id: "quality-1", code: 0, elapsed: 25 });
 
 	const child = state.delegations!.get("quality-1")!;
@@ -790,6 +843,7 @@ test("native retries preserve complete per-dispatch evidence and previous raw se
 });
 
 async function offlineReviewProvider(sessionDir: string, command: string, inspect?: string) {
+ const { NO_FINDINGS } = await import("./tools/dispatch-execution.test-support.ts");
  const { mkdirSync, symlinkSync, writeFileSync } = await import("node:fs");
  const { join } = await import("node:path");
  const { resolvePiTestRuntime } = await import("../../../bin/test/helpers/pi-runtime.js");
@@ -815,7 +869,7 @@ export default function(pi) {
    const stream = createAssistantMessageEventStream();
    queueMicrotask(() => {
     const tool = ${JSON.stringify(toolCalls)}[calls++];
-    const verdict = "**Verdict:** APPROVE";
+    const verdict = ${JSON.stringify("**Verdict:** APPROVE" + NO_FINDINGS)};
     const progress = ${Boolean(inspect)} && tool?.name === "bash";
     const content = progress ? [{ type: "text", text: "" }, tool] : tool ? [tool] : [{ type: "text", text: verdict }];
     const message = { role: "assistant", content, api: model.api, provider: model.provider, model: model.id,
@@ -991,4 +1045,25 @@ test("main Hub receives exit code zero from guarded bash in a real native linked
   const saved = JSON.parse(readFileSync(result.evidencePath, "utf8"));
   assert.deepEqual(saved.runtimeTests, result.runtimeTests);
  });
+});
+
+test("native fallback measures the active window and labels the warning with the fallback model", async () => {
+	const state = nativeState();
+	const notices: string[] = [];
+	const native = createDispatchNative(
+		nativeDeps(state, {
+			modelWindowLookup: () => (_: string, id: string) => ({ contextWindow: id === "backup" ? 10000 : 100000 }),
+			spawnPiAgentWithModelFallback: async (_: unknown, _fallback: unknown, events: any) => {
+				events.onModelFallback({ from: "provider/model", to: "provider/backup", reason: "unavailable" });
+				events.onUsage({ input: 11000 }, "message_end");
+				return { output: "done", exitCode: 0, stderr: "", modelUsed: "provider/backup" };
+			},
+		})
+	);
+	await native.dispatchAgent("builder", "read", {
+		...extensionContext,
+		ui: { notify: (message: string) => notices.push(message) },
+	} as any);
+	assert.equal(Math.round(state.contextPct), 110);
+	assert.ok(notices.some((message) => message.includes("measured 110%") && message.includes("on provider/backup.")));
 });

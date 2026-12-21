@@ -1,3 +1,4 @@
+import { peerNameMatches } from "../../agent-fleet/scripts/lib/peer-launch.ts";
 import { dispatchAccess, isInspectionAccess, isTrackedAccess } from "./dispatch-access.ts";
 import {createCodexBootstrapControls} from './codex-bootstrap.ts';
 import {homedir} from 'node:os';
@@ -139,7 +140,7 @@ import { registerComsTools } from "./tools/coms-tools.ts";
 import { registerFleetTools } from "./tools/fleet-tools.ts";
 import type { ToolContext } from "./tools/context.ts";
 import { createToolExecutionOrchestration } from "./tools/execution-orchestration.ts";
-import { latestPersistedCapabilityState, type ContextState, type PendingOperation } from "./capability-packs.ts";
+import { explicitPeerIntent, latestPersistedCapabilityState, type ContextState, type PendingOperation } from "./capability-packs.ts";
 import { contextPressureDiagnostic, createContextPressureState, pressureCapabilityState, transitionContextPressure, type ContextPressureState } from "./context-pressure.ts";
 import { confirmationOutcome, capabilityConfirmationPack, capabilityConfirmationQuestion, type ConfirmableCapabilityPack } from "./capability-confirmation.ts";
 import { confirmRecoverAction, confirmTaskContinuation, createReservedTaskIdentityReset } from "./recovery-authorization.ts";
@@ -168,7 +169,7 @@ import {
 	TIMEOUT_MS,
 } from "../lib/coms-core.ts";
 import { createGridUI } from "./ui/grid.ts";
-import { createFleetSource } from "./ui/fleet-source.ts";
+import { agentModelLabel, createFleetSource } from "./ui/fleet-source.ts";
 import { buildFleetRows } from "../lib/fleet-read-model.ts";
 import { taskTriageRuntimeRows } from "../lib/fleet-dashboard-view.ts";
 import { createFleetActions } from "./ui/fleet-actions.ts";
@@ -283,6 +284,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	const executionHistory = createExecutionHistoryStore();
 	const durableGoalTurns: DurableTurnEvents = {
 		display: () => refreshFleetUi?.(),
+		contextChanged: () => coms.refreshPresence(),
 		// The turn ended without reading a message sent meanwhile: it is the human's next input, with all that implies.
 		undelivered: (ctx, text) => { void handleHubInput({ type: "input", text, source: "interactive" }, ctx); },
 		started: text => { startMonitorTurn(); goalLoop.agentStart(); goalLoop.requestStarted(text); },
@@ -296,7 +298,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 				else if (outcome.failure === "host_not_started") goalLoop.turnUnknown(ctx, "The Durable Hub could not start its host for the last turn, so nothing ran. Fix what stops the host (see the Hub's error), then /af-goal resume.", "Hub goal paused: the Durable host did not start.");
 				// Agents of this turn still work: the turn that reads their result settles the goal, so
 				// the goal does not push the operator to continue while there is nothing to continue with.
-				else if (!outcome.cancelled && durable.backgroundAgents().length) { /* waiting for agents */ }
+				else if (!outcome.cancelled && (durable.backgroundAgents().length || durable.resultPending())) { /* waiting for agents */ }
 				else goalLoop.settle(ctx, outcome.cancelled);
 			} catch (error) { goalLoop.settleFailed(ctx, error); }
 			finally { goalLoop.endSettle(); queueMicrotask(coms.dispatchReady); }
@@ -327,7 +329,9 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	const coms = createComsPeer({
 		pi,
 		getDeliveryOwner: () => durable.comsOwner,
+		onDirectPrepared: durable.pollPeerResults,
 		getContext: () => currentCtx,
+		getContextPercent: durable.contextPercent,
 		instructionReceipts: true,
 		submitDurableInstruction: durable.submitInstruction,
 		durableInstructionBusy: durable.busy,
@@ -349,6 +353,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			return true;
 		},
 	});
+	durable.bindPeerInbox(coms.peerInbox);
 	function observationOwner() { return coms.ready && coms.identity ? {
 		project: coms.identity.project, peer: coms.identity.name,
 		sessionId: coms.identity.session_id, startedAt: coms.identity.started_at,
@@ -888,7 +893,8 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		getPeerCards: () => peerCards,
 		getPendingReplies: () => pendingReplies.values(),
 		displayName,
-		modelForAgent: state => state.lastBackend === "coms" ? shortModel(state.comsPeerModel) : modelWithThinking(state.def),
+		modelForAgent: state => agentModelLabel(state, () => modelWithThinking(state.def),
+			(model, thinking) => shortModel(model) + (thinking ? thinkingSuffix(thinking) : "")),
 		modelForResearch: state => shortModel(state.model) + thinkingSuffix(state.thinking ?? resolvedThinking(state.def)),
 		modelForPeer: abbreviateModel,
 		getSystem1: () => watchdogActivity?.live() ?? null,
@@ -948,8 +954,8 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		const route = resolveDispatchBackend({ agentName: agent, policy: dispatchPolicy, livePeerNames: peers.map(peer => peer.name) });
 		if (route.backend === "coms" && profile && configured?.fallback !== "none") {
 			// The peer address is distinct from the role (D11): gate the peer the route resolved to.
-			const peerName = String((route as { peerName?: string }).peerName ?? "").toLowerCase();
-			const peer = peers.find(candidate => candidate.name.toLowerCase() === peerName);
+			const peerName = String((route as { peerName?: string }).peerName ?? "");
+			const peer = peers.find(candidate => peerNameMatches(peerName, candidate.name));
 			if (profilePeerGate({ peerModel: peer?.model, targetResolved: !!peer }, profile)) return false;
 		}
 		return route.backend === "coms" || route.backend === "await-coms";
@@ -1256,7 +1262,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 			explicitComsPeer: agent => {
 				const peers = comsReady && identity ? peersInScope() : [];
 				const route = resolveDispatchBackend({ agentName: agent, policy: dispatchPolicy, livePeerNames: peers.map(peer => peer.name), requestedBackend: "coms" }) as { backend: string; peerName?: string };
-				const peer = route.backend === "coms" ? peers.find(entry => entry.name.toLowerCase() === String(route.peerName).toLowerCase()) : undefined;
+				const peer = route.backend === "coms" ? peers.find(entry => peerNameMatches(String(route.peerName), entry.name)) : undefined;
 				return peer ? `${peer.session_id}:${(peer as { read_only?: boolean }).read_only === true ? "read-only" : "writable"}` : null;
 			},
 		},
@@ -2443,6 +2449,10 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		if (durable.backgroundAgents().length && event.source !== "extension" && typeof event.text === "string" && event.text.trim() && !event.text.trimStart().startsWith("/") && !event.images?.length) {
 			goalLoop.onInput(event.text, event.source, "handled", ctx);
 			try { pi.appendEntry(TASK_STEER_ENTRY, { text: event.text.slice(0, TASK_INPUT_MAX_CHARS) }); } catch { /* audit aid only */ }
+			if (explicitPeerIntent(event.text)) {
+				resolveIncomingCapabilities(event.text);
+				applyWorkModeTools();
+			}
 			await durable.input(ctx, `${event.text}\n\n[The human sent this while ${durable.backgroundAgents().map(agent => agent.agent).join(", ")} still work${durable.backgroundAgents().length === 1 ? "s" : ""} in the background. It belongs to the same task and does not stop them.]`);
 			return { action: "handled" };
 		}
@@ -2800,6 +2810,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 		installFooter: (_ctx) => {
 			_ctx.ui.setFooter(createSessionFooter({
 				ctx: _ctx,
+				getContextPercent: durable.contextPercent,
 				version: HARNESS_VERSION ?? "unknown",
 				getModel: () => _ctx.model ? `${_ctx.model.provider}/${_ctx.model.id}` : "no-model",
 				getThinkingLevel: () => pi.getThinkingLevel?.() ?? undefined,

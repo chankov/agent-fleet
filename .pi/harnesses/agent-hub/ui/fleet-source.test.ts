@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFleetSource } from "./fleet-source.ts";
+import { agentModelLabel, createFleetSource } from "./fleet-source.ts";
 import { createProactiveRuntime } from "../proactive-runtime.ts";
 
 const now = 20_000;
@@ -205,4 +205,21 @@ test("A14 shared source binds System 1 to the current dispatch and leaves worker
 	});
 	assert.equal(rebound.rows(now, { showFinished: true })[0].system1, undefined);
 	assert.equal(rebound.rows(now, { showFinished: true })[0].runToken, "builder:dispatch-2");
+});
+
+test("native parallel rows show each attempt's model and thinking, including fallback, not the next role default", () => {
+	const format = (state: any) =>
+		agentModelLabel(
+			state,
+			() => "grok (med)",
+			(model, thinking) => [model, thinking].filter(Boolean).join(" ")
+		);
+	const a = agent({ lastBackend: "native", progress: { model: "luna", thinking: "high" } });
+	const b = agent({ lastBackend: "native", progress: { model: "sol", thinking: "low" } });
+	assert.equal(format(a), "luna high");
+	assert.equal(format(b), "sol low");
+	a.progress.model = "backup";
+	assert.equal(format(a), "backup high");
+	assert.equal(format({ ...a, lastBackend: "coms", comsPeerModel: "peer" }), "peer");
+	assert.equal(format({ ...a, progress: {} }), "grok (med)");
 });

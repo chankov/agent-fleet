@@ -12,12 +12,18 @@ export interface DurableLocalRoleContext {
 	readonly project: string;
 	readonly hubSession: string;
 	readonly requestId: string;
+	/** Display handle allocated by the window before a background dispatch. */
+	readonly backgroundRun?: string;
 	readonly ingress?: 'inspection-restart' | 'recovery';
 	readonly taskId: string;
 	readonly inputRevision: string;
 	readonly signal: AbortSignal;
 	/** Live check of the submitting attachment, lifetime and original Fleet journal row. */
 	admit(): boolean;
+	/** Native execution reports only live observations and process-tree evidence. */
+	peerWait?(): void;
+	treeEnded?(confirmed: boolean): void;
+	observe?(snapshot: () => ReturnType<typeof import("./background-status.ts").observeDispatch>): void;
 	/**
 	 * The dispatch passed every admission check and its agent is about to run. From here the
 	 * Hub window may answer the operator's call at once and keep the agent as its own work.

@@ -206,4 +206,3 @@ export function basePersonaName(persona) {
 export function isReviewPersona(persona) {
 	return REVIEW_PERSONAS.includes(basePersonaName(persona));
 }
-

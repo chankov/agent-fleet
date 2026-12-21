@@ -7,3 +7,8 @@ test('public Durable Hub integrates two editors in reverse order before independ
 	timeout: 180_000,
 	skip: !supportsRoleReadTarget() || !linuxUserNamespaceSandboxAvailable(),
 }, t => exercise(t, false, 'parallel-group'));
+
+test('default background dispatch delivers both editor results before a review across a restart', {
+	timeout: 180_000,
+	skip: !supportsRoleReadTarget() || !linuxUserNamespaceSandboxAvailable(),
+}, t => exercise(t, false, 'background-group'));

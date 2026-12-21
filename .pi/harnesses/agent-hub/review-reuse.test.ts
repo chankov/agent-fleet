@@ -57,3 +57,26 @@ test("retained review evidence names its reviewer, and an author's review is nev
  assert.equal(normalizeReviewEvidence([legacy])[0]?.executor,undefined,"older evidence without a reviewer identity stays valid");
  assert.deepEqual(normalizeReviewEvidence([{...legacy,executor:"somebody"}]),[],"an unreadable reviewer identity is dropped, never reused");
 });
+
+test("review reuse binds registered ignored bytes without adopting ignored siblings", t => {
+ const cwd = mkdtempSync(join(tmpdir(), "fleet-ignored-review-"));
+ t.after(() => rmSync(cwd, {recursive:true, force:true}));
+ execFileSync("git", ["init", "-q"], {cwd});
+ writeFileSync(join(cwd, ".gitignore"), "*.out\n");
+ writeFileSync(join(cwd, "editor.out"), "before");
+ writeFileSync(join(cwd, "review.md"), "APPROVE");
+ const changedFiles = ["editor.out"];
+ const classified = applyProcessClassification(createProcessState(), {risk:"high", scope:"small", reason:"review code"}).state;
+ let state = noteProcessStage({...classified, changedFiles}, "review", {
+  evidenceRef:"review.md", revision:revisionOf(cwd, changedFiles), revisionScopes:changedFiles,
+ });
+ const input = () => reviewInput(cwd, "task", "reviewer", ["*.out"], state, [], []);
+ const original = input();
+ assert.ok(original);
+ state = retainReview(state, original, "review.md", cwd);
+ writeFileSync(join(cwd, "other.out"), "unrelated");
+ assert.ok(reusableReview(state, input(), cwd));
+ writeFileSync(join(cwd, "editor.out"), "after!");
+ assert.notEqual(input()?.scopeRevision, original.scopeRevision);
+ assert.equal(reusableReview(state, original, cwd), null);
+});

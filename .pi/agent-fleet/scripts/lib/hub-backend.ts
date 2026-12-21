@@ -16,7 +16,7 @@ export interface HubBackendSelection {
 export interface DurablePlatform {
 	/** Durable owner identity and descriptor-pinned role reads need Linux procfs. */
 	procfs(): boolean;
-	/** Local Durable reviewers and editors run only inside the bwrap sandbox. */
+	/** Editors, reviewer shells and active checks require the bwrap sandbox. */
 	sandbox(): boolean;
 }
 
@@ -56,8 +56,6 @@ export function selectHubBackend(options: readonly string[], hub: boolean, env: 
 	if (ephemeral) throw Error(`The Hub needs a persistent session and configured Pi credentials, so it does not start with ${flag(ephemeral)}`);
 	if (env.AGENT_FLEET_DURABLE_ENABLED === '0' && !attach) throw Error('New Hub sessions are disabled (AGENT_FLEET_DURABLE_ENABLED=0); attach to an existing one with --fleet-session <id>');
 	if (!platform.procfs()) throw Error('The Hub requires Linux (x64 or arm64) with procfs');
-	// The Hub and its researchers run without the sandbox; reviewer and editor dispatch
-	// then report the missing sandbox before launch.
-	if (!platform.sandbox()) return { durable: true, forwarded, notice: 'no working bwrap user-namespace sandbox: the Hub and researchers run, reviewer and editor dispatch is refused until bwrap works' };
+	if (!platform.sandbox()) return { durable: true, forwarded, notice: 'No working bwrap sandbox. Ordinary inspection can run without bash. Restore bwrap for editors, reviewer checks and profiles that require isolation.' };
 	return { durable: true, forwarded };
 }

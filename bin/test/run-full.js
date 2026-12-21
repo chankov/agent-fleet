@@ -31,6 +31,7 @@ const fullTestPatterns = [
   ".pi/harnesses/agent-hub/durable-group.integration.test.ts",
   ".pi/harnesses/agent-hub/durable-format.test.ts",
   ".pi/harnesses/agent-hub/durable-live.test.ts",
+  ".pi/harnesses/agent-hub/durable-attachment.test.ts",
   ".pi/harnesses/agent-hub/durable-entry-tools.test.ts",
   ".pi/harnesses/lib/context-compaction-policy.test.js",
   ".pi/harnesses/agent-hub/durable-compaction.integration.test.ts",

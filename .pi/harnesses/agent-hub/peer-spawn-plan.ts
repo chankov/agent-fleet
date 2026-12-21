@@ -1,5 +1,6 @@
 import {
 	buildPeerLaunchPlan,
+	MANAGED_CLAUDE_REVIEWER,
 	type PeerLaunchContext,
 	type PeerLaunchPlan,
 } from "../../agent-fleet/scripts/lib/peer-launch.ts";
@@ -97,15 +98,19 @@ export async function launchHubPeerInPane(
 	options.onLaunched?.(pane.pane_id);
 	const readiness = await options.waitForRegistration(plan.name);
 	const tail = readiness.found ? undefined : await options.paneTail(pane.pane_id);
+	const verdict = peerReadyVerdict({
+		name: plan.name,
+		paneId: pane.pane_id,
+		...readiness,
+		...(tail === undefined ? {} : { paneTail: tail }),
+	});
+	if (plan.name === MANAGED_CLAUDE_REVIEWER) {
+		verdict.message += " Registration is not Git MCP readiness: the pinned server is not attested until Claude lists those four tools.";
+	}
 	return {
 		paneId: pane.pane_id,
 		promptSeen: launch.promptSeen,
 		promptWaitedMs: launch.waitedMs,
-		verdict: peerReadyVerdict({
-			name: plan.name,
-			paneId: pane.pane_id,
-			...readiness,
-			...(tail === undefined ? {} : { paneTail: tail }),
-		}),
+		verdict,
 	};
 }

@@ -1,3 +1,4 @@
+import type { Progress } from "./background-status.ts";
 import type { ChildProcess } from "child_process";
 import type { DelegationChild } from "./dispatch-core.ts";
 import type { SpecialistContextManifest } from "../lib/context-budget-child-prompt.ts";
@@ -34,6 +35,7 @@ export interface AgentDef extends ResearchAgentDef {
 }
 
 export interface AgentState {
+	progress?: Progress;
 	dispatchId?: string;
 	def: AgentDef;
 	status: "idle" | "running" | "done" | "error";

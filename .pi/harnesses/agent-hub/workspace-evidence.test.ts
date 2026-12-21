@@ -118,3 +118,20 @@ test("symlink escape and shell cd cannot widen declared repositories", async t =
  assert.equal(missing.afterRevision, "unavailable");
  assert.equal(accept(cwd, scopes, missing).acceptance.accepted, false);
 });
+
+test("broad runtime scopes do not grant ignored trees, explicit ignored evidence still binds", t => {
+ const { cwd } = fixture(t, false);
+ writeFileSync(join(cwd, ".gitignore"), "dist/\n");
+ mkdirSync(join(cwd, "dist"));
+ const file = join(cwd, "dist/proof");
+ writeFileSync(file, "before");
+ const legacy = runtimeTestRevision(cwd, '["dist"]');
+ assert.equal(legacy(), worktreeRevision(cwd, []));
+ const bound = runtimeTestRevision(cwd, '["dist"]', undefined, '["dist/proof"]');
+ const before = bound();
+ assert.match(before, /^[a-f0-9]{64}$/);
+ writeFileSync(file, "after");
+ assert.notEqual(bound(), before);
+ assert.equal(runtimeTestRevision(cwd, '["dist"]', undefined, '[]')(), worktreeRevision(cwd, []));
+ assert.equal(runtimeTestRevision(cwd, '[]', undefined, 'bad')(), "unavailable");
+});

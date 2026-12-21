@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from './durable-sqlite.ts';
 import { durableHubStoreAddress, privateDirectory, worktreeIdentity } from './durable-entry-store.ts';
 import type { DurableLocalRoleCall } from './durable-local-role-context.ts';
 import type { RoleName } from './config/roles.ts';
@@ -34,6 +34,12 @@ export interface AssignmentOutcomeRecord {
 export interface DurableAssignment extends AssignmentContract, Omit<AssignmentOutcomeRecord, 'state'> {
 	id: string;
 	sequence: number;
+	/** Older ledgers predate the link between a dispatch handle and its actual execution. */
+	backgroundRun?: string;
+	requestId?: string;
+	inputRevision?: string;
+	startedAt?: number;
+	endedAt?: number;
 	dependencies: string[];
 	state: 'running' | AssignmentOutcomeRecord['state'];
 }
@@ -98,8 +104,14 @@ export function beginDurableAssignment(owner: DurableLocalRoleCall, contract: As
 				throw Error('Unsettled editor reserves scope: ' + row.agent);
 			}
 		}
+		// Only a detached dispatch needs extra timing and correlation fields.
+		// Preserve the established record shape for synchronous calls.
+		const background = owner.backgroundRun ? {
+			backgroundRun: owner.backgroundRun, requestId: owner.requestId,
+			inputRevision: owner.inputRevision, startedAt: Date.now(),
+		} : undefined;
 		db.prepare('INSERT INTO assignments (id, task, worktree, admission) VALUES (?, ?, ?, ?)')
-			.run(owner.toolCallId, owner.taskId, identity, JSON.stringify({...contract, dependencies}));
+			.run(owner.toolCallId, owner.taskId, identity, JSON.stringify({ ...contract, dependencies, ...background }));
 		// If the Hub crashes here, either the row and its review obligation survive,
 		// or no child could have started and unfinished review stays fail-closed.
 		recordObligation?.();
@@ -115,7 +127,7 @@ export function beginDurableAssignment(owner: DurableLocalRoleCall, contract: As
 		try {
 			end.exec('PRAGMA busy_timeout = 2000');
 			const result = end.prepare('UPDATE assignments SET outcome = ? WHERE id = ? AND task = ? AND worktree = ? AND outcome IS NULL')
-				.run(JSON.stringify(outcome), owner.toolCallId, owner.taskId, identity);
+				.run(JSON.stringify(owner.backgroundRun ? { ...outcome, endedAt: Date.now() } : outcome), owner.toolCallId, owner.taskId, identity);
 			if (!result.changes) throw Error('Durable assignment already settled or no longer present');
 		} finally { end.close(); }
 	};

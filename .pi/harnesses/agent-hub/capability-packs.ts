@@ -117,10 +117,14 @@ function intentFor(text: string): Record<Exclude<CapabilityPack, "core">, boolea
 		verification: matches(normalized, /\b(verification|verify|acceptance\s+(?:criteria|gate|work)|assertions?|parity)\b/)
 			|| matches(normalized, /(?:провери|проверка|критери(?:и|ите)\s+за\s+приемане|приемателн(?:и|ите)\s+критерии|верификац)/),
 		// "comms" is how the channel is usually spelled and dictated; an external or peer reviewer is one.
-		peer: matches(normalized, /\b(comm?s|existing\s+peer|(?:external|peer)\s+reviewer|peer\s+(?:message|reply|channel)|message\s+(?:the\s+)?peer)\b/),
+		peer: explicitPeerIntent(normalized),
 		workspace: matches(normalized, /\b(herdr|(?:open|spawn)\s+(?:a\s+)?pane|watcher|notify|notification)\b/),
 		compaction: matches(normalized, /\b(compaction|request_compaction|compact\s+(?:the\s+)?(?:context|conversation|session))\b/),
 	};
+}
+
+export function explicitPeerIntent(text: string): boolean {
+	return /\b(comm?s|existing\s+peer|claude(?:-|\s+)reviewer|(?:external|peer)\s+reviewer|peer\s+(?:message|reply|channel)|message\s+(?:the\s+)?peer)\b/i.test(text);
 }
 
 function ambiguousPack(text: string, input: CapabilityResolutionInput): CapabilityPack | null {

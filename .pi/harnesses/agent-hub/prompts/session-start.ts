@@ -51,6 +51,7 @@ export function buildSessionStartNotice(data: SessionStartNoticeData): string {
 export interface SessionFooterDependencies {
 	ctx: ExtensionContext;
 	version: string;
+	getContextPercent?(): number | null;
 	getModel(): string;
 	getThinkingLevel(): string | undefined;
 	thinkingSuffix(value: string | undefined): string;
@@ -71,8 +72,8 @@ function composeFooterLine(deps: SessionFooterDependencies, theme: Theme, width:
 	const w = Math.max(0, Math.floor(width));
 	const model = deps.getModel();
 	const think = deps.thinkingSuffix(deps.getThinkingLevel());
-	const pct = deps.ctx.getContextUsage()?.percent ?? 0;
-	const percent = `${Number.isFinite(pct) ? Math.round(pct) : 0}%`;
+	const pct = deps.getContextPercent ? deps.getContextPercent() ?? NaN : deps.ctx.getContextUsage()?.percent ?? 0;
+	const percent = Number.isFinite(pct) ? `${Math.round(pct)}%` : "—";
 	const filled = Number.isFinite(pct) ? Math.max(0, Math.min(10, Math.round(pct / 10))) : 0;
 	const gauge = theme.fg("dim", `[${"#".repeat(filled)}${"-".repeat(10 - filled)}] ${percent} `);
 	const separator = theme.fg("muted", "  ·  ");

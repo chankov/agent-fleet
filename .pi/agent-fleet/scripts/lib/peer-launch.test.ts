@@ -5,7 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { assertClaudeCodeAvailable } from "../claude-code-preflight.ts";
-import { buildPeerLaunchPlan, parsePeerArgs, type PeerLaunchContext } from "./peer-launch.ts";
+import { buildPeerLaunchPlan, managedReviewerCollision, parsePeerArgs, peerNameMatches, type PeerLaunchContext } from "./peer-launch.ts";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PEER_LAUNCH_SCRIPT = path.resolve(SCRIPT_DIR, "..", "peer-launch.ts");
@@ -48,13 +48,13 @@ test("an undeclared name matching a persona/role file becomes that persona peer"
 });
 
 test("--runner claude-code launches a Claude Code peer from flags alone", () => {
-	const plan = buildPeerLaunchPlan({ name: "claude-reviewer", runner: "claude-code", model: "opus", project: "af" }, ctx());
+	const plan = buildPeerLaunchPlan({ name: "claude-main", runner: "claude-code", model: "opus", project: "af" }, ctx());
 	assert.equal(plan.kind, "claude-peer");
 	// _claude-peer positionals: name model project
-	assert.deepEqual(plan.command, ["just", "_claude-peer", "claude-reviewer", "opus", "af"]);
+	assert.deepEqual(plan.command, ["just", "_claude-peer", "claude-main", "opus", "af"]);
 	assert.deepEqual(buildPeerLaunchPlan({ name: "solo", runner: "claude-code" }, ctx()).command, ["just", "_claude-peer", "solo"]);
-	// A name is never looked up anywhere: without --runner it is a pi peer.
-	assert.equal(buildPeerLaunchPlan({ name: "claude-reviewer" }, ctx()).runner, "pi");
+	// A name is never looked up anywhere: without --runner it is a pi peer, except the managed reviewer.
+	assert.equal(buildPeerLaunchPlan({ name: "claude-main" }, ctx()).runner, "pi");
 });
 
 test("the plan carries no extension choice — the recipes own D17", () => {
@@ -192,6 +192,25 @@ test("--read-only selects the read-only launch for both runners; without it noth
 
 test("read-only refuses the personaless core peer, which cannot carry an enforced tool set", () => {
 	assert.throws(() => buildPeerLaunchPlan({ name: "architect", readOnly: true }, ctx()), /read-only launches exist for persona peers/);
+});
+
+test("managed reviewer identity is exact and collisions are not suffixed", () => {
+	assert.equal(peerNameMatches("claude-reviewer", "claude-reviewer"), true);
+	assert.equal(peerNameMatches("claude-reviewer", "Claude-Reviewer"), false);
+	assert.equal(peerNameMatches("other", "Other"), true);
+	assert.match(managedReviewerCollision(["Claude-Reviewer"]) ?? "", /collides/);
+	assert.equal(managedReviewerCollision(["reviewer"]), null);
+});
+
+test("claude-reviewer defaults to the enforced read-only Claude runner at the shared resolver", () => {
+	const plan = buildPeerLaunchPlan({ name: "claude-reviewer", project: "af" }, ctx());
+	assert.equal(plan.runner, "claude-code");
+	assert.equal(plan.readOnly, true);
+	assert.deepEqual(plan.command, ["just", "_claude-peer-read-only", "claude-reviewer", "", "af"]);
+	assert.throws(() => buildPeerLaunchPlan({ name: "claude-reviewer", runner: "pi" }, ctx()), /cannot use --runner/);
+	const other = buildPeerLaunchPlan({ name: "researcher" }, ctx());
+	assert.equal(other.runner, "pi");
+	assert.equal(Object.hasOwn(other, "readOnly"), false);
 });
 
 // ━━ Claude Code executable preflight ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

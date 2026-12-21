@@ -1,5 +1,5 @@
 ---
-"agent-fleet": patch
+"@chankov/agent-fleet": patch
 ---
 
 Fix Durable Hub agents being stopped by a typed message, and the dead ends that followed a stopped agent.

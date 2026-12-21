@@ -283,3 +283,18 @@ test("under a complete profile both spawn_research forms take the researcher rol
 	const withoutRole = fixture({ researcherDef: () => undefined });
 	assert.equal(withoutRole.runtime.resolveModel(withoutRole.runtime.anonymousDef(), undefined, ctx, []), "provider/dispatcher", "no role installed: the chat model, as before");
 });
+
+test("research switches the displayed model and context window together on fallback", async () => {
+	const f = fixture({
+		modelWindowLookup: () => (_: string, id: string) => ({ contextWindow: id === "backup" ? 10000 : 100000 }),
+		spawnPiAgentWithModelFallback: async (_: unknown, _fallback: unknown, events: any) => {
+			events.onModelFallback({ from: "provider/model", to: "provider/backup", reason: "unavailable" });
+			events.onUsage({ input: 5000 });
+			return { output: "done", exitCode: 0, stderr: "", modelUsed: "provider/backup" };
+		},
+	});
+	const state = f.runtime.createState(def, true, "provider/model");
+	await f.runtime.spawn(state, "question", ctx);
+	assert.equal(state.model, "provider/backup");
+	assert.equal(state.contextPct, 50);
+});

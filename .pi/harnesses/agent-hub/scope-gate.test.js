@@ -295,3 +295,40 @@ test("one observation yields the same revision as a fresh worktree revision", (t
 	assert.equal(snapshotRevision(diff.snapshot), worktreeRevision(dir, [], ["a.txt"]), "the post-run delta snapshot is the after revision");
 	assert.notEqual(snapshotRevision(diff.snapshot), snapshotRevision(before));
 });
+
+test("isolated ignored grants track exact edits and new files, never unrelated ignored siblings", t => {
+	const cwd = repo(t);
+	writeFileSync(join(cwd, ".gitignore"), "tmp/\n");
+	mkdirSync(join(cwd, "tmp/left"), {recursive:true});
+	writeFileSync(join(cwd, "tmp/right.ts"), "before");
+	writeFileSync(join(cwd, "tmp/outside.ts"), "before");
+	const scopes = ["tmp/left", "tmp/right.ts"];
+	const before = snapshotWorktree(cwd, scopes, { ignoredScopes: scopes });
+	assert.equal(before.skipped, false);
+	const original = revisionOf(cwd, revisionScopes(cwd, ["tmp/right.ts"]));
+	writeFileSync(join(cwd, "tmp/outside.ts"), "foreign");
+	assert.equal(revisionOf(cwd, revisionScopes(cwd, ["tmp/right.ts"])), original);
+	assert.deepEqual(diffAgainst(before, cwd).paths, []);
+	writeFileSync(join(cwd, "tmp/right.ts"), "after");
+	writeFileSync(join(cwd, "tmp/left/new.ts"), "created");
+	writeFileSync(join(cwd, "src/tracked.ts"), "concurrent outside grant");
+	const delta = diffAgainst(before, cwd);
+	assert.deepEqual(checkScope(delta.paths, scopes), { inScope:["tmp/left/new.ts","tmp/right.ts"],outOfScope:["src/tracked.ts"] });
+	const basis = revisionScopes(cwd, ["tmp/right.ts", "src/tracked.ts"]);
+	assert.deepEqual(basis, ["src/tracked.ts", "tmp/right.ts"]);
+	assert.deepEqual(revisionScopes(cwd, ["tmp"]), []);
+	const scoped = snapshotWorktree(cwd, ["tmp"], { ignoredScopes: ["tmp/right.ts"] });
+	assert.equal(scoped.paths.has("tmp/outside.ts"), false);
+	const reviewed = revisionOf(cwd, basis);
+	writeFileSync(join(cwd, "tmp/right.ts"), "later");
+	assert.notEqual(revisionOf(cwd, basis), reviewed);
+	assert.equal(snapshotWorktree(cwd).paths.has("tmp/right.ts"), false);
+});
+
+test("ignored parallel observation refuses symlink escapes", t => {
+	const cwd = repo(t);
+	writeFileSync(join(cwd, ".gitignore"), "tmp/\n");
+	mkdirSync(join(cwd,"tmp"));
+	symlinkSync(join(cwd,"src/tracked.ts"),join(cwd,"tmp/link"));
+	assert.equal(snapshotWorktree(cwd, ["tmp"], { ignoredScopes: ["tmp"] }).skipped, true);
+});

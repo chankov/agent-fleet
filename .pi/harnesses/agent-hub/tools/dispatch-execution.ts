@@ -263,13 +263,20 @@ export function prepareDispatch(d: DispatchExecutorDeps, params: DispatchAgentPa
 	let contract: DeliverableContract;
 	try { contract = preflightDeliverables(params, { cwd: ctx.cwd || process.cwd(), sessionDir: s.getSessionDir() }); }
 	catch (error) { return refusal(d, agent, task, "scope_preflight_failed", String(error)); }
-	const takeSnapshot=()=>snapshotWorktree(ctx.cwd||process.cwd(),(scope||[]).map(String).map(x=>x.trim()).filter(Boolean));
- // The task revision basis (D8, 2026-11-12), read off the snapshot this dispatch takes
- // anyway: [] at a root repository, where every revision is the whole repository as
- // before; otherwise each nested repository holding a declared path or a registered
- // task file, whole.
- const basisPaths=[...(scope||[]).map(String).map(x=>x.trim()).filter(Boolean),...(s.getProcessState?.().changedFiles??[])];
- const basisFor=(snapshot:any):string[]=>snapshot?.nested?nestedRevisionScopes(ctx.cwd||process.cwd(),basisPaths):snapshot?.skipped&&basisPaths.length?revisionScopes(ctx.cwd||process.cwd(),basisPaths):[];
+ const snapshotRoot = ctx.cwd || process.cwd();
+ const declaredScopes = (scope || []).map(String).map(x => x.trim()).filter(Boolean);
+ const registeredPaths = s.getProcessState?.().changedFiles ?? [];
+ const takeSnapshot = () => snapshotWorktree(snapshotRoot, declaredScopes, {
+  ignoredScopes: params.parallel === true && access.writable && !privateMode ? declaredScopes : [],
+ });
+ // Preserve whole-repository coverage. A nonempty basis must also cover every
+ // registered sibling when an isolated grant includes ignored outputs.
+ const basisFor = (snapshot: any): string[] => {
+  if (snapshot?.nested) return nestedRevisionScopes(snapshotRoot, [...declaredScopes, ...registeredPaths]);
+  if (snapshot?.skipped) return revisionScopes(snapshotRoot, [...declaredScopes, ...registeredPaths]);
+  if (snapshot?.grants?.length) return [...new Set<string>([...snapshot.grants, ...registeredPaths])].sort();
+  return revisionScopes(snapshotRoot, registeredPaths);
+ };
  const revisionFor=(snapshot:any,basis:string[])=>basis.length?revisionOf(ctx.cwd||process.cwd(),basis):snapshotRevision(snapshot);
  let operatorCandidate:OperatorStateCandidate|undefined,operatorSnapshot:any;
  if(operatorMode){
@@ -771,7 +778,17 @@ export function createDispatchExecutor(d: DispatchExecutorDeps): ToolExecutor<Di
 		let durableOwner: DurableLocalRoleCall | undefined;
 		try { durableOwner = durableLocalRoleForToolCall(id); }
 		catch { return refusal(d, requested, params.task, 'not_started', 'Durable role admission changed; no dispatch started.', 'not_started'); }
-		if (durableOwner && params.backend === 'coms' && (!isReviewerRole(requested) || params.parallel || params.after?.length || durableOwner.ingress)) return refusal(d, requested, params.task, 'durable_bridge_unsupported', 'durable_bridge_unsupported: peer execution has no local Durable tool lease. Nothing started.', 'durable_bridge_unsupported');
+		if (durableOwner && params.backend === "coms") {
+			const blockers = [
+				...(!isReviewerRole(requested) ? ["role must be reviewer"] : []),
+				...(params.parallel ? ["parallel=true"] : []),
+				...(params.after?.length ? ["after dependencies"] : []),
+				...(durableOwner.ingress ? [durableOwner.ingress + " ingress"] : []),
+			];
+			if (blockers.length) return refusal(d, requested, params.task, "durable_bridge_unsupported",
+				`durable_bridge_unsupported: ${blockers.join(", ")}. Nothing started. Managed peer review requires one reviewer from the operator, without parallel or after. Wait for prerequisites first. For an ordinary peer message use coms_list and coms_send. A message cannot satisfy review gates.`,
+				"durable_bridge_unsupported");
+		}
 		let queue: { leave: () => void } | null = null;
 		if (params.after !== undefined) {
 			const names = assignments.dependencies(requested, params);

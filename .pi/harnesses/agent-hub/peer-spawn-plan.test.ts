@@ -97,7 +97,7 @@ test("fake Herdr launch splits the Hub pane, applies cwd/env, types argv, rename
 		["split", { target_pane_id: "w1:p1", direction: "down", cwd: "/repo", env: { PEER_TOKEN: "secret", AGENT_FLEET_AGENTIC_CHILD: '1' }, focus: false }],
 		["rename", "w1:p2", "claude-reviewer"],
 		["read", "w1:p2", 5],
-		["text", "w1:p2", "just _claude-peer claude-reviewer '' af"],
+		["text", "w1:p2", "just _claude-peer-read-only claude-reviewer '' af"],
 		["keys", "w1:p2", ["enter"]],
 		["wait", "claude-reviewer"],
 		["tail", "w1:p2"],

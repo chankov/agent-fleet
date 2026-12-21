@@ -4,17 +4,58 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-export function snapshotWorktree(cwd, scopes = []) {
+// Git status omits ignored outputs. Only observe literal grants that Git
+// itself marks ignored. Never expand a broad project scope into ignored trees.
+function ignoredGrants(cwd, scopes) {
+ const literals = uniqueSorted(scopes.map(normalizePath).map(p => p.replace(/\/$/, "")).filter(p =>
+  p && !isAbsolute(p) && !hasGlob(p) && !p.split("/").some(part => [".","..",".git"].includes(part)) &&
+  !isSessionOutput(p) && p !== ".pi/agent-sessions"));
+ if (!literals.length) return [];
+ try {
+  const output = execFileSync("git", ["-C", cwd, "check-ignore", "-z", "--stdin"], {
+   input: literals.join("\0") + "\0", encoding: "utf8", stdio: "pipe", timeout: 5000,
+   env: sessionRootsFromEnv()?.mode === "targeted" ? sessionGitEnv() : process.env,
+  });
+  return output.split("\0").filter(Boolean);
+ } catch (error) {
+  if (error.status === 1) return [];
+  throw error;
+ }
+}
+
+function ignoredFiles(cwd, grants) {
+ if (!grants.length) return [];
+ const output = execFileSync("git", ["-C", cwd, "--literal-pathspecs", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ...grants], {
+  encoding: "utf8", stdio: "pipe", timeout: 5000, maxBuffer: 256 * 1024,
+  env: sessionRootsFromEnv()?.mode === "targeted" ? sessionGitEnv() : process.env,
+ });
+ const paths = output.split("\0").filter(Boolean);
+ if (paths.length > 1024) throw Error("Ignored write scope exceeds observation limit");
+ const root = realpathSync(cwd);
+ let bytes = 0;
+ for (const path of paths) {
+  const file = resolve(root, path);
+  if (!within(root, file) || realpathSync(file) !== file || !grants.some(g => matchesScope(path, g))) throw Error("Unsafe ignored path");
+  const st = lstatSync(file);
+  bytes += st.size;
+  if (!st.isFile() || st.nlink !== 1 || bytes > 32 * 1024 * 1024) throw Error("Ignored scope needs bounded regular files");
+ }
+ return paths;
+}
+
+export function snapshotWorktree(cwd, scopes = [], { ignoredScopes = /** @type {string[]} */ ([]) } = {}) {
  let binding;try{binding=sessionRootsFromEnv();if(binding?.mode==="targeted"&&realpathSync(cwd)!==binding.executionRoot)return {skipped:true,reason:"target_mismatch",paths:new Set(),head:undefined,fingerprints:new Map()};}catch{return {skipped:true,reason:"target_unavailable",paths:new Set(),head:undefined,fingerprints:new Map()};}
  const status = gitStatus(cwd);
  if (status.skipped&&binding?.mode==='targeted')return {skipped:true,reason:status.reason,paths:new Set(),head:undefined,fingerprints:new Map()};
  if (status.skipped) return scopes.length ? snapshotNestedWorktrees(cwd, scopes) : { skipped: true, reason: status.reason, paths: new Set() };
  try {
+  const grants = ignoredGrants(cwd, ignoredScopes);
+  if (grants.length) status.paths = uniqueSorted([...status.paths, ...ignoredFiles(cwd, grants)]);
   const fingerprints = new Map(status.paths.map(path => [path, fileFingerprint(cwd, path)]));
   let head = "";
   try { head = execFileSync("git", ["-C", cwd, "rev-parse", "HEAD"], { env:sessionRootsFromEnv()?.mode==="targeted"?sessionGitEnv():process.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(); } catch {}
   if(binding)validateSessionRoots(binding);
-  return { skipped: false, paths: new Set(status.paths), fingerprints, head,...(binding?.mode==="targeted"?{targetId:binding.targetId}:{}) };
+  return { skipped: false, paths: new Set(status.paths), fingerprints, head,...(grants.length ? { grants } : {}),...(binding?.mode==="targeted"?{targetId:binding.targetId}:{}) };
  } catch (error) { return { skipped: true, reason: String(error), paths: new Set() }; }
 }
 
@@ -104,7 +145,7 @@ export function diffAgainst(snapshot, cwd) {
   }
   return { skipped: snapshot.skipped || current.skipped, reason: gaps.length ? "Declared scopes have incomplete Git observation" : undefined, paths: uniqueSorted(paths), gaps, repositories: current.repositories.map(({ root, prefix, head, scopes }) => ({ root, prefix, head, scopes })), snapshot: current };
  }
- const current = snapshotWorktree(cwd);
+ const current = snapshotWorktree(cwd, [], { ignoredScopes: snapshot?.grants });
  if (snapshot?.skipped || current.skipped || snapshot?.head !== current.head) {
   return { skipped: true, reason: snapshot?.reason || current.reason || "HEAD changed during observation; content attribution is incomplete", paths: [] };
  }
@@ -152,8 +193,8 @@ function insideRepository(cwd) {
 }
 
 /**
- * The basis a task revision covers (D8, 2026-11-12). At a root repository it is [],
- * the whole repository, as every revision has always been. In a plain folder of
+ * The basis a task revision covers (D8, 2026-11-12). Root revisions cover all Git changes,
+ * plus explicit ignored task files when present. In a plain folder of
  * nested repositories it is the workspace-relative root of each nested repository
  * holding one of `paths`, so any change in such a repository makes the revision
  * differ and a change in another one does not. A path outside every repository is
@@ -163,7 +204,23 @@ function insideRepository(cwd) {
  */
 export function revisionScopes(cwd, paths = []) {
  const declared = [...new Set((paths || []).map(path => normalizePath(String(path))).filter(Boolean))];
- if (!declared.length || insideRepository(cwd)) return [];
+ if (!declared.length) return [];
+ if (insideRepository(cwd)) {
+  // A registered ignored file must invalidate review reuse when its bytes change.
+  // Never recursively add a directory supplied as an ordinary review scope.
+  try {
+   const extras = ignoredGrants(cwd, declared);
+   if (!extras.length) return [];
+   // Non-empty stage bases must cover all registered paths, including tracked
+   // siblings. Do not lose their coverage when adding ignored task files.
+   const files = extras.filter(path => {
+    try { return !lstatSync(join(cwd, path)).isDirectory(); }
+    catch (error) { if (error.code === "ENOENT") return true; throw error; }
+   });
+   return files.length ? declared.filter(path => !extras.includes(path) || files.includes(path)).sort() : [];
+  }
+  catch { return declared; }
+ }
  return nestedRevisionScopes(cwd, declared);
 }
 
@@ -179,7 +236,7 @@ export function nestedRevisionScopes(cwd, paths = []) {
 
 /** The revision over a basis from revisionScopes; [] is the root repository, whole. */
 export function revisionOf(cwd, scopes = []) {
- return scopes.length ? worktreeRevision(cwd, [], scopes) : worktreeRevision(cwd, []);
+ return snapshotRevision(snapshotWorktree(cwd, scopes, { ignoredScopes: scopes }));
 }
 
 /** The revision of an existing snapshot: equal to worktreeRevision taken at that moment,

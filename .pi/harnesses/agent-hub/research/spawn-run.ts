@@ -114,7 +114,7 @@ export async function runResearchSpawn<TDef extends ResearchAgentDef>(
 		}, 1000);
 		const thinkingLevel = deps.resolveThinkingLevel(state.thinking ?? deps.resolvedThinking(state.def));
 		const wantThinking = thinkingLevel !== "off";
-		const researchWindow = resolveContextWindow(state.model, { lookup: deps.modelWindowLookup(ctx), fallbackWindow: deps.getContextWindow() });
+		let researchWindow = resolveContextWindow(state.model, { lookup: deps.modelWindowLookup(ctx), fallbackWindow: deps.getContextWindow() });
 		const fallbackCandidate = profileFallback(deps.substitutedModel(deps.fallbackModelFor(state.def, state.model)));
 		const fallback = fallbackCandidate === state.model ? undefined : fallbackCandidate;
 		let fullText = "";
@@ -168,6 +168,9 @@ export async function runResearchSpawn<TDef extends ResearchAgentDef>(
 		}, fallback, {
 			onProcess: process => { state.proc = process; },
 			onModelFallback: ({ from, to, reason }) => {
+				state.model = to;
+				researchWindow = resolveContextWindow(to, { lookup: deps.modelWindowLookup(ctx), fallbackWindow: deps.getContextWindow() });
+				state.contextTokens = state.contextPct = 0;
 				state.lastWork = `model fallback: ${deps.shortModel(from)} → ${deps.shortModel(to)}`;
 				ctx.ui.notify(`Research r${state.id}: overridden model ${from} failed before work began; retrying with persona model ${to} (${reason})`, "warning");
 			},

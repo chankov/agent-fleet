@@ -103,7 +103,7 @@ are outside this contract.
 | Layer | Role | Implementation |
 | --- | --- | --- |
 | **Pi Coding Agent** | Primary local runtime — runs the Hub window, specialist subagents, research helpers and peers | `.pi/harnesses/`, `.pi/extensions/`, `.pi/agents/`, `.pi/prompts/` |
-| **Pi Durable** | Runs and records the Hub operator's turns: one detached host per request, an owner lock, receipts, never replays an interrupted request; Pi and Pi Durable 1.7.0 pinned in `.pi/harnesses` | `.pi/harnesses/agent-hub/durable-*.ts`, launch checks in `.pi/agent-fleet/scripts/pi-session.ts` and `scripts/lib/hub-backend.ts` — see [durable-hub.md](durable-hub.md) |
+| **Pi Durable** | Runs and records the Hub operator's turns: one detached host per request, an owner lock, receipts, never replays an interrupted request; Pi and Pi Durable 1.10.0 pinned in `.pi/harnesses` | `.pi/harnesses/agent-hub/durable-*.ts`, launch checks in `.pi/agent-fleet/scripts/pi-session.ts` and `scripts/lib/hub-backend.ts` — see [durable-hub.md](durable-hub.md) |
 | **agent-hub** | Thin-context multi-agent harness: dispatcher + specialists + research helpers + Verification Contract + human-confirmed goals | `.pi/harnesses/agent-hub/` — goals in [hub-goal.md](hub-goal.md) |
 | **Workflows** | Headless, code-owned phase order, retries, gates, writes enforcement, and acceptance through `just flow` | `.pi/agent-fleet/scripts/flow.ts`, `.pi/agent-fleet/scripts/workflows/` — see [workflows.md](workflows.md) |
 | **Herdr** | Fleet/workspace control plane — one-pane Hub or conductor workspaces, a sibling pane per peer, presence via push events | [herdr.dev](https://herdr.dev); client in `.pi/harnesses/lib/herdr-client.ts`, one-pane launcher `.pi/agent-fleet/scripts/herdr-hub.ts`, peer pane command and env file in `.pi/agent-fleet/scripts/lib/herdr-layout.ts` |
@@ -259,6 +259,14 @@ address that changed a file in the review's scope. How a peer runs (runner,
 persona, model, read-only tools, env file) is set by the flags of
 `just fleet peer <name>` or the parameters of `herdr_spawn_peer`, not by a
 declaration file; whether a dispatch uses the peer is the route's decision.
+The name `claude-reviewer` is the exception: both launchers force the Claude
+runner and enforced read-only tools, and that peer alone gets one pinned
+read-only Git MCP. The address is case-sensitive. A case-equivalent live peer
+blocks it instead of being treated as the same route or a suffixed name.
+Registration and pane readiness are not Git MCP readiness, and Claude settings
+or command hooks remain trusted. An unrestricted peer is still refused for a
+read-only role; the refusal names the relaunch command and does not treat a
+bare Claude restart as recovery.
 
 ## Fleet hierarchy
 
@@ -448,7 +456,7 @@ no trusted producer; all three paths fail closed as missing or unsupported.
 
 The observer and trusted event-correlation path rely on `@earendil-works/pi-coding-agent`'s
 `createBashToolDefinition`, `tool_result` hook, `args.path`, and JSON-event passthrough contracts.
-The repository's tests run them on Pi 1.7.0, the version the Hub runtime pins, and the
+The repository's tests run them on Pi 1.10.0, the version the Hub runtime pins, and the
 version-sensitive probes for native children also run on Pi 1.1.0 (`npm run test:pi-probes`,
 `npm run test:pi-probes:min`). This records the
 verified API surface rather than pinning the package version; Pi upgrades must re-verify these
@@ -721,8 +729,8 @@ These are the external systems Agent Fleet assumes or integrates with — not np
 | Dependency | Role | Required? |
 | --- | --- | --- |
 | **[pi](https://github.com/badlogic/pi-mono)** (or your pi install) | Primary coding-agent runtime; loads harnesses, extensions, prompts, and role files | Yes for `just fleet` |
-| **Pi + Pi Durable 1.7.0** (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-durable`) | The Hub window and the Durable host that runs each operator request; pinned in `.pi/harnesses` and installed by `just fleet deps` | Yes for the Hub |
-| **Linux x64/arm64 with procfs; `bwrap`** | The Hub's owner identity and descriptor-pinned reads need procfs; reviewers and editors run inside a `bwrap` user-namespace sandbox | Linux: yes for the Hub; `bwrap`: for reviewer and editor dispatch |
+| **Pi + Pi Durable 1.10.0** (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-durable`) | The Hub window and the Durable host that runs each operator request; pinned in `.pi/harnesses` and installed by `just fleet deps` | Yes for the Hub |
+| **Linux x64/arm64 with procfs; `bwrap`** | The Hub's owner identity and descriptor-pinned reads need procfs; ordinary inspection can use read tools alone | Linux for the Hub, `bwrap` for editors, reviewer shells, active checks and profiles requiring isolation |
 | **[herdr](https://herdr.dev)** | Workspace control plane: Hub/peer panes, presence push events | Required for `--herdr`, `just fleet conductor hermes` and `just fleet peer` (except with `--here`); optional for bare `just fleet` |
 | **[Claude Code](https://docs.anthropic.com/en/docs/claude-code)** | First-class coms peer via the [coms bridge](claude-code-coms-bridge.md) — cross-model review and analysis. Never an install target: it hosts no skills, commands, or role files | Optional peer |
 | **Hermes** | Remote human-in-the-loop (Telegram relay for hub questions — [coms-hermes-bridge](coms-hermes-bridge.md)) and the Desktop fleet panel ([hermes-desktop-plugins](hermes-desktop-plugins.md), needs v0.19.0+ and the Desktop app) | Optional |
@@ -809,7 +817,7 @@ local link-form and new-file-placement checks; model findings remain
 suspicions, not validated bugs. Rules are **bound per session**: editing a rule
 in a running session does not reload it; restart to adopt edits. Research
 helpers, nested delegates, coms peers and Hermes are not instrumented by this
-consumer. Native observer hooks/integration are tested with repo-local Pi 1.7.0,
+consumer. Native observer hooks/integration are tested with repo-local Pi 1.10.0,
 the version the Hub runtime pins; Node 18 compatibility concerns the extracted installer
 CLI/doctor, not running the TypeScript observer or the Hub (Node.js 22.19+).
 

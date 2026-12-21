@@ -10,7 +10,7 @@ Recover local role assignments and peer deliveries across restarts, preserve rol
 Before upgrading:
 
 - Node.js 22.19 or newer is required (previously 18).
-- Run `just fleet deps` (or `just fleet setup --allow-exec`) once. The Hub runtime now pins Pi and Pi Durable 1.7.0 and `just fleet` stops at its preflight until it is installed.
+- Run `just fleet deps` (or `just fleet setup --allow-exec`) once. The Hub runtime now pins Pi and Pi Durable 1.10.0 and `just fleet` stops at its preflight until it is installed.
 - The operator has its full tool catalog (`read`, `bash`, `edit`, `write`, `ask_user`, `dispatch_agent`, `spawn_research` and the rest of the active catalog). Each call runs through the session's Damage Control and Hub checks, and a refused call returns the guard's reason to the model. If the Hub stops during a call, that call is reported with an unknown outcome and is never run again automatically.
 - Subagents run on the native runtime: researchers with `read`, `grep`, `find` and `ls`, reviewers with their read-only catalog (and `bash` for run-checks), editors with their full catalog in the OS write sandbox, limited to their scope. Give an editor's scope as files or directories and put new files inside a scoped directory. An interrupted subagent is never restarted automatically. See "Local Durable worker permissions" in `docs/agents.md`.
 - A pasted clipboard image now reaches the operator as an image, and a copy in the session artifacts can be handed to subagents.

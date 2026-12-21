@@ -34,7 +34,7 @@ Setup writes files but runs no commands, so finish the install with the npm
 steps it deliberately skipped — the workspace is not launchable until they run:
 
 ```bash
-just fleet deps     # npm install in .pi/extensions, .pi/harnesses (incl. Pi + Pi Durable 1.7.0), and scripts
+just fleet deps     # npm install in .pi/extensions, .pi/harnesses (incl. Pi + Pi Durable 1.10.0), and scripts
 just fleet doctor   # exit 0 = nothing to repair
 ```
 

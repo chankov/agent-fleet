@@ -142,6 +142,10 @@ ${buildDeliverableProtocol(agentKey, runNumber, deps.safePathWithin(deps.getSess
 		deps.buildRulesProtocol() + deps.buildDocsProtocol();
 	const prompt = deps.appendDeclaredScope(deps.appendInputArtifacts(task, inputArtifacts), scopeGlobs) + dispatchProtocol;
 
+	const owner = currentDurableLocalRole();
+	owner?.peerWait?.();
+	const signal = owner?.signal;
+	if (signal?.aborted) return { output: "Cancelled before peer delivery.", exitCode: 1, elapsed: 0, abandoned: true };
 	let sent: ComsSendResult;
 	try {
 		sent = await deps.send({
@@ -169,14 +173,22 @@ ${buildDeliverableProtocol(agentKey, runNumber, deps.safePathWithin(deps.getSess
 	});
 	let abandoned = false;
 	const abortPromise = new Promise<{ error: string }>(resolve => {
-		state.comsAbort = () => { sent.cancelDelivery?.(); abandoned = true; resolve({ error: "abandoned" }); };
+		state.comsAbort = () => {
+			if (abandoned) return;
+			abandoned = true;
+			try { sent.cancelDelivery?.(); } catch { /* The peer may still run. */ }
+			resolve({ error: "abandoned" });
+		};
 	});
-	const outcome = await Promise.race([entry.promise, abortPromise, timeoutPromise]);
-	state.comsAbort = undefined;
-	if (entry.timer) {
-		try { clearTimeout(entry.timer); } catch {}
+	const cancel = state.comsAbort!;
+	signal?.addEventListener("abort", cancel, { once: true });
+	if (signal?.aborted) cancel(); // cancelled while waiting for the send acknowledgement
+	const outcome = await Promise.race([entry.promise, abortPromise, timeoutPromise]).finally(() => {
+		signal?.removeEventListener("abort", cancel);
+		state.comsAbort = undefined;
+		if (entry.timer) clearTimeout(entry.timer);
 		entry.timer = null;
-	}
+	});
 	if (abandoned || outcome.error === "timeout") {
 		deps.retainPendingWriter?.(state.def.name, entry.promise);
 	} else {

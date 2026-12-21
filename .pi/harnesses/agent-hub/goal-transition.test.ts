@@ -159,4 +159,3 @@ test("carried rows are bounded by the ledger, not by a separate cap: 257 proven 
 	assert.equal(parseGoalTransition({ ...big, carried: ["NOT-A-ROW"] }), null, "a carried id must be a row of the ledger");
 	assert.equal(parseGoalTransition({ ...big, carried: ["G-1", "G-1"] }), null, "no duplicates");
 });
-

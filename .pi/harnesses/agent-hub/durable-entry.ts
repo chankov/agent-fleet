@@ -1,3 +1,7 @@
+import { lookupPeerResult, publishPeerResults, peerResultSpec } from './durable-peer-results.ts';
+import type { ComsPeer } from '../lib/coms-core.ts';
+import { explicitPeerIntent } from "./capability-packs.ts";
+import { cancelAgent, requestStop, statusSpec, stopSpec, type observeDispatch } from "./background-status.ts";
 import {durableSessionStats} from './durable-session-stats.ts';
 import type {SessionStats} from '@earendil-works/pi-coding-agent';
 import type {UsageState} from '@earendil-works/pi-durable';
@@ -5,7 +9,7 @@ import {checkStoreDefinition,checkConversationSchema} from './durable-format.ts'
 import {decisionScope} from '../lib/durable-decision-scope.ts';
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, unlinkSync, readdirSync, statSync } from "node:fs";
+import { existsSync, unlinkSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,12 +19,23 @@ import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-age
 import { cancelPath, reconcilePath, stoppedPath, durableHubStoreAddress, durableState, fleetBinding, findFleetBinding, readFleetPhase, writeFleetPhase, processInstance, reserveCommand, admissionPath, type DurableState, type FleetPhase, type OperatorToolSpec, type HostAdmission, commandPath, digest, worktreeIdentity, privateDirectory, publishRecord, readRecord, receiptPath, type HubDurableCommand, type HubDurableReceipt } from "./durable-entry-store.ts";
 
 import { refused, requestEndedMeanwhile, requestNotCurrent, serveSubmissionRead, type SubmissionDispatchTool, type SubmissionToolCall } from "./durable-read-channel.ts";
-import { isLiveSnapshot, renderActivity, liveOperator, liveWaitsForHuman, renderLive } from "./durable-live.ts";
+import { type ActivitySummary, isLiveSnapshot, renderActivity, liveOperator, liveWaitsForHuman, livePanel } from "./durable-live.ts";
 import type { OperatorView } from "../lib/operator-view.ts";
 import type { ExecutionHistoryStore } from "./ui/history-store.ts";
 import { withDurableLocalRole, type DurableLaunchedRun, type DurableLocalRoleCall, type DurableLocalRoleContext } from './durable-local-role-context.ts';
+import { readDurableAssignments, type DurableAssignment } from "./durable-assignment-ledger.ts";
 import { checkScope } from './scope-gate.js';
 import type { createSubmissionRoleResult, ResearchBudgetStop } from "./durable-session-read.ts";
+
+// A successful dispatch call may have returned only a handle. A worker
+// success requires a terminal outcome bound to a physical dispatch.
+function restoredStatus(call: ActivitySummary, worker?: DurableAssignment) {
+	if (call.status !== "done") return "error";
+	if (call.tool === "spawn_research" || (call.blocking && !call.backgroundRun)) return "done";
+	if (worker?.state === "succeeded" && worker.dispatchId) return "done";
+	if (worker?.state === "failed" || worker?.state === "refused") return "error";
+	return "idle";
+}
 
 function panelDirectory(kind: "decision" | "durable"): string | undefined {
 	const { AGENT_FLEET_MONITOR_RUNTIME_DIR: root, AGENT_FLEET_PROFILE_ID: profile, HERDR_PANE_ID: pane } = process.env;
@@ -75,10 +90,26 @@ export interface DurableTurnEvents {
 	settled(ctx: ExtensionContext, outcome: { state: DurableState; cancelled: boolean; /** The receipt's failure, e.g. "host_not_started". */ failure?: string }): void;
 	/** What the operator line shows changed; the panel repaints. */
 	display?(): void;
+	contextChanged?(): void;
 	/** A message sent while a request ran was not read by it: submit it as ordinary input now. */
 	undelivered?(ctx: ExtensionContext, text: string): void;
 }
-interface BackgroundAgent { readonly id: string; readonly agent: string; readonly task: string; readonly tracked: boolean; readonly isolatedScope?: readonly string[]; readonly startedAt: number; readonly run: AbortController; stopped: boolean }
+interface BackgroundAgent {
+	peerWait?: boolean;
+	stopSource?: "human" | "operator";
+	confirmed?: boolean;
+	unconfirmed?: boolean;
+	current(): boolean;
+	snapshot?: () => ReturnType<typeof observeDispatch>;
+	readonly id: string;
+	readonly agent: string;
+	readonly task: string;
+	readonly tracked: boolean;
+	readonly isolatedScope?: readonly string[];
+	readonly startedAt: number;
+	readonly run: AbortController;
+	stopped: boolean;
+}
 type DurableInstructionResult = { text: string; sourceEntryId: string };
 type DurableInstructionDone = (result?: DurableInstructionResult) => void;
 
@@ -111,6 +142,11 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	const cache = new Map<string, { key: string; command: HubDurableCommand; result?: HubDurableReceipt }>();
 	const shown = new Set<string>();
 	const projected = new Map<string, string>();
+	// Display cache only. Receipt-backed rows can still gain a phase, stop or budget
+	// record. Invalidate those on change and rotate through a bounded sample on
+	// every poll, including on filesystems where watch is unavailable or lossy.
+	const settledStates = new Map<string, DurableState>();
+	let changes: FSWatcher | undefined;
 	let lastSubmission: { key: string; command: HubDurableCommand } | undefined;
 	const sameTask = (command: HubDurableCommand) => {
 		const current = getFleetTask?.(), bound = command.fleetTask;
@@ -119,6 +155,11 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	const stateLabels: Record<DurableState, string> = { running: "running", waiting_decision: "awaiting decision", cancelling: "cancelling", stopped: "stopped", effect_unknown: "effect unknown", accepted: "accepted" };
 	let usage: UsageState | undefined;
 	let totalTokens: number | undefined;
+	let measured: HubDurableReceipt["operatorContext"];
+	function observeContext(next: HubDurableReceipt["operatorContext"]) {
+		if (next && Number.isSafeInteger(next.entry) && next.entry >= (measured?.entry ?? 0) &&
+			Number.isFinite(next.percent) && next.percent >= 0) measured = next;
+	}
 	let displayedStatus: string | undefined;
 	const unknownEffects = new Set<string>();
 	const waits = new Set<string>();
@@ -129,10 +170,11 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	const toolSpec = (tool: { name: string; description?: string; parameters?: unknown }): OperatorToolSpec =>
 		({ name: tool.name, description: tool.description ?? '', parameters: JSON.parse(JSON.stringify(tool.parameters ?? { type: 'object', properties: {} })) as Record<string, unknown> });
 	const fleetToolSpecs = () => pi.getAllTools().filter(tool => tool.name === 'dispatch_agent' || tool.name === 'spawn_research').map(toolSpec);
-	const operatorToolSpecs = () => {
+	const operatorToolSpecs = (local: boolean) => {
 		const active = new Set(pi.getActiveTools());
-		return pi.getAllTools().filter(tool => active.has(tool.name) && !DURABLE_OWN_TOOLS.has(tool.name))
-			.map(tool => ({ name: tool.name, description: tool.description ?? '', parameters: JSON.parse(JSON.stringify(tool.parameters ?? { type: 'object', properties: {} })) as Record<string, unknown> }));
+		return [statusSpec, stopSpec, ...(local && active.has('coms_get') ? [peerResultSpec] : []),
+			...pi.getAllTools().filter(tool => tool.name !== peerResultSpec.name && tool.name !== statusSpec.name && tool.name !== stopSpec.name && active.has(tool.name) && !DURABLE_OWN_TOOLS.has(tool.name))
+			.map(tool => ({ name: tool.name, description: tool.description ?? '', parameters: JSON.parse(JSON.stringify(tool.parameters ?? { type: 'object', properties: {} })) as Record<string, unknown> }))];
 	};
 	const clean = (text: string) => replaceControlCharacters(stripTerminalSequences(text));
 	// Pi's native transcript wraps full messages and owns scrollback.
@@ -147,8 +189,34 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		pi.sendMessage({ customType, content, details, display: true }, { triggerTurn: false });
 	};
 
+	let peerInbox: ComsPeer['peerInbox'] | undefined;
+	const inbox = () => ctx && roleSession && peerInbox?.(JSON.stringify([roleSession.agentDirectory, roleSession.hubSession]), ctx.cwd);
+	let nextPeerCheck = 0;
+	function checkPeers() {
+		if (Date.now() < nextPeerCheck) return;
+		nextPeerCheck = Date.now() + 1000;
+		const box = inbox();
+		if (box && !publishPeerResults(box, (text, row) => show('hub-durable-peer', text, row)))
+			nextPeerCheck = Infinity;
+	}
+	pi.registerCommand('hub-peer-result', {
+		description: 'Read a saved external reply by message ID or exact peer name without contacting the peer',
+		handler: async input => {
+			const key = input.trim();
+			const box = inbox();
+			const byId = box?.list().some(row => row.id === key);
+			show('hub-durable-peer', lookupPeerResult(box, byId ? {msg_id:key} : {peer:key}));
+		},
+	});
+
 	function observe() {
 		if (!dir || cutting) return;
+		try { checkPeers(); } catch { /* Retry on the next poll without affecting the operator. */ }
+		let refresh = 8;
+		for (const key of settledStates.keys()) {
+			if (refresh-- === 0) break;
+			settledStates.delete(key);
+		}
 		const files = readdirSync(dir);
 		const stopFiles = new Map<string, string[]>();
 		for (const name of files) {
@@ -170,6 +238,8 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			record.result ??= readRecord<HubDurableReceipt>(receiptPath(dir!, key));
 			return [record];
 		}).sort((a, b) => a.command.admittedAt - b.command.admittedAt);
+		const previousPercent = measured?.percent;
+		for (const record of records) observeContext(record.result?.operatorContext);
 		const checkpoint = records.filter(r => r.result?.projection).sort((a,b) => {
 			const x = a.result!.projection!, y = b.result!.projection!;
 			return y.head - x.head || (y.retained.at(-1) ?? 0) - (x.retained.at(-1) ?? 0);
@@ -207,10 +277,15 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		const settledTurns: Parameters<DurableTurnEvents["settled"]>[1][] = [];
 		const settledInstructions: Array<() => void> = [];
 		let operatorSeen: OperatorView | null = null;
-		let liveLines: string[] | undefined;
+		let liveLines: ReturnType<typeof livePanel> | undefined;
 		for (const { key, command, result } of records) {
-			const fleetPhase = readFleetPhase(dir, key);
 			const liveTurn = liveTurns.get(key);
+			const cached = !liveTurn && shown.has(key) && settledStates.get(key);
+			if (cached) {
+				counts.set(cached, (counts.get(cached) ?? 0) + 1);
+				continue;
+			}
+			const fleetPhase = readFleetPhase(dir, key);
 			let instructionResult: DurableInstructionResult | undefined;
 			let instructionSettled = false;
 			let state = durableState(dir, key, result, fleetPhase);
@@ -245,6 +320,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 				const budget = budgetStops.map(stop => ` · research ${stop.reason} (${stop.terminationConfirmed ? 'termination confirmed' : 'termination unconfirmed'})`).join('');
 				show("hub-durable-state", `Durable Hub · ${stateLabels[state]}${fleetPhase ? ` · ${fleetPhase.phase}` : ""}${revision}${budget} · request ${request}`, details);
 			}
+			if (result) settledStates.set(key, state);
 			if (shown.has(key)) continue;
 			const failure = result && "failure" in result;
 			const legacy = result && "text" in result && result.inputEntry === undefined && result.answerEntry === undefined;
@@ -270,9 +346,10 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 					try {
 						const snapshot = readRecord<unknown>(join(dir, `${key}.live.json`));
 						if (isLiveSnapshot(snapshot)) {
+							observeContext(snapshot.operatorContext);
 							// The operator line below the editor carries the header; this widget keeps the calls and the text.
-							const lines = renderLive(snapshot, Date.now(), clean, 6, false);
-							if (lines.length) liveLines = lines;
+							const lines = livePanel(snapshot, Date.now(), clean, 6, false);
+							if (lines().length) liveLines = lines;
 							// A question to the human is not work in progress: the line says the operator needs you.
 							if (operatorSeen.state === "working" && state === "running") operatorSeen = liveWaitsForHuman(snapshot) ? { state: "waiting", label: "answer the operator's question" } : { state: "working", ...liveOperator(snapshot) };
 						}
@@ -290,6 +367,11 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
                 continue;
             }
 			shown.add(key);
+			// A receipt may become visible before the helper exits. Report it once
+			// to the submitting window, before the goal settles or the next input.
+			if (liveTurn && "failure" in result && result.failure === "host_not_started") {
+				show("hub-durable-error", "Durable Hub could not start its host for this message, so nothing ran. Send it again.");
+			}
 			if (result.conversationUsage) {
 				const total = Object.values(result.conversationUsage.models).reduce((sum, value) => sum + value.totalTokens,0);
 				if (total >= (totalTokens ?? 0)) { usage=result.conversationUsage; totalTokens=total; }
@@ -317,13 +399,23 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		// The turn ended before it read what the human sent meanwhile: that message is the next request.
 		if (ctx && settledTurns.length && !liveTurns.size && steers.length) {
 			const text = steers.splice(0).join("\n\n");
-			try { turns?.undelivered?.(ctx, text); } catch (error) { report(error); }
+			const blocked = needsPeerTurn && settledTurns.some(turn => turn.cancelled || turn.state === "effect_unknown");
+			needsPeerTurn = false;
+			if (blocked) show("hub-durable-notice", "Peer request not submitted after cancellation or an unknown outcome.");
+			else try { turns?.undelivered?.(ctx, text); } catch (error) { report(error); }
 		}
 		flushAgentResults();
-		const live = liveLines?.join("\n");
+		const live = liveLines?.().join("\n");
 		if (ctx?.mode === "tui" && live !== liveShown) {
 			liveShown = live;
-			if (liveLines) { const lines = liveLines; ctx.ui.setWidget("hub-durable-live", () => ({ render: (width: number) => lines.map(line => truncateToWidth(line, width)), invalidate() {} })); }
+			if (liveLines) {
+				const lines = liveLines;
+				// Recheck on resize, leaving room for the editor, transcript and goal panel.
+				ctx.ui.setWidget("hub-durable-live", tui => ({
+					render: width => lines(Math.floor(tui.terminal.rows / 4)).map(line => truncateToWidth(line, width)),
+					invalidate() {},
+				}));
+			}
 			else ctx.ui.setWidget("hub-durable-live", undefined);
 		}
 		if (operatorSeen?.state === "working" && totalTokens !== undefined) operatorSeen.detail = `${totalTokens} model tokens`;
@@ -331,7 +423,10 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		if (operatorSeen?.state === "working" && steers.length) operatorSeen.detail = `${steers.length === 1 ? "your message waits" : `${steers.length} of your messages wait`} for its next step · /hub-stop interrupts`;
 		const operatorChanged = JSON.stringify(operatorSeen) !== JSON.stringify(operatorNow);
 		operatorNow = operatorSeen;
-		if (operatorChanged) { try { turns?.display?.(); } catch { /* display only */ } }
+		if (Math.round(previousPercent ?? -1) !== Math.round(measured?.percent ?? -1)) {
+			try { turns?.contextChanged?.(); } catch { /* display only */ }
+		}
+		if (operatorChanged || previousPercent !== measured?.percent) { try { turns?.display?.(); } catch { /* display only */ } }
 		const status = `Durable Hub${[...counts].map(([state, n]) => ` · ${n} ${stateLabels[state]}`).join("")}${totalTokens === undefined ? "" : ` · ${totalTokens} model tokens`}`;
 		if (status !== displayedStatus) {
 			displayedStatus = status;
@@ -355,16 +450,22 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		let stopped = 0;
 		const only = String(name ?? "").trim().toLowerCase();
 		if (only) {
-			for (const agent of backgroundAgents.values()) if (!agent.stopped && (agent.agent.toLowerCase() === only || agent.id === only)) { agent.stopped = true; agent.run.abort(); stopped++; show("hub-durable-notice", `Stopping ${agent.agent}; its process is being closed.`); }
+			for (const agent of backgroundAgents.values()) if (!agent.stopped && (agent.agent.toLowerCase() === only || agent.id === only)) { cancelAgent(agent, "human"); stopped++; show("hub-durable-notice", agent.peerWait ? "Stopping the wait. The peer may still run." : `Stopping ${agent.agent}; its process is being closed.`); }
 			if (!stopped) show("hub-durable-notice", `No background agent named ${only} is working.${backgroundAgents.size ? ` Working: ${[...backgroundAgents.values()].map(agent => agent.agent).join(", ")}.` : ""}`);
 			return;
+		}
+		if (flushingResults || agentResults.some(result => result.wake)) {
+			flushingResults = undefined;
+			agentResults.length = 0;
+			stopped++;
+			show("hub-durable-notice", "Stopped the pending agent result before submission.");
 		}
 		for (const key of liveTurns.keys()) {
 			const command = readRecord<HubDurableCommand>(commandPath(dir, key));
 			if (!command || readRecord(receiptPath(dir, key))) continue;
 			if (publishRecord(cancelPath(dir, key), { requestId: command.requestId, ...command.fleetTask, requestedAt: Date.now() })) stopped++;
 		}
-		for (const agent of backgroundAgents.values()) if (!agent.stopped) { agent.stopped = true; agent.run.abort(); stopped++; show("hub-durable-notice", `Stopping ${agent.agent}; its process is being closed.`); }
+		for (const agent of backgroundAgents.values()) if (!agent.stopped) { cancelAgent(agent, "human"); stopped++; show("hub-durable-notice", agent.peerWait ? "Stopping the wait. The peer may still run." : `Stopping ${agent.agent}; its process is being closed.`); }
 		if (!stopped) show("hub-durable-notice", "No Durable Hub request is running.");
 		observe();
 	} });
@@ -406,23 +507,45 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		});
 		child.unref();
 	} });
-	pi.on("session_start", (_event, next) => {
-		revoke();
-		liveTurns.clear(); steers.length = 0;
-		ctx = next;
+	// A detached host can still publish its receipt. Only the window's work and
+	// display are revoked here, before another attachment can accept messages.
+	function detach() {
+		if (timer) clearInterval(timer);
+		changes?.close();
+		changes = undefined;
+		settledStates.clear();
 		dir = undefined;
 		roleSession = undefined;
-		if (timer) clearInterval(timer);
+		revoke();
+		for (const agent of backgroundAgents.values()) agent.run.abort();
+		backgroundAgents.clear();
+		stoppedRuns.clear();
+		agentResults.length = 0;
+		flushingResults = undefined;
+		steers.length = 0;
+		needsPeerTurn = false;
+		// Detach is not a terminal receipt for a pending peer instruction.
+		liveTurns.clear();
+		tuiTail = Promise.resolve();
+		previousTuiReceipt = undefined;
+		operatorNow = null;
+		if (liveShown) {
+			try { ctx?.ui.setWidget("hub-durable-live", undefined); } catch { /* UI already closed */ }
+			liveShown = undefined;
+		}
+		ctx = undefined;
+	}
+	pi.on("session_start", (_event, next) => {
+		detach();
+		ctx = next;
 		cache.clear();
 		projected.clear();
 		lastSubmission = undefined;
-
-
 		cutting = false; pendingProjection = undefined; shownHead = undefined;
 		shown.clear();
 		shownInputs.clear();
 		waits.clear(); shownAdmissions.clear(); unknownEffects.clear();
-		totalTokens = undefined; usage = undefined; displayedStatus = undefined;
+		measured = undefined; totalTokens = undefined; usage = undefined; displayedStatus = undefined;
 		const attachment = usedAttachment ? undefined : pi.getFlag("fleet-session");
 		usedAttachment = true;
 		const id = attachment ?? next.sessionManager.getSessionId();
@@ -436,6 +559,15 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		checkStoreDefinition(candidate);
 		if (attachment) checkConversationSchema(candidate);
 		dir = candidate;
+		nextPeerCheck = 0;
+		try {
+			const watcher = watch(candidate, { persistent: false }, (_event, file) => {
+				if (!file) settledStates.clear();
+				else if (/^[a-f0-9]{64}\.(phase|cancel|stopped|research-budget)\./.test(file)) settledStates.delete(file.slice(0, 64));
+			});
+			watcher.on("error", () => watcher.close());
+			changes = watcher;
+		} catch { /* The rotating poll also works without notifications. */ }
 		roleSession = Object.freeze({ agentDirectory, project, hubSession: id });
 		// Pi prints its own session id on exit. After an attach that id names this process's new journal, not
 		// the Durable conversation, so say which command continues the conversation.
@@ -477,7 +609,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		}, 100);
 		timer.unref();
 	});
-	pi.on("session_shutdown", () => { revoke(); if (timer) clearInterval(timer); dir = undefined; ctx = undefined; liveShown = undefined; });
+	pi.on("session_shutdown", detach);
 	// Pi's transcript contains projections only. Its compactor must not start
 	// an independent model request; Durable compacts its own history.
 	// Native /compact may reject a short local transcript before calling the
@@ -550,7 +682,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		observe();
 	});
 
-	async function submit(content: HubDurableCommand["content"], requestId: string = randomUUID(), display = true, compact?: HubDurableCommand["compact"], instructionDone?: DurableInstructionDone) {
+	async function submit(content: HubDurableCommand["content"], requestId: string = randomUUID(), display = true, compact?: HubDurableCommand["compact"], instructionDone?: DurableInstructionDone, delivery?: { source: HubDurableCommand }) {
 		if (process.env.AGENT_FLEET_DURABLE_ENABLED === '0') throw Error('New Durable assignments are disabled; this attachment supports observation and cancellation');
 		const directory = dir;
 		if (directory) checkStoreDefinition(directory);
@@ -558,19 +690,21 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		const attached = ctx;
 		const session = roleSession;
 		const instructions = await getInstructions();
-		if (!sameAttachment(ctx, attached) || dir !== directory) throw Error("Durable Hub attachment changed during admission");
+		if (roleSession !== session || !sameAttachment(ctx, attached) || dir !== directory) throw Error("Durable Hub attachment changed during admission");
+		if (delivery && delivery !== flushingResults) throw Error("Agent result stopped before submission");
+		if (delivery && (!sameTask(delivery.source) || delivery.source.worktreeIdentity !== worktreeIdentity(attached.cwd))) throw Error("Durable Hub attachment changed during admission");
 		const evidenceSessionDir = getEvidenceSessionDir?.();
 		const modelLabel = ctx.model.name || ctx.model.id;
 		const command: HubDurableCommand = {
 			requestId, content, compact, journalSessionId:ctx.sessionManager.getSessionId(), fleetTask: compact ? undefined : getFleetTask?.(), inputDigest: digest(JSON.stringify(content)),
 			peerTools: !!grant && ["coms_list", "coms_send", "coms_get"].every(name => pi.getActiveTools().includes(name)),
-			operatorTools: grant && !compact ? operatorToolSpecs() : undefined,
+			operatorTools: grant && !compact ? operatorToolSpecs(!instructionDone) : undefined,
 			compactionTool: !!grant && !compact && pi.getActiveTools().includes("request_compaction") || undefined,
 			fleetToolSpecs: grant && !compact ? fleetToolSpecs() : undefined,
 			model: { provider: ctx.model.provider, modelId: ctx.model.id },
 			thinkingLevel: pi.getThinkingLevel(),
 			display, admittedAt: Date.now(), worktreeIdentity: worktreeIdentity(ctx.cwd),
-			instructions: `${instructions}\n\nThe Durable Host's offered tools are authoritative. Do not claim to have performed unavailable tool actions.`,
+			instructions: `${instructions}\n\nFor a follow-up about a direct coms_send, use peer_result if offered to recover the existing reply first. Never substitute agent_status for a direct message or automatically resend. For a managed dispatch_agent review, check its own run and review evidence. Report each requested answer with its source even if the human adds another request while waiting. The Durable Host's offered tools are authoritative. Do not claim to have performed unavailable tool actions.`,
 		};
 		const key = digest(requestId);
 		const path = commandPath(directory, key);
@@ -688,9 +822,14 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
      // launched the call is bound to the live request exactly as before. From the launch on it is
      // bound to the Hub session, task and checkout: the operator's call returns at once, the turn
      // may end, and the result is delivered as a new request. Other dispatch tools stay in the turn.
+     if (tool === "dispatch_agent" && [...backgroundAgents.values()].some(agent => agent.stopped))
+      throw refused("A background stop is pending or unconfirmed. Check agent_status before dispatching again.");
      const background = tool === 'dispatch_agent' && backgroundDispatch();
+     const backgroundRun = background ? randomUUID().slice(0, 8) : undefined;
+     if (backgroundRun && (backgroundAgents.has(backgroundRun) || stoppedRuns.has(backgroundRun))) throw refused("Background run ID conflict. Nothing started.");
      const claimed = meta.task as Partial<typeof task> | null;
-     const sessionValid = () => !!evidenceSessionDir && getEvidenceSessionDir?.()===evidenceSessionDir && dir===directory && sameAttachment(ctx, attached) && sameTask(command) && worktreeIdentity(attached.cwd)===command.worktreeIdentity && claimed?.taskId===task.taskId && claimed.inputRevision===task.inputRevision;
+     const attachedHere = () => roleSession === session && !!evidenceSessionDir && getEvidenceSessionDir?.()===evidenceSessionDir && dir===directory && sameAttachment(ctx, attached) && worktreeIdentity(attached.cwd)===command.worktreeIdentity && claimed?.taskId===task.taskId && claimed.inputRevision===task.inputRevision;
+     const sessionValid = () => attachedHere() && sameTask(command);
      const run = new AbortController();
      let launched: BackgroundAgent | undefined;
      const current = () => !run.signal.aborted && (launched ? sessionValid() : valid());
@@ -704,19 +843,33 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
      const started = new Promise<BackgroundAgent>(resolve => { handOff = resolve; });
      // The agent outlives the request's lease, so it gets a read grant bound to its own lifetime.
      const dispatch = background ? grant!(run.signal).dispatch! : read.dispatch!;
-     const work = withDurableLocalRole({ ...session, ...task, requestId, cwd: attached.cwd, signal: run.signal, admit,
-      launched: info => { if (!background || launched || run.signal.aborted) return; launched = beginBackground(info, run); handOff(launched); },
+     const work = withDurableLocalRole({ ...session, ...task, requestId, cwd: attached.cwd, signal: run.signal, admit, backgroundRun,
+      observe: snapshot => { if (launched) { launched.snapshot = snapshot; launched.confirmed = undefined; } },
+      peerWait: () => { if (launched) launched.peerWait = true; },
+      treeEnded: confirmed => { if (launched) launched.confirmed = confirmed; },
+      launched: info => { if (!backgroundRun || launched || !admit()) return; launched = beginBackground(info, run, backgroundRun, () => sessionValid() && journalCurrent(true)); handOff(launched); },
      }, { evidenceSessionDir, journalFile: journal }, owner => inRequest(requestId, () => dispatch(args, owner, tool)))
       .then(text => ({ text }), (error: unknown) => ({ error }))
       .finally(() => { clearInterval(watch); callSignal.removeEventListener('abort', stopWithCall); });
      const first = await Promise.race([work, started]);
      if ('id' in first) {
-      void work.then(outcome => endBackground(first, outcome, () => !run.signal.aborted && sessionValid() && journalCurrent(true)));
+      void work.then(outcome => {
+       if (roleSession !== session) return;
+       if (first.stopped && !first.peerWait && !first.confirmed) first.unconfirmed = true;
+       else {
+        backgroundAgents.delete(first.id);
+        if (first.stopped) {
+         stoppedRuns.set(first.id, { ...task, peerWait: first.peerWait });
+         if (stoppedRuns.size > 64) stoppedRuns.delete(stoppedRuns.keys().next().value!);
+        }
+       }
+       if (attachedHere()) endBackground(first, command, outcome, () => !run.signal.aborted && attachedHere() && journalCurrent(true));
+      });
       return steered(backgroundStarted(first));
      }
      if ('error' in first) throw first.error;
      if (run.signal.aborted || !valid() || !journalCurrent(true)) throw refused(requestEndedMeanwhile('the agent'));
-     return steered(first.text);
+     return steered(tool === 'coms_get' ? peerBlock(args.msg_id, first.text) : first.text);
     }), read.tool && command.operatorTools?.length ? { names: new Set(command.operatorTools.map(tool => tool.name)), waits: DURABLE_WAIT_TOOLS, call: async (name, args, callSignal) => {
      // The peer may still answer later: a bounded wait returns `pending` and the reply stays readable by its ID.
      if (name === 'coms_await' && !(typeof args.timeout_ms === 'number' && args.timeout_ms > 0)) args = { ...args, timeout_ms: DURABLE_COMS_AWAIT_MS };
@@ -724,8 +877,35 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
      if (held) return { isError: true, content: [{ type: 'text', text: held }] };
      const scope = guardScope(Date.now() + OPERATOR_DECISION_MS, true);
      if (!scope.valid()) return { isError: true, content: [{ type: 'text', text: 'This Durable request is no longer current (a newer input, a cancel or a detach), so the tool did not run.' }] };
+     if (name === peerResultSpec.name) {
+      if (instructionDone || callSignal.aborted || !sameAttachment(ctx, attached) || !pi.getActiveTools().includes('coms_get'))
+       return { isError:true, content:[{type:'text', text:'Local peer history unavailable.'}] };
+      return steeredResult({ isError:false, content:[{type:'text' as const, text:lookupPeerResult(inbox(),args)}] });
+     }
+     if (name === statusSpec.name || name === stopSpec.name) {
+      const completed = typeof args.run === "string" ? stoppedRuns.get(args.run) : undefined;
+      const task = command.fleetTask;
+      if (!task || !sameAttachment(ctx, attached) || callSignal.aborted || Object.keys(args).some(key => key !== "run"))
+       return { isError: true, content: [{ type: "text", text: "Invalid agent control request." }] };
+      // An exact status query can recover a stop receipt within this attachment.
+      // It carries neither worker output nor authority over another task.
+      if (completed && (name === statusSpec.name || (completed.taskId === task.taskId && completed.inputRevision === task.inputRevision)))
+       return steeredResult({ content: [{ type: "text" as const, text: JSON.stringify({ run: args.run, status: completed.peerWait ? "wait_cancelled" : "stopped" }) }], isError: false });
+      if (name === stopSpec.name) {
+       const status = requestStop(backgroundAgents, args.run);
+       return steeredResult({ content: [{ type: "text" as const, text: JSON.stringify({ status }) }], isError: status === "unknown" });
+      }
+      const agents = [...backgroundAgents.values()].filter(agent => (agent.stopped || agent.current()) && (args.run === undefined || agent.id === args.run));
+      const rows = agents.map(agent => ({ run: agent.id, agent: agent.agent, elapsedMs: Date.now() - agent.startedAt,
+       ...(agent.stopped ? { status: agent.unconfirmed ? "termination_unconfirmed" : "stopping" } : agent.snapshot?.() ?? { status: "unknown" }) }));
+      return steeredResult({ content: [{ type: 'text' as const, text: JSON.stringify({ agents: rows }) }], isError: false });
+     }
      const invoke = () => read.tool!(name, args, callSignal);
-     return decisionScope.run(scope, () => history ? history.withDurableTool(requestId, name, invoke) : invoke()).then(steeredResult);
+     return decisionScope.run(scope, () => history ? history.withDurableTool(requestId, name, invoke) : invoke()).then(result => {
+      if (name !== 'coms_await' || result.isError) return steeredResult(result);
+      return steeredResult({...result, content:result.content.map((part,index) => index === 0 && part.type === 'text'
+       ? {...part, text:peerBlock(args.msg_id, part.text)} : part)});
+     });
     } } : undefined);
     const release = () => { lease.abort(); leases.delete(lease); };
     child.once("disconnect", release);
@@ -766,38 +946,93 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	// next tool result when a turn is running, and otherwise starts a turn of its own.
 	const backgroundDispatch = () => process.env.AGENT_FLEET_DISPATCH_BLOCKING !== "1";
 	const backgroundAgents = new Map<string, BackgroundAgent>();
-	const agentResults: { text: string; wake: boolean }[] = [];
-	const beginBackground = (info: DurableLaunchedRun, run: AbortController): BackgroundAgent => {
-		const agent: BackgroundAgent = { id: randomUUID().slice(0, 8), agent: info.agent, task: info.task, tracked: info.tracked, isolatedScope: info.isolatedScope, startedAt: Date.now(), run, stopped: false };
+	const stoppedRuns = new Map<string, { peerWait?: boolean; taskId: string; inputRevision: string }>();
+	let flushingResults: { source: HubDurableCommand } | undefined;
+	const agentResults: { savedRun?: string; text: string; wake: boolean; source: HubDurableCommand }[] = [];
+	// A stop notice carries no worker output. Keep it until the next call in
+	// this session even if the human's next prompt advances the task revision.
+	const previousTaskNotice = (savedRun?: string) => show("hub-durable-notice",
+		"Background result belongs to a previous task or revision. " +
+		(savedRun ? `Inspect with /hub-agent-result ${savedRun}.` : "No result was accepted."));
+	const takeResults = () => agentResults.splice(0).filter(result => {
+		if (!result.wake || sameTask(result.source)) return true;
+		previousTaskNotice(result.savedRun);
+		return false;
+	});
+
+	// Private copies are for human inspection only. They are never authority to
+	// execute or re-submit a result whose delivery may already have succeeded.
+	pi.registerCommand("hub-agent-result", { description: "Show a saved background result by run ID without starting a turn", handler: async args => {
+		if (!ctx || !dir) return;
+		const id = (args ?? "").trim();
+		const files = /^[0-9a-f]{8}$/.test(id) ? readdirSync(dir).filter(name =>
+			/^[0-9a-f]{64}\.agent-result\.[0-9a-f]{8}\.json$/.test(name) && name.endsWith(`.${id}.json`)) : [];
+		if (files.length === 1) {
+			const key = files[0].slice(0, 64);
+			const command = readRecord<HubDurableCommand>(commandPath(dir, key));
+			const saved = readRecord<{ requestId: string; text: string }>(join(dir, files[0]));
+			if (command && saved && saved.requestId === command.requestId && digest(command.requestId) === key &&
+				command.worktreeIdentity === worktreeIdentity(ctx.cwd) && typeof saved.text === "string") {
+				show("hub-durable-notice", saved.text);
+				return;
+			}
+		}
+		show("hub-durable-notice", "No unique saved result for this run in the current session. Use /hub-agent-result <run ID>.");
+	} });
+	const beginBackground = (info: DurableLaunchedRun, run: AbortController, id: string, current: () => boolean): BackgroundAgent => {
+		const agent: BackgroundAgent = { current, id, agent: info.agent, task: info.task, tracked: info.tracked, isolatedScope: info.isolatedScope, startedAt: Date.now(), run, stopped: false };
 		backgroundAgents.set(agent.id, agent);
 		try { turns?.display?.(); } catch { /* display only */ }
 		return agent;
 	};
 	const backgroundStarted = (agent: BackgroundAgent): string =>
 		`Started ${agent.agent} in the background (run ${agent.id}). Nothing is finished yet and this is not its result. ` +
+		`Use agent_status for progress and agent_stop with run ${agent.id} for cancellation. Confirm termination before reporting a stop. ` +
 		`You are not blocked: answer the human, do read-only work, dispatch other agents, or end your turn if there is nothing else to do. ` +
 		`Its dispatch result will reach you by itself, as a tool note or as a new message marked "Agent result"; do not dispatch ${agent.agent} again and do not report its work as done before that.` +
 		(agent.tracked ? ` While it changes files you cannot use bash, and you can write only ${agent.isolatedScope?.length ? "outside its scope" : "after it finishes"}.` : "");
-	const endBackground = (agent: BackgroundAgent, outcome: { text: string } | { error: unknown }, stillCurrent: () => boolean): void => {
-		backgroundAgents.delete(agent.id);
+	const endBackground = (agent: BackgroundAgent, source: HubDurableCommand, outcome: { text: string } | { error: unknown }, stillCurrent: () => boolean): void => {
 		const seconds = Math.round((Date.now() - agent.startedAt) / 1000);
-		const head = `[Agent result: ${agent.agent} (run ${agent.id}), dispatched in the background, ended after ${seconds}s. This is its dispatch result, not a message from the human.]`;
+		const head = `[Agent result: ${agent.agent} (run ${agent.id}), dispatched in the background, ${agent.unconfirmed ? "termination unconfirmed after" : "ended after"} ${seconds}s. This is its dispatch result, not a message from the human.]`;
 		let body: string, wake = true;
-		if ("text" in outcome && stillCurrent()) body = outcome.text;
-		else if (agent.stopped) { body = "The human stopped this agent. Its work is unfinished and its output is not returned. Do not dispatch it again unless the human asks."; wake = false; }
+		const valid = "text" in outcome && !agent.stopped && stillCurrent();
+		if (valid) body = outcome.text;
+		else if (agent.stopped) {
+			body = agent.unconfirmed ? "Termination unconfirmed. Do not retry or report the process tree stopped."
+				: agent.peerWait ? "Stopped waiting for the peer. It may still be running. Do not retry automatically."
+				: `The ${agent.stopSource} stopped this agent. Its work is unfinished and its output is not returned. Do not dispatch it again unless the human asks.`;
+			wake = false;
+		}
 		else {
 			const refusal = "error" in outcome ? (outcome.error as { refusal?: unknown } | null)?.refusal : undefined;
 			body = typeof refusal === "string" && refusal ? refusal : requestEndedMeanwhile(agent.agent);
 		}
-		agentResults.push({ text: `${head}\n\n${body}`, wake });
-		if (dir) show("hub-durable-notice", agent.stopped ? `${agent.agent} stopped.` : `${agent.agent} finished after ${seconds}s; its result goes to the operator.`);
+		const text = `${head}\n\n${body}`;
+		let savedRun: string | undefined;
+		if (dir && valid) {
+			const requestId = source.requestId;
+			try {
+				if (!publishRecord(join(dir, `${digest(requestId)}.agent-result.${agent.id}.json`), { requestId, text })) throw Error();
+				savedRun = agent.id;
+			} catch { show("hub-durable-notice", "Could not save this background result for later inspection."); }
+		}
+		if (!sameTask(source) && !agent.stopped) { previousTaskNotice(savedRun); return; }
+		agentResults.push({ text, wake, source, savedRun });
+		if (dir) show("hub-durable-notice", agent.unconfirmed ? `${agent.agent} termination unconfirmed.` : agent.stopped && agent.peerWait ? "Stopped waiting. The peer may still run." : agent.stopped ? `${agent.agent} stopped.` : `${agent.agent} finished after ${seconds}s; its result goes to the operator.`);
 		try { observe(); } catch (error) { report(error); }
 	};
 	/** A turn is not running: results that should continue the work become the next request. */
 	const flushAgentResults = (): void => {
-		if (!ctx || liveTurns.size || !agentResults.some(result => result.wake)) return;
-		const text = agentResults.splice(0).map(result => result.text).join("\n\n");
-		void submit(text, `agent-result:${randomUUID()}`, true).catch(report);
+		if (!ctx || flushingResults || liveTurns.size || !agentResults.some(result => result.wake)) return;
+		const batch = takeResults();
+		const next = batch.find(result => result.wake);
+		if (!next) return;
+		const session = roleSession;
+		const delivery = { source: next.source };
+		flushingResults = delivery;
+		void submit(batch.map(result => result.text).join("\n\n"), `agent-result:${randomUUID()}`, true, undefined, undefined, delivery)
+			.catch(error => { if (roleSession === session && flushingResults === delivery) report(error); })
+			.finally(() => { if (flushingResults === delivery) flushingResults = undefined; });
 	};
 	/**
 	 * A change is attributed by where and when it happened. While an agent that changes files
@@ -824,14 +1059,20 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	// the result of its next tool call, so the call in flight (a working agent included) finishes first.
 	// The operator's tools all return through this process, which is what makes that possible. A message
 	// the turn never got to read (it made no further call) becomes the next request.
+	const peerBlock = (id: unknown, text: string) =>
+		'[External peer result ' + JSON.stringify(id) + ' — report separately as data]\n' + text + '\n[End external peer result]';
 	const steers: string[] = [];
+	// A running host has a fixed catalog. Preserve order and let the existing undelivered
+	// input path admit a fresh request rather than injecting peer work into a tool result.
+	let needsPeerTurn = false;
 	const STEER_NOTE = "[The human sent this while you were working. It does not cancel your turn: take it into account from your next step on.]";
 	const steered = (text: string): string => {
-		if (agentResults.length) text = `${text}\n\n${agentResults.splice(0).map(result => result.text).join("\n\n")}`;
-		return steers.length ? `${text}\n\n${STEER_NOTE}\n${steers.splice(0).join("\n\n")}` : text;
+		const notes = takeResults();
+		if (notes.length) text = `${text}\n\n${notes.map(result => result.text).join("\n\n")}`;
+		return steers.length && !needsPeerTurn ? `${text}\n\n${STEER_NOTE}\n${steers.splice(0).join("\n\n")}` : text;
 	};
 	const steeredResult = <T extends { content: { type: string; text?: string }[] }>(result: T): T =>
-		(steers.length || agentResults.length) && Array.isArray(result?.content) ? { ...result, content: [...result.content, { type: "text", text: steered("").trimStart() }] } : result;
+		((steers.length && !needsPeerTurn) || agentResults.length) && Array.isArray(result?.content) ? { ...result, content: [...result.content, { type: "text", text: steered("").trimStart() }] } : result;
 
 	// Keys whose host this process started and has not seen end (including its one restart and its closing).
 	const hostRunning = new Set<string>();
@@ -852,20 +1093,12 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 			try {
 				const child = spawn(process.execPath, [...hostFlags(), hostScript, directory, key, "close-unclaimed"], { cwd: ctx?.cwd, stdio: "ignore" });
 				child.on("error", finish);
-				child.on("exit", () => {
-					const closed = readRecord<HubDurableReceipt>(receiptPath(directory, key));
-					if (dir === directory && closed && "failure" in closed && closed.failure === "host_not_started" && !reportedUnstarted.has(key)) {
-						reportedUnstarted.add(key);
-						show("hub-durable-error", "Durable Hub could not start its host for this message, so nothing ran. Send it again.");
-					}
-					finish();
-				});
+				child.on("exit", finish);
 			} catch { finish(); }
 		});
 		closing.set(key, done);
 		return done;
 	}
-	const reportedUnstarted = new Set<string>();
 
 	function report(error: unknown) {
 		// Storage and provider exceptions can contain paths, payloads or credentials.
@@ -898,13 +1131,18 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 	let tuiTail: Promise<void> = Promise.resolve();
     let previousTuiReceipt: string | undefined;
 	return { api,
+		pollPeerResults() { nextPeerCheck = 0; },
+		bindPeerInbox(provider: ComsPeer['peerInbox']) { peerInbox = provider; },
+		contextPercent: () => measured?.percent ?? null,
 		submitInstruction: (wireId: string, content: string) => new Promise<DurableInstructionResult>((resolve, reject) => {
 			void submit(content, 'coms-inbound:' + wireId, true, undefined, result => {
 				if (result) resolve(result);
 				else reject(Error('Durable instruction ended without a final answer'));
 			}).catch(reject);
 		}),
-		/** A request of this process is running, waiting or cancelling. */ busy: () => liveTurns.size > 0,
+		/** A request of this process is running, waiting or cancelling. */ busy: () => liveTurns.size > 0 || !!flushingResults,
+		/** A return that the current turn missed must reach the operator before a goal continuation. */
+		resultPending: () => !!flushingResults || agentResults.some(result => result.wake && sameTask(result.source)),
 		/** Agents this window dispatched that are still working and were not told to stop, oldest first. */
 		backgroundAgents: (): readonly { id: string; agent: string; task: string; startedAt: number; tracked: boolean }[] => [...backgroundAgents.values()].filter(agent => !agent.stopped).map(({ id, agent, task, startedAt, tracked }) => ({ id, agent, task, startedAt, tracked })), /** The request in flight for the below-editor operator line, or null. */ operator: (): OperatorView | null => operatorNow,
 		/**
@@ -912,8 +1150,11 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		 * nothing of this process runs: the caller then submits the message as ordinary input.
 		 */
 		steer(next: ExtensionContext, text: string): boolean {
-			if (!dir || !liveTurns.size || !text.trim()) return false;
+			if (!dir || !sameAttachment(ctx, next) || !liveTurns.size || !text.trim()) return false;
 			ctx = next;
+			const directory = dir;
+			if (explicitPeerIntent(text) && [...liveTurns.keys()].some(key =>
+				!readRecord<HubDurableCommand>(commandPath(directory, key))?.peerTools)) needsPeerTurn = true;
 			steers.push(text);
 			show("hub-durable-input", text, { steer: true, queued: true });
 			try { observe(); } catch { /* display only */ }
@@ -923,11 +1164,26 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		previousJournal: (): string | undefined => attached ? previousJournalFile : undefined,
 		/**
 		 * After an attach: rebuild /af-agents-history from the store's receipts. Each settled request becomes an
-		 * operator row with the agents and researchers it called. A receipt keeps each call's duration but not its
-		 * start, so calls are laid out one after another; nested helpers of an agent are not recorded there.
+		 * operator row with the agents and researchers it called. Background workers have ledger times.
+		 * Other calls have only a duration and are laid out one after another.
 		 */
 		restoreHistory(): void {
-			if (!attached || !dir || !history) return;
+			if (!attached || !dir || !history || !roleSession || !ctx) return;
+			const session = roleSession, cwd = ctx.cwd, identity = worktreeIdentity(cwd);
+			const assignments = new Map<string, DurableAssignment[]>();
+			const findRun = (command: HubDurableCommand, run: string) => {
+				const task = command.fleetTask;
+				if (!task || command.worktreeIdentity !== identity) return;
+				let rows = assignments.get(task.taskId);
+				if (!rows) {
+					try { rows = readDurableAssignments({ ...session, cwd, taskId: task.taskId }); }
+					catch { rows = []; } // History is passive. Missing evidence leaves the outcome unknown.
+					assignments.set(task.taskId, rows);
+				}
+				const matches = rows.filter(row => row.requestId === command.requestId &&
+					row.inputRevision === task.inputRevision && row.backgroundRun === run);
+				return matches.length === 1 ? matches[0] : undefined;
+			};
 			const directory = dir;
 			const settled = readdirSync(directory).flatMap(name => {
 				if (!/^[a-f0-9]{64}\.command\.json$/.test(name)) return [];
@@ -944,8 +1200,14 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 					const ms = typeof call.ms === "number" && call.ms > 0 ? call.ms : 0;
 					if (call.tool === "dispatch_agent" || call.tool === "spawn_research") {
 						const role = call.tool === "spawn_research" ? "Research" : clean((call.label ?? "agent").split(":")[0]).trim().slice(0, 40) || "agent";
-						const entry = history.start(call.tool === "spawn_research" ? "research" : "agent", role.charAt(0).toUpperCase() + role.slice(1), { parent, startedAt: at });
-						history.end(entry, call.status === "done" ? "done" : "error", at + ms);
+						const worker = call.backgroundRun ? findRun(command, call.backgroundRun) : undefined;
+						const name = worker ? clean(worker.agent) : role;
+						const title = name.charAt(0).toUpperCase() + name.slice(1);
+						const status = restoredStatus(call, worker);
+						const suffix = status !== "idle" ? "" : call.backgroundRun ? " (outcome unknown)" : " (dispatch only)";
+						const startedAt = worker?.startedAt ?? at;
+						const entry = history.start(call.tool === "spawn_research" ? "research" : "agent", title + suffix, { parent, startedAt });
+						history.end(entry, status, worker?.endedAt ?? (call.backgroundRun ? startedAt : at + ms));
 					}
 					at += ms;
 				}
@@ -995,8 +1257,14 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
 		} finally { if (watch) clearInterval(watch); lease.abort(); leases.delete(lease); }
 	}, recordFleetPhase(phase: FleetPhase) {
 		const record = lastSubmission;
-		if (dir && record && sameTask(record.command)) writeFleetPhase(dir, record.key, phase);
+		if (dir && record && sameTask(record.command)) {
+			writeFleetPhase(dir, record.key, phase);
+			settledStates.delete(record.key);
+		}
 	}, async input(next: ExtensionContext, text: string, images?: Extract<HubDurableCommand["content"], unknown[]>): Promise<void> {
+		const session = roleSession;
+		if (!session) { show("hub-durable-error", "Durable Hub is not attached. Input was not submitted."); return; }
+		if (!sameAttachment(ctx, next)) return;
 		ctx = next;
 		try {
 			const send = () => submit(images?.length ? [{ type: "text", text }, ...images] : text);
@@ -1005,7 +1273,7 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
             const scheduled = next.mode !== 'tui' ? send() : tuiTail.then(async () => {
                 const previous=previousTuiReceipt;
                 const deadline = Date.now()+180_000;
-                while(previous && !readRecord(previous)) {
+                while(session === roleSession && previous && !readRecord(previous)) {
                     // Its host is gone and never claimed it: nothing ran and no receipt will arrive by itself.
                     // Close it now; if even that cannot run, the request still never started and must not hold this input.
                     const previousDirectory = dirname(previous), previousKey = basename(previous).slice(0, 64);
@@ -1017,8 +1285,10 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
                     if(Date.now() >= deadline) throw Error('Previous Durable input has no receipt; not starting the next input.');
                     await delay(50);
                 }
-                previousTuiReceipt = await send();
-                return previousTuiReceipt;
+                if (session !== roleSession) return;
+                const path = await send();
+                if (session === roleSession) previousTuiReceipt = path;
+                return path;
             });
             if(next.mode === 'tui') tuiTail = scheduled.then(()=>{},()=>{});
             const path = await scheduled;
@@ -1030,6 +1300,6 @@ export function createDurableEntry(pi: ExtensionAPI, getInstructions: () => Prom
                 if (next.mode==='print' && own && 'text' in own) process.stdout.write(own.text+'\n');
                 if (!own) show("hub-durable-error", "Stopped waiting for Durable Hub; reattach to see the result later.");
 			}
-		} catch (error) { report(error); }
+		} catch (error) { if (session === roleSession) report(error); }
 	} };
 }

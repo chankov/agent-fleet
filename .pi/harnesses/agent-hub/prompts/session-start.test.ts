@@ -36,6 +36,7 @@ test("session-start notice remains an exact data-oriented template", () => {
 test("footer uses the injected dispatcher thinking formatter without changing its suffix", () => {
 	const footer = createSessionFooter({
 		ctx: { getContextUsage: () => ({ percent: 42 }) } as never,
+        getContextPercent: () => 77,
 		version: "v1",
 		getModel: () => "model",
 		getThinkingLevel: () => "high",
@@ -47,6 +48,7 @@ test("footer uses the injected dispatcher thinking formatter without changing it
 	});
 	const theme = { fg: (_color: string, text: string) => text } as never;
 	assert.equal(footer({}, theme, undefined).render(80)[0]?.startsWith("v1 | model (high)"), true);
+    assert.match(footer({}, theme, undefined).render(80)[0], /77%/);
 });
 
 function productionFooter(ctx: { model?: { provider: string; id: string }; getContextUsage(): { percent: number } }) {

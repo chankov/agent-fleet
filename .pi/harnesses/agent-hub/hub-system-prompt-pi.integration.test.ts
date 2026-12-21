@@ -137,4 +137,3 @@ function assertUnannouncedRunView(events: any[], run: number, diag: string) {
 	assert.deepEqual(announced, [1], `Pi ${runtimeInfo.version} announces only the human run: ${diag}`);
 	assert.ok(turnStarts.every(e => !e.hub), `Pi ${runtimeInfo.version} ctx.getSystemPrompt() still reports the base prompt for an unannounced run: ${diag}`);
 }
-
