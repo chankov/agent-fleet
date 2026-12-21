@@ -1,10 +1,7 @@
 # Agent Fleet
 
-For a separate Fleet workspace and session-scoped `--worktree` selection, see
-[the worktree targeting guide](docs/session-worktree-targeting.md).
-
 <p align="center">
-  <img src="https://raw.githubusercontent.com/chankov/agent-fleet/main/docs/assets/branding/agent-fleet-logo-dark-v2.png" alt="Agent Fleet" width="360">
+  <img src="https://raw.githubusercontent.com/chankov/agent-fleet/main/docs/assets/branding/agent-fleet-logo-dark-v2.png" alt="Agent Fleet" width="200">
 </p>
 
 [![npm](https://img.shields.io/npm/v/%40chankov%2Fagent-fleet)](https://www.npmjs.com/package/@chankov/agent-fleet)
@@ -13,9 +10,13 @@ For a separate Fleet workspace and session-scoped `--worktree` selection, see
 [![models](https://img.shields.io/badge/models-bring%20your%20own%20subscriptions%20%2B%20local-2ea44f)](#bring-your-own-subscriptions--and-your-own-gpus)
 [![desktop](https://img.shields.io/badge/Hermes-Desktop%20plugin-ff6a00)](#watch-the-fleet-from-your-desktop--the-hermes-plugin)
 
-**Operate a coding-agent *fleet* — not just one chat session.**
+**Run coding agents in parallel and keep talking to the dispatcher.** Agent Fleet runs on [Pi Durable](docs/durable-hub.md#agents-work-in-the-background). The operator can take your next request while subagents work in the background.
 
-Agent Fleet is a **multi-agent orchestration system for AI coding agents**, built pi-first: a thin dispatcher routes work to three runtime roles — `researcher`, `reviewer`, `editor` — under a Verification Contract, peers spawn as tiled [herdr](https://herdr.dev) panes, agents message each other over a shared coms plane, a **Hermes Desktop panel** shows you the whole fleet at a glance — and a library of **production-grade lifecycle skills**, attached to each assignment as **11 engineering practices**, keeps every agent disciplined.
+![A Pi reviewer and a Claude Code peer review different commits. The user asks for two more summaries, then the operator becomes free while the Pi reviewer keeps working.](docs/assets/agent-hub-parallel.gif)
+
+*Watch the status line above the reviewers. A follow-up during a turn steers the operator at its next tool result. Once it reads `operator free`, you can start another request.*
+
+The operator assigns work to three roles — `researcher`, `reviewer`, and `editor` — under a Verification Contract. Each assignment can draw on 11 engineering practices. Agents exchange messages over coms, and you can follow their progress in tiled [herdr](https://herdr.dev) panes or the **Hermes Desktop panel**.
 
 Three things make it unusual:
 
@@ -24,8 +25,6 @@ Three things make it unusual:
 3. **You can actually see it.** Tiled panes in [herdr](https://herdr.dev), a live session panel in **Hermes Desktop**, and questions relayed to your **phone** when an agent needs a human. [How ↓](#watch-the-fleet-from-your-desktop--the-hermes-plugin)
 
 > **One coding agent: pi.** Everything installs for pi and nothing else. Claude Code appears throughout this README as a **coms peer** — a real Claude pane bridged into the fleet to answer other agents' questions and run cross-model review. That is its whole role; it is not an install target. [The bridge ↓](docs/claude-code-coms-bridge.md)
-
-![A herdr workspace running Agent Fleet: the agent-hub dispatcher pane with its full command surface on the left, six specialist peers tiled on the right, each showing live coms presence](docs/assets/fleet-workspace.png)
 
 ---
 
@@ -73,6 +72,9 @@ flowchart TD
 ---
 
 ## Quick Start
+
+For a separate Fleet workspace and session-scoped `--worktree` selection, see
+[the worktree targeting guide](docs/session-worktree-targeting.md).
 
 ### Install into a repository
 
@@ -351,7 +353,9 @@ See **[native MCP setup](docs/codex-local-mcp.md)**, **[text/voice workflow](doc
 
 Every public Pi Fleet session is one `agent-hub` runtime with one **operator**: direct `read`/`bash`/`edit`/`write`, delegation to three runtime roles — `researcher`, `reviewer`, `editor` — embedded `coms`, and `damage-control-continue` guardrails. Each assignment combines practices (`planning`, `implementation`, `testing`, `security`, …) that add method and evidence, never authority. The operator decides when to delegate: distinct research questions run in parallel, non-trivial changes get an independent review, `poll_panel` asks the model panel for independent opinions on a decision, `debate_panel` cross-examines a decision across that panel for 2–5 rounds (no judge; the operator decides), and editors can run in parallel on disjoint scopes under the OS write sandbox (`parallel: true`), with a dependent assignment queued behind them (`after: [...]`). Every delegate reads a shared task brief. The `release` practice prepares a release; publishing needs separate explicit permission. The former delegate-only orchestrator work mode was removed; see [MIGRATION](docs/MIGRATION-agent-fleet.md).
 
-![The agent-hub dispatcher fanning one request out to six peers over coms and awaiting each reply, with every peer's presence dashboard beside it](docs/assets/agent-hub-dispatch.png)
+The operator starts a Pi reviewer with `dispatch_agent` and sends a second assignment to Claude Code with `coms_send`. The footer tracks the subagent and the peer separately.
+
+![Agent Hub dispatching a commit review with one running reviewer and one active Claude Code peer](docs/assets/agent-hub-dispatch.png)
 
 What makes it different is what it **doesn't** put in front of the dispatcher LLM. Multi-agent setups usually drown the orchestrator: every subagent's output, every research dump flows back into one context window until it compacts and forgets. `agent-hub` is built the other way around:
 
@@ -364,7 +368,9 @@ What makes it different is what it **doesn't** put in front of the dispatcher LL
 - **`/af-audit` explains recorded delays and refusals.** Its `executionTrace` correlates root/native tool requests, policy decisions, human waits and results, with overlapping time counted once. New trace rows contain metadata and hashed identifiers, excluding command, path, question, answer and output text. Missing, interrupted or truncated coverage remains explicit. See [execution tracing](docs/ARCHITECTURE.md#execution-tracing-and-baseline-policy-classification) for storage and limits.
 - **Specialists run `--no-extensions`.** Managed children receive replacement prompts with their role, practices, policy, and skill paths instead of inherited global skills/context; research helpers additionally run `--no-skills` and `--no-context-files`.
 
-![agent-hub's dashboard view: specialists and read-only research helpers running in parallel, each with its own model, spend and status](docs/assets/agent-hub-dashboard.png)
+In the [opening demo](#agent-fleet), Claude Code reports on commits 5 and 6. The operator adds its own summary of commits 9 and 10 and returns to the prompt while the Pi reviewer is still working on commits 3 and 4.
+
+![Operator Result with separate summaries from Claude Code and the operator. The footer shows operator free and one running reviewer.](docs/assets/agent-hub-result.png)
 
 ```bash
 just fleet                                      # operator with the three roles and every practice
