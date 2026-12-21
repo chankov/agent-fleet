@@ -227,7 +227,9 @@ test("a writable dispatch observes the worktree once before and once after the r
  assert.match(source, /tracking\.snapshot = prepared\.beforeSnapshot \?\?/);
  assert.match(evidence, /compilerInspectedRevision = observation && !observation\.skipped && observation\.snapshot \? snapshotRevision\(observation\.snapshot\)/);
  assert.match(evidence, /repositoryAfterRevision = isSourceReview \|\| p\.revisionScopes\.length \? revisionOf\(cwd, p\.revisionScopes\) : compilerRan \? worktreeRevision\(cwd, \[\], p\.scopeGlobs\) : compilerInspectedRevision/, "reviews re-observe before approval; editors share the existing root snapshot unless the compiler ran");
- assert.match(prepare, /const basisFor=\(snapshot:any\):string\[\]=>snapshot\?\.nested\?nestedRevisionScopes\(/, "the basis is read off the dispatch's own snapshot, so a root repository costs no extra git call");
+ assert.match(prepare, /if\s*\(snapshot\?\.nested\)\s*return nestedRevisionScopes\(/, "nested scopes use the snapshot's repository detection");
+ assert.match(prepare, /revisionBasis\s*=\s*basisFor\(beforeSnapshot\)/, "the basis comes from the dispatch snapshot");
+ assert.match(prepare, /revisionFor\(beforeSnapshot,\s*revisionBasis\)/, "the revision reuses that snapshot and basis");
  assert.match(evidence, /const afterRevision = p\.privateConfig \? privateConfigRevision\(cwd, repositoryAfterRevision, p\.privateConfig\) : repositoryAfterRevision/, "old modes retain the repository observation unchanged");
 });
 
