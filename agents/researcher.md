@@ -12,7 +12,7 @@ models:
   - ollama/nemotron-3-ultra:cloud
   - ollama/glm-5.2:cloud
   - ollama/minimax-m3:cloud
-  - omlx/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0
+  - omlx/Qwen4-35B-A3B-4bit
 thinking: medium
 ---
 

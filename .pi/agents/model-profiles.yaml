@@ -10,7 +10,7 @@ mix-max:
 local-workers:
   version: 2
   defaults:
-    model: &qwenWorkers omlx/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0
+    model: &qwenWorkers omlx/Qwen4-35B-A3B-4bit
     thinking: off
   allowed-models:
     - *qwenWorkers
@@ -43,40 +43,40 @@ local-workers:
       model: *qwenWorkers
       integrator: true
 
-# Single-model local profile. Every role and service uses omlx/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0.
+# Single-model local profile. Every role and service uses omlx/Qwen4-35B-A3B-4bit.
 local-full:
   version: 2
   defaults:
-    model: &qwen36 omlx/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0
+    model: &qwenFull omlx/Qwen4-35B-A3B-4bit
     thinking: off
   allowed-models:
-    - *qwen36
+    - *qwenFull
   fallback: none
   routing: native
-  dispatcher: *qwen36
+  dispatcher: *qwenFull
   agents:
-    editor: *qwen36
-    researcher: *qwen36
-    reviewer: *qwen36
+    editor: *qwenFull
+    researcher: *qwenFull
+    reviewer: *qwenFull
   subagents:
     editor:
-      recon: *qwen36
-      verifier: *qwen36
+      recon: *qwenFull
+      verifier: *qwenFull
     reviewer:
-      preflight: *qwen36
-      quality: *qwen36
-      perf: *qwen36
-      docs: *qwen36
-      feasibility: *qwen36
-      deps: *qwen36
+      preflight: *qwenFull
+      quality: *qwenFull
+      perf: *qwenFull
+      docs: *qwenFull
+      feasibility: *qwenFull
+      deps: *qwenFull
   services:
-    watchdog: *qwen36
-    return-extractor: *qwen36
+    watchdog: *qwenFull
+    return-extractor: *qwenFull
   panel:
     - name: qwen-a
-      model: *qwen36
+      model: *qwenFull
     - name: qwen-b
-      model: *qwen36
+      model: *qwenFull
     - name: qwen-integrator
-      model: *qwen36
+      model: *qwenFull
       integrator: true

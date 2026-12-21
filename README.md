@@ -226,7 +226,7 @@ Versioned with [semver](https://semver.org) — [CHANGELOG.md](CHANGELOG.md) · 
 | **Anthropic API** | `anthropic/claude-sonnet-5-5`, `anthropic/claude-haiku-5-5` | Common override for the `editor` / `reviewer` roles |
 | **Claude subscription** | a real **Claude Code pane**, bridged in as a first-class coms peer | a read-only `reviewer` peer — cross-model review |
 | **Ollama — cloud *or* local** | `ollama/glm-5.2:cloud`, `ollama/minimax-m3:cloud`, or a model on your own box | Overflow capacity and cost control |
-| **Anything else pi can address** | local MLX / llama.cpp / LM Studio weights; bundled `local-full` and `local-workers` use `omlx/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0` |
+| **Anything else pi can address** | local MLX / llama.cpp / LM Studio weights; bundled `local-full` and `local-workers` use `omlx/Qwen4-35B-A3B-4bit` |
 
 Two consequences worth spelling out:
 

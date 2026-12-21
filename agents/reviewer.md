@@ -12,7 +12,7 @@ models:
   - ollama/kimi-k2.7-code:cloud
   - ollama/glm-5.2:cloud
   - ollama/minimax-m3:cloud
-  - omlx/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0
+  - omlx/Qwen4-35B-A3B-4bit
   - xai/grok-4.7
 thinking: medium
 # Per-practice defaults kept from the retired personas (D9)

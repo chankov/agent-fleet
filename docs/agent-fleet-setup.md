@@ -1142,24 +1142,24 @@ profile declares the whole execution model set independently of
 local-full:
   version: 2
   defaults:
-    model: &qwen36 omlx/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0
+    model: &qwenFull omlx/Qwen4-35B-A3B-4bit
     thinking: off
   allowed-models:
-    - *qwen36
+    - *qwenFull
   fallback: none
   routing: native
-  dispatcher: *qwen36
+  dispatcher: *qwenFull
   agents:
-    # editor, researcher and reviewer use *qwen36 (see .pi/agents/model-profiles.yaml).
+    # editor, researcher and reviewer use *qwenFull (see .pi/agents/model-profiles.yaml).
   subagents:
-    # Every declared child role uses *qwen36.
+    # Every declared child role uses *qwenFull.
   services:
-    watchdog: *qwen36
-    return-extractor: *qwen36
+    watchdog: *qwenFull
+    return-extractor: *qwenFull
   panel:
-    - { name: qwen-a, model: *qwen36 }
-    - { name: qwen-b, model: *qwen36 }
-    - { name: qwen-integrator, model: *qwen36, integrator: true }
+    - { name: qwen-a, model: *qwenFull }
+    - { name: qwen-b, model: *qwenFull }
+    - { name: qwen-integrator, model: *qwenFull, integrator: true }
 ```
 
 - `defaults` supplies **every role and every declared child**, including research
@@ -1212,7 +1212,7 @@ from that session inherit its role models, thinking, panel and fallback policy.
 Separately started fleet sessions/standing peers retain their own configuration.
 The bundled `local-full` profile explicitly covers all shipped child roles and needs
 no project model overrides. Every role, service and panel entry uses the single
-`omlx/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0` model. The `local-workers` profile uses that same local
+`omlx/Qwen4-35B-A3B-4bit` model. The `local-workers` profile uses that same local
 model for agents, subagents, services and panel voices, while the live operator keeps its
 current selection; its peer allowlist refuses non-local coms models.
 The model must be registered in Pi and served by the incoai provider. Selecting a profile
