@@ -33,7 +33,7 @@ The differences are listed under [Differences for the operator](#differences-for
 
 - Linux on x64 or arm64, with `/proc`.
 - Node.js 22.19 or newer.
-- Pi and Pi Durable 1.10.0 beside the Hub runtime. `just fleet deps` installs them (or
+- Pi and Pi Durable 1.11.0 beside the Hub runtime. `just fleet deps` installs them (or
   `just fleet setup --allow-exec`); the launcher stops at its preflight until they are there.
 - A Pi agent directory outside the worktree (the default `~/.pi/agent` is) and configured Pi
   credentials. `--api-key` is refused.
@@ -340,7 +340,7 @@ prompt. Processes that are already running keep their launch configuration.
 The store is owner-private and outside the worktree. Before activation the Hub checks the store's
 format and tool versions. For an older supported SQLite schema it rehearses the migration on a
 private copy before upgrading the live database. An unsupported definition stops activation.
-Pi Durable 1.10.0 upgrades conversations to schema 3. Back up the store before opening it if
+Pi Durable 1.11.0 upgrades conversations to schema 3. Back up the store before opening it if
 you need to return to 1.7.0, which cannot read schema 3.
 
 The Hub keeps the conversation and its evidence for later attachments. In the local peer journal,
@@ -351,7 +351,7 @@ their payload, and a compact identifier and digest keep an expired message from 
 
 | File | Role |
 |---|---|
-| `.pi/agent-fleet/scripts/pi-session.ts`, `scripts/lib/hub-backend.ts` | Launch checks; starts the window through the pinned Pi 1.10.0 SDK. |
+| `.pi/agent-fleet/scripts/pi-session.ts`, `scripts/lib/hub-backend.ts` | Launch checks; starts the window through the pinned Pi 1.11.0 SDK. |
 | `.pi/harnesses/agent-hub/durable-sdk-ui.ts` | The window: a Pi session runtime with the Hub and the mandatory guards. |
 | `durable-entry.ts` | Requests, steering, `/hub-*` commands, attach and history restore, the operator line's data. |
 | `durable-entry-host.ts` | The detached host that claims and runs one request. |

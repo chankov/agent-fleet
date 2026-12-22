@@ -416,7 +416,7 @@ unchanged; how you start, stop, continue and recover a Hub changed. The full des
   `just fleet` no longer starts a Hub (coms peers and `just flow` are not affected).
 - **Node.js 22.19 or newer** (previously 18).
 - **Run `just fleet deps` once** (or `just fleet setup --allow-exec`). The Hub runtime pins Pi and
-  Pi Durable 1.10.0 in `.pi/harnesses`, and `just fleet` stops at its preflight until they are
+  Pi Durable 1.11.0 in `.pi/harnesses`, and `just fleet` stops at its preflight until they are
   installed.
 - **A `bwrap` user-namespace sandbox** for editors, reviewer shells, active checks and profiles
   requiring isolation. Without it the Hub still starts. Ordinary inspection can use read tools alone.

@@ -136,7 +136,7 @@ Bounded private snapshots support local validated evidence readback, while
 operator history, `/af-hub-report` and `/af-audit` expose metadata-only
 projections. Feedback never creates a new Pi turn. Native delivery without a
 receipt remains unknown; rare async-close errors remain a nonblocking risk.
-The native integration is tested on repo-local Pi 1.10.0, the version the Hub runtime pins; Node 18
+The native integration is tested on repo-local Pi 1.11.0, the version the Hub runtime pins; Node 18
 covers only extracted-package CLI/doctor compatibility, not the TypeScript observer or the Hub,
 which needs Node.js 22.19 or newer.
 
@@ -1568,7 +1568,7 @@ lease or socket loss and must never persist or log the token.
 
 ## Requires
 
-- Linux on x64 or arm64 with `/proc`, Node.js 22.19 or newer, and Pi plus Pi Durable 1.10.0 beside the
+- Linux on x64 or arm64 with `/proc`, Node.js 22.19 or newer, and Pi plus Pi Durable 1.11.0 beside the
   Hub runtime: run `just fleet deps` once (the launcher stops at its preflight until they are
   installed). A Pi agent directory outside the worktree and configured Pi credentials.
 - A working `bwrap` user-namespace sandbox for editors, reviewer shells, active checks and profiles
@@ -1959,7 +1959,7 @@ The Hub runs on the Durable backend only; the full description, with what change
 removed Legacy backend, is in [Durable Hub](../../../docs/durable-hub.md). In short:
 
 - **Starting.** `just fleet` opens a new Durable Hub. It needs Linux (x64 or arm64) with procfs,
-  Node.js 22.19+, Pi and Pi Durable 1.10.0 (`just fleet deps`), a persistent session and configured
+  Node.js 22.19+, Pi and Pi Durable 1.11.0 (`just fleet deps`), a persistent session and configured
   Pi credentials. Every launch Durable cannot serve stops with the reason and starts nothing else:
   another platform, `--no-session`, `--api-key`, Pi's history flags (`--continue`, `--resume`,
   `--session`, `--fork`, `--session-id`) and `--hub-backend legacy`. `--hub-backend durable` is

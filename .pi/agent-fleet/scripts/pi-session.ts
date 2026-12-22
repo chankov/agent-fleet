@@ -21,9 +21,9 @@ try{
   const sdk = (name: string) => {
    const pkg = `@earendil-works/${name}`;
    const directory = hubRequire.resolve.paths(pkg)?.map(base => join(base, pkg)).find(base => existsSync(join(base, 'package.json')));
-   if (!directory) throw Error(`Durable Hub requires ${pkg} 1.10.0 beside the Hub runtime`);
+   if (!directory) throw Error(`Durable Hub requires ${pkg} 1.11.0 beside the Hub runtime`);
    const {version} = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
-   if (version !== '1.10.0') throw Error(`Durable Hub requires ${name} 1.10.0 (found ${version})`);
+   if (version !== '1.11.0') throw Error(`Durable Hub requires ${name} 1.11.0 (found ${version})`);
    return directory;
   };
   sdk('pi-durable');

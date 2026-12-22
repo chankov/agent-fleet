@@ -204,7 +204,7 @@ node "$FLEET_CHECKOUT/bin/cli.js" doctor --workspace "$TARGET" --json
 For a tarball use its extracted CLI for `doctor` instead. Native discovery runs the
 `find` and `ls` tools of the Pi library installed in the copied harness
 (`.pi/harnesses/node_modules`), not a global Pi executable, and only for a version
-whose result shapes were checked (`file-discovery/verified-pi.js`: 1.1.0, 1.7.0 and 1.10.0).
+whose result shapes were checked (`file-discovery/verified-pi.js`: 1.1.0, 1.7.0, 1.10.0 and 1.11.0).
 With any other version native discovery is unavailable. Installed-package
 tests copy the real already-installed pinned library/dependency closure; they never
 run these network-capable provisioning commands. Without the optional library,

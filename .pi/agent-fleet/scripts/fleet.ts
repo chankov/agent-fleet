@@ -137,7 +137,7 @@ LIFECYCLE
       flags; flags apply to one run unless --save-desired persists them.
   just fleet deps
       Install Node dependencies for .pi/extensions, .pi/harnesses (including the
-      Hub's pinned Pi and Pi Durable 1.10.0), and scripts.
+      Hub's pinned Pi and Pi Durable 1.11.0), and scripts.
       Does not launch Pi, configure STT, install ffmpeg/Herdr, or pair Codex.
   just fleet fix-codex-permissions
       Repair Linux Codex release permissions and start the managed daemon if its listener is missing.

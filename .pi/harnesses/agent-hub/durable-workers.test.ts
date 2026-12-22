@@ -18,7 +18,7 @@ import { RESEARCH_SDK_CATALOG } from './durable-role-protocol.ts';
 
 const identity = (attemptId: string): RoleAttemptIdentity => ({
 	project: "agent-fleet", worktree: "/tmp/work", hubSession: "hub", taskId: "task", dispatchId: "dispatch",
-	operationId: "operation", attemptId, backend: "pi-durable-1.10.0", role: "researcher", practices: ["research"],
+	operationId: "operation", attemptId, backend: "pi-durable-1.11.0", role: "researcher", practices: ["research"],
 	catalog: ['read'], model: { provider: "fixture", modelId: "offline" }, scope: ["notes.txt"], inputRevision: 'a'.repeat(64), inputDigest: "abc",
 	resultContract: "one finding", authority: false,
 });
@@ -273,7 +273,7 @@ test("tool frames without hooks or authentication are not parity", () => {
 	const expected = { ...binding, secret: 'fixture-secret' };
 	const body: Omit<RoleToolFrame, 'mac'> = {
 		...binding, hooks: { beforeToolCall: true, afterToolCall: true }, executed: true,
-		denied: false, isError: false, text: 'SOURCE', sdk: { name: '@earendil-works/pi-agent-core', version: '1.10.0' }, modelLoop: false,
+		denied: false, isError: false, text: 'SOURCE', sdk: { name: '@earendil-works/pi-agent-core', version: '1.11.0' }, modelLoop: false,
 	};
 	const encode = (value: typeof body) => JSON.stringify({ ...value, mac: signRoleTool(expected.secret, value) });
 	assert.equal(verifyRoleToolFrame(encode(body), expected).ok, true);
@@ -360,7 +360,7 @@ test('inherited tool frames reject duplicates, stale challenges and late lines',
 	const request = { secret: 'fixture-secret', challenge: 'c', attemptId: 'attempt-1', callId: 'read-1', path: 'notes.txt', tool: 'read', arguments: { path: 'notes.txt' }, scope: ['notes.txt'] };
 	const body: Omit<RoleToolFrame, 'mac'> = {
 		...request, pid: 9, hooks: { beforeToolCall: true, afterToolCall: true }, executed: true, denied: false, isError: false,
-		text: 'SOURCE', sdk: { name: '@earendil-works/pi-agent-core', version: '1.10.0' }, modelLoop: false,
+		text: 'SOURCE', sdk: { name: '@earendil-works/pi-agent-core', version: '1.11.0' }, modelLoop: false,
 	};
 	const line = JSON.stringify({ type: 'result', seq: 1, ...body, mac: signRoleTool(request.secret, body) });
 	const pending = channel.call(request);
@@ -416,7 +416,7 @@ test('sandbox wrapper supervision pid is not the pipe-correlated SDK pid', async
 	const request = { secret: 'fixture-secret', challenge: 'c', attemptId: 'attempt-1', callId: 'read-1', path: 'notes.txt', tool: 'read', arguments: { path: 'notes.txt' }, scope: ['notes.txt'] };
 	const body: Omit<RoleToolFrame, 'mac'> = {
 		...request, pid: 42, hooks: { beforeToolCall: true, afterToolCall: true }, executed: true, denied: false, isError: false,
-		text: 'SOURCE', sdk: { name: '@earendil-works/pi-agent-core', version: '1.10.0' }, modelLoop: false,
+		text: 'SOURCE', sdk: { name: '@earendil-works/pi-agent-core', version: '1.11.0' }, modelLoop: false,
 	};
 	const pending = channel.call(request);
 	channel.ingest(JSON.stringify({ type: 'result', seq: 1, ...body, mac: signRoleTool(request.secret, body) }));

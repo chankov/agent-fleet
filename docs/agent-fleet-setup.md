@@ -490,7 +490,7 @@ readback persists within the bounded session record.
 
 The opt-in runtime, native observer, local validators, advisory delivery, Fleet
 history/evidence, reports and package installation are implemented and
-independently reviewed. Offline integration tests run on repo-local Pi **1.10.0**, the version the Hub runtime pins (native children and peers accept Pi **1.1.0** or later);
+independently reviewed. Offline integration tests run on repo-local Pi **1.11.0**, the version the Hub runtime pins (native children and peers accept Pi **1.1.0** or later);
 Node 18 compatibility applies separately to the installed CLI/doctor, not the
 Pi harness. Review history and evidence retain the dashboard's fixed-height
 frame, including blank rows, rather than exposing dispatcher chat underneath.
@@ -563,7 +563,7 @@ unlabelled clear units or universal correctness.
 ### Offline installed-package runbook (not executed by this documentation change)
 
 Use a fresh **temporary** directory/workspace, with Node supporting native
-TypeScript for the observer, repo-local Pi 1.10.0 (the Hub's pinned version; native children accept 1.1.0 or later), and existing dependencies;
+TypeScript for the observer, repo-local Pi 1.11.0 (the Hub's pinned version; native children accept 1.1.0 or later), and existing dependencies;
 Node 18 is checked separately for the extracted CLI. These are test-backed
 instructions, **not** commands run by this documentation patch. From this
 repository's root, the safest reproducible run is:

@@ -116,7 +116,7 @@ if (extensionFailed || registered.length !== expectedNames.length || admitted.le
 	throw Error('Missing live role tools or SDK hooks');
 }
 const sdk = JSON.parse(readFileSync(new URL("../../../node_modules/@earendil-works/pi-agent-core/package.json", import.meta.url), "utf8")) as { name: string; version: string };
-if (sdk.name !== '@earendil-works/pi-agent-core' || sdk.version !== '1.10.0') process.exit(2);
+if (sdk.name !== '@earendil-works/pi-agent-core' || sdk.version !== '1.11.0') process.exit(2);
 const toolHooks = { beforeToolCall: session.agent.beforeToolCall, afterToolCall: session.agent.afterToolCall };
 let seq = 0;
 let closed = false;
@@ -275,7 +275,7 @@ async function executeScopedTool(request: RoleToolRequest & { seq: number }, exa
 		pid: process.pid, hooks: { beforeToolCall: true as const, afterToolCall: hooks.afterToolCall },
 		executed, denied, isError: denied || outcome.isError, text: text || (denied ? 'role tool denied' : ''),
 		readEvidence, resultDetails,
-		sdk: { name: '@earendil-works/pi-agent-core' as const, version: '1.10.0' as const }, modelLoop: false as const,
+		sdk: { name: '@earendil-works/pi-agent-core' as const, version: '1.11.0' as const }, modelLoop: false as const,
 	};
 	if (extensionFailed || !hooks.beforeToolCall) throw Error('Role tool hooks failed');
 	const frame: RoleToolFrame = { ...body, mac: signRoleTool(request.secret, body) };

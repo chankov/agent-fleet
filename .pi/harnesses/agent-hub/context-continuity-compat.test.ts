@@ -25,7 +25,7 @@ test("symlink launchers resolve the runtime package without trusting unknown or 
 });
 
 test("minimum-version gate admits later releases; legacy/unknown/non-plain preserve baseline",()=>{
-  for(const version of ["1.1.0","1.1.1","1.2.0","1.3.0","1.3.1","1.4.0","1.5.2","1.10.0","2.0.0"]) {
+  for(const version of ["1.1.0","1.1.1","1.2.0","1.3.0","1.3.1","1.4.0","1.5.2","1.10.0","1.11.0","2.0.0"]) {
     assert.equal(contextContinuityCompatibility(version).supported,true,version);
     assert.match(contextContinuityCompatibility(version).reason,/minimum 1\.1\.0/);
   }

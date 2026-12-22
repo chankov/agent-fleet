@@ -66,7 +66,7 @@ check once per session), `ask-user-remote`, Compact & Continue, and BTW. Voice i
 Every public Pi launch through bare `just fleet` also loads
 `agent-hub` with its one operator, which keeps direct tools and delegates on its own judgment.
 The Hub is the one harness that is not an ordinary `pi -e` session: the launcher starts it as a
-Pi Durable window (`durable-sdk-ui.ts`) through the pinned Pi 1.10.0 SDK, and each operator turn
+Pi Durable window (`durable-sdk-ui.ts`) through the pinned Pi 1.11.0 SDK, and each operator turn
 runs in a separate Durable host ([Durable Hub](durable-hub.md)).
  `just fleet peer` starts a standalone coms peer. Harnesses live in
 **`.pi/harnesses/`** — a directory pi does
@@ -111,7 +111,7 @@ just --list             # shows the single public `fleet` entry point
 `just fleet deps` installs all three runtime dependency roots:
 `.pi/extensions/` for utilities (`@modelcontextprotocol/sdk`, `typebox`),
 `.pi/harnesses/` for harnesses (`@sinclair/typebox`, `yaml`, and the Hub's pinned
-`@earendil-works/pi-coding-agent` and `@earendil-works/pi-durable` 1.10.0), and `.pi/agent-fleet/scripts/` for
+`@earendil-works/pi-coding-agent` and `@earendil-works/pi-durable` 1.11.0), and `.pi/agent-fleet/scripts/` for
 deterministic workflows (`@sinclair/typebox`, `yaml`). That is the **clone** path. In a
 target workspace, deterministic `agent-fleet setup --allow-exec` runs `npm ci`
 for those same three roots after its file transaction. Without `--allow-exec`, the plan lists those runtime steps for the
@@ -119,7 +119,7 @@ operator to run by hand. The extension dependencies are also root production dep
 the published `@chankov/agent-fleet` package, so a pi-package install resolves them from
 the package's real path. For every harness except the Hub, the `@mariozechner/pi-*` packages
 are provided by the pi runtime itself; the Hub window resolves Pi from `.pi/harnesses` and refuses
-to start unless Pi and Pi Durable 1.10.0 are there.
+to start unless Pi and Pi Durable 1.11.0 are there.
 
 ---
 

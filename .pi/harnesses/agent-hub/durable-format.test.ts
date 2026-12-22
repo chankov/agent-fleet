@@ -41,7 +41,7 @@ for (const version of [1, 2]) test(`upgrade schema ${version} and reopen it, rej
 	db.close();
 	const storage = await openCompatibleConversation(dir);
 	await storage.close(BACKGROUND_CONTEXT);
-	if (version === 1) assert.equal(JSON.parse(readFileSync(join(dir, 'fleet-format.json'), 'utf8')).runtime, '1.10.0');
+	if (version === 1) assert.equal(JSON.parse(readFileSync(join(dir, 'fleet-format.json'), 'utf8')).runtime, '1.11.0');
 	assert.equal(checkConversationSchema(dir), 3);
 	const reopened = await openCompatibleConversation(dir);
 	await reopened.close(BACKGROUND_CONTEXT);
@@ -58,11 +58,11 @@ for (const version of [1, 2]) test(`upgrade schema ${version} and reopen it, rej
 	assert.deepEqual(readFileSync(file), bytes);
 });
 
-test('a store written by Pi 1.6.1 stays readable; an unknown runtime is refused', (t) => {
+for (const runtime of ['1.6.1', '1.10.0']) test(`a store written by Pi ${runtime} stays readable; an unknown runtime is refused`, (t) => {
 	const dir = mkdtempSync(join(tmpdir(), 'af-format-runtime-'));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const format = join(dir, 'fleet-format.json');
-	writeFileSync(format, JSON.stringify({ schema: 1, tools: 1, runtime: '1.6.1' }), { mode: 0o600 });
+	writeFileSync(format, JSON.stringify({ schema: 1, tools: 1, runtime }), { mode: 0o600 });
 	assert.doesNotThrow(() => checkStoreDefinition(dir));
 	writeFileSync(format, JSON.stringify({ schema: 1, tools: 1, runtime: '1.5.2' }), { mode: 0o600 });
 	assert.throws(() => checkStoreDefinition(dir), /unsupported/i);

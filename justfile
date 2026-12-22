@@ -142,7 +142,7 @@ _fleet-fix-codex-permissions:
 
 # Hidden dependency installer used by `just fleet deps`.
 # It installs only Node runtime dependencies (including the Hub's pinned Pi and
-# Pi Durable 1.10.0 in .pi/harnesses). It does NOT launch Pi, activate a
+# Pi Durable 1.11.0 in .pi/harnesses). It does NOT launch Pi, activate a
 # harness, configure STT, install ffmpeg/Herdr, or pair a remote conductor.
 _fleet-deps:
     npm install --prefix .pi/extensions
