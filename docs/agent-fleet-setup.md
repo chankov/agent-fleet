@@ -742,7 +742,7 @@ compound pass writes lessons to.
 | `model.<role>` | role file `model:` | Replaces the role's default model for this project (a full pi model spec), for example `model.editor`. If the override reports a model/provider error or aborted request before producing text or starting a tool (including a local-model memory-limit failure), agent-hub restores the child session and retries once with the original frontmatter model; it does not fallback after work starts, cancellation, timeout, drift stop, or process-spawn failure. |
 | `models.<role>` | role file `models:` | Replaces the role's model-candidate list for `/af-agent-model` and `/af-models` profiles (comma-separated pi model specs). |
 | `thinking.<role>` | role file `thinking:` | Replaces the role's pi `--thinking` reasoning level for this project: one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`. Switchable at runtime with `/af-agent-model-thinking <role>`. An invalid value is ignored with a session-start warning. |
-| `model.<role>.<practice>` | role file `practice_models:` | Model for assignments of that role whose first practice with a model choice is `<practice>` (for example `model.editor.planning: openai-codex/gpt-6.2-astra`). See [Per-practice models](#per-practice-models). An unknown practice id is ignored with a session-start warning that lists the known ids; a role with no definition is ignored with a warning. |
+| `model.<role>.<practice>` | role file `practice_models:` | Model for assignments of that role whose first practice with a model choice is `<practice>` (for example `model.editor.planning: openai-codex/gpt-6.3-astra`). See [Per-practice models](#per-practice-models). An unknown practice id is ignored with a session-start warning that lists the known ids; a role with no definition is ignored with a warning. |
 | `thinking.<role>.<practice>` | role file `practice_models:` | Thinking level for the same practice selection: one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`. An invalid value is ignored with a session-start warning. |
 | `subagents.<role>.<sub-role>` | role file `subagents:` | Replaces or adds one delegate sub-role for this project: `<model>[, tools=<caps>][, thinking=<off\|minimal\|low\|medium\|high\|xhigh>]`. Other declared roles keep their frontmatter values. Existing roles retain their original frontmatter model as the same one-shot, pre-work-only runtime fallback; model-only overrides retain the declared tool cap. An invalid `thinking=` value is ignored with a session-start warning and the role stays at `off` unless frontmatter already set a valid level. |
 | `delegate-depth.<role>` | role file `delegate_depth:` (default/max 1) | Replaces the role's delegation depth limit: `0` makes its delegate tool refuse (delegation off for this project), `1` lets it spawn terminal children. Values above 1 are clamped to 1; children at remaining depth 0 do not receive delegate tooling. |
@@ -771,11 +771,11 @@ at the project's rule folders and doc entry points:
 ```markdown
 ## agent-hub
 language: Bulgarian
-model.editor: anthropic/claude-sonnet-5-5
-models.editor: anthropic/claude-sonnet-5-5, anthropic/claude-haiku-5-5
-model.editor.planning: anthropic/claude-opus-5-5
+model.editor: anthropic/claude-sonnet-5-6
+models.editor: anthropic/claude-sonnet-5-6, anthropic/claude-haiku-5-5
+model.editor.planning: anthropic/claude-opus-5-6
 thinking.reviewer: xhigh
-subagents.reviewer.docs: anthropic/claude-sonnet-5-5, tools=read,grep, thinking=medium
+subagents.reviewer.docs: anthropic/claude-sonnet-5-6, tools=read,grep, thinking=medium
 delegate-depth.reviewer: 1
 recon-search-timeout-s: 120 # or off to disable the per-tool watchdog
 poll-panel: default
@@ -812,7 +812,7 @@ highest precedence first:
 
    ```yaml
    practice_models:
-     planning: { model: openai-codex/gpt-6.2-astra, thinking: high }
+     planning: { model: openai-codex/gpt-6.3-astra, thinking: high }
    ```
 
    An unknown practice id or an entry without a model is skipped with a warning on the role.
@@ -825,8 +825,8 @@ profile replaces the previous profile's practice entries and clears session choi
 practices it names. The role's original model remains the one-shot pre-work fallback, as for
 `model.<role>`. Research helpers started with `spawn_research` use the role model.
 
-The shipped role files keep the models of the retired personas: the editor uses
-`openai-codex/gpt-6.2-astra` (thinking `high`) for planning, `openai-codex/gpt-6.2-sol` for
+The editor defaults to `openai-codex/gpt-6.3-astra` with `medium` thinking. It uses
+the same model with `high` thinking for planning, `openai-codex/gpt-6.2-sol` for
 architecture (`high`), documentation (`minimal`) and release (`low`), and `xai/grok-4.7` for
 testing (`low`); the reviewer uses `openai-codex/gpt-6.2-sol` for security and architecture
 (`high`) and `openai-codex/gpt-6-luna` for performance (`high`). The researcher has one model.

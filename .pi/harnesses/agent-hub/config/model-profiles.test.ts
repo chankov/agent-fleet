@@ -63,7 +63,8 @@ test('the shipped mix-max profile keeps the retired planner and security-auditor
     const { readFileSync } = await import('node:fs');
     const { profiles, errors } = parseModelProfiles(readFileSync('.pi/agents/model-profiles.yaml', 'utf8'));
     assert.deepEqual(errors, []);
-    assert.equal((profiles['mix-max'] as any)['editor.planning'], 'openai-codex/gpt-6.2-astra');
+    assert.equal((profiles['mix-max'] as any).editor, 'openai-codex/gpt-6.3-astra');
+    assert.equal((profiles['mix-max'] as any)['editor.planning'], 'openai-codex/gpt-6.3-astra');
     assert.equal((profiles['mix-max'] as any)['reviewer.security'], 'openai-codex/gpt-6.2-sol');
     const { parseAgentFile } = await import('./agents.ts');
     const defs = ['editor', 'reviewer', 'researcher'].map(name => parseAgentFile(`agents/${name}.md`)!);

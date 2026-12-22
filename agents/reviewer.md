@@ -6,7 +6,7 @@ writes: []
 model: xai/grok-4.7
 models:
   - openai-codex/gpt-6-luna
-  - anthropic/claude-opus-5-5
+  - anthropic/claude-opus-5-6
   - openai-codex/gpt-6.2-sol
   - ollama/nemotron-3-ultra:cloud
   - ollama/kimi-k2.7-code:cloud

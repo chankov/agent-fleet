@@ -224,8 +224,8 @@ Versioned with [semver](https://semver.org) — [CHANGELOG.md](CHANGELOG.md) · 
 
 | Where the tokens come from | Looks like | Who uses it in a fleet |
 |---|---|---|
-| **ChatGPT / Codex subscription** | `openai-codex/gpt-6-luna`, `…-sol`, `…-codex-spark` | Default for the shipped `editor` and most practice and helper models |
-| **Anthropic API** | `anthropic/claude-sonnet-5-5`, `anthropic/claude-haiku-5-5` | Common override for the `editor` / `reviewer` roles |
+| **ChatGPT / Codex subscription** | `openai-codex/gpt-6.3-astra`, `openai-codex/gpt-6.2-sol` | The `editor` defaults to Astra and uses Sol for architecture, documentation and release |
+| **Anthropic API** | `anthropic/claude-opus-5-6`, `anthropic/claude-sonnet-5-6`, `anthropic/claude-haiku-5-5` | Common override for the `editor` / `reviewer` roles |
 | **Claude subscription** | a real **Claude Code pane**, bridged in as a first-class coms peer | a read-only `reviewer` peer — cross-model review |
 | **Ollama — cloud *or* local** | `ollama/glm-5.2:cloud`, `ollama/minimax-m3:cloud`, or a model on your own box | Overflow capacity and cost control |
 | **Anything else pi can address** | local MLX / llama.cpp / LM Studio weights; bundled `local-full` and `local-workers` use `omlx/Qwen4-35B-A3B-4bit` |

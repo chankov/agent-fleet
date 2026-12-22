@@ -2,9 +2,9 @@
 name: editor
 description: Writing specialist that creates or changes code, tests, plans and documentation within the authorized write scope, lands the work in small verifiable increments, and reports the changes, checks run and outstanding work. Use for implementing features, fixes and refactors, writing tests, saving plans, updating documentation, and preparing releases.
 tools: read,write,edit,bash,grep,find,ls
-model: openai-codex/gpt-6.2-sol
+model: openai-codex/gpt-6.3-astra
 models:
-  - anthropic/claude-opus-5-5
+  - anthropic/claude-opus-5-6
   - openai-codex/gpt-6-luna
   - openai-codex/gpt-6-luna
   - ollama/minimax-m3:cloud
@@ -12,12 +12,12 @@ models:
   - ollama/glm-5.2:cloud
   - ollama/nemotron-3-ultra:cloud
   - omlx/Qwen4-35B-A3B-4bit
-  - openai-codex/gpt-6.2-astra
+  - openai-codex/gpt-6.2-sol
   - xai/grok-4.7
 thinking: medium
 # Per-practice defaults kept from the retired personas (D9)
 practice_models:
-  planning: { model: openai-codex/gpt-6.2-astra, thinking: high }
+  planning: { model: openai-codex/gpt-6.3-astra, thinking: high }
   architecture: { model: openai-codex/gpt-6.2-sol, thinking: high }
   testing: { model: xai/grok-4.7, thinking: low }
   documentation: { model: openai-codex/gpt-6.2-sol, thinking: minimal }

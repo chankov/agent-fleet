@@ -102,7 +102,7 @@ test("model.<role>.<practice> and thinking.<role>.<practice> parse into practice
 		mkdirSync(join(dir, ".ai"), { recursive: true });
 		writeFileSync(join(dir, ".ai", "agent-fleet-overrides.md"), `## agent-hub
 model.editor: p/role
-model.editor.planning: openai-codex/gpt-6.2-astra
+model.editor.planning: openai-codex/gpt-6.3-astra
 thinking.editor.planning: HIGH
 thinking.reviewer.security: xhigh
 model.editor.planing: p/typo
@@ -111,7 +111,7 @@ thinking.editor.testing: loud
 		const overrides = parseAgentTeamOverrides(dir);
 		assert.equal(overrides.personaModels.editor, "p/role", "role-level keys are unchanged");
 		assert.deepEqual(overrides.practiceModels, {
-			"editor.planning": { model: "openai-codex/gpt-6.2-astra", thinking: "high" },
+			"editor.planning": { model: "openai-codex/gpt-6.3-astra", thinking: "high" },
 			"reviewer.security": { thinking: "xhigh" },
 		});
 		assert.ok(overrides.warnings.some(w => /model\.editor\.planing: "planing" is not a known practice \(research, architecture, planning/.test(w)), overrides.warnings.join("\n"));

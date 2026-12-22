@@ -258,7 +258,7 @@ and `thinking:`. It may also set `practice_models:` for per-practice defaults:
 
 ```yaml
 practice_models:
-  planning: { model: openai-codex/gpt-6.2-astra, thinking: high }
+  planning: { model: openai-codex/gpt-6.3-astra, thinking: high }
 ```
 
 A practice-level choice comes from, highest first: the session

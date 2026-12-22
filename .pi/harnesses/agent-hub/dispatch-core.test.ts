@@ -743,18 +743,18 @@ test("a native launch takes the first assignment practice with a model choice an
 	// implementation has no practice model, so planning (second in order) selects the retired planner's model.
 	const planned = await native.dispatchAgent(def.name, "plan", ctx, [], [], undefined, "native", false, contract(["implementation", "planning"]));
 	assert.equal(planned.exitCode, 0, planned.output);
-	assert.deepEqual(launches[0], { model: "openai-codex/gpt-6.2-astra", thinking: "high", fallback: "openai-codex/gpt-6.2-sol" }, "the role model stays the pre-work fallback");
+	assert.deepEqual(launches[0], { model: "openai-codex/gpt-6.3-astra", thinking: "high", fallback: undefined }, "planning and the role share a model, so there is no duplicate fallback");
 	assert.equal(state.resumeContract?.modelSource, "practice:planning:role-file");
 	assert.deepEqual(state.resumeContract?.practices, ["implementation", "planning"]);
-	assert.equal(state.resumeContract?.model, "openai-codex/gpt-6.2-astra");
+	assert.equal(state.resumeContract?.model, "openai-codex/gpt-6.3-astra");
 	// A session choice for the first practice outranks the role file; no practice choice falls back to the role.
-	policy.setPracticeOverride("editor", "implementation", "anthropic/claude-opus-5-5");
+	policy.setPracticeOverride("editor", "implementation", "anthropic/claude-opus-5-6");
 	await native.dispatchAgent(def.name, "build", ctx, [], [], undefined, "native", false, contract(["implementation", "planning"]));
-	assert.deepEqual(launches[1], { model: "anthropic/claude-opus-5-5", thinking: "medium", fallback: "openai-codex/gpt-6.2-sol" });
+	assert.deepEqual(launches[1], { model: "anthropic/claude-opus-5-6", thinking: "medium", fallback: "openai-codex/gpt-6.3-astra" });
 	assert.equal(state.resumeContract?.modelSource, "practice:implementation:session");
 	policy.setPracticeOverride("editor", "implementation", undefined);
 	await native.dispatchAgent(def.name, "build", ctx, [], [], undefined, "native", false, contract(["implementation"]));
-	assert.deepEqual(launches[2], { model: "openai-codex/gpt-6.2-sol", thinking: "medium", fallback: undefined });
+	assert.deepEqual(launches[2], { model: "openai-codex/gpt-6.3-astra", thinking: "medium", fallback: undefined });
 	assert.equal(state.resumeContract?.modelSource, "role");
 	assert.equal(bindResume({ ...contract(["planning"]), instructions: "same" }).identity, bindResume({ ...contract(["testing"]), instructions: "same" }).identity, "practices are not part of the bound identity");
 });

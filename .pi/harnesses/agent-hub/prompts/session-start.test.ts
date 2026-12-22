@@ -96,9 +96,9 @@ test("production footer retains no-model fallback and existing narrow-width trun
 });
 
 test("narrow footers drop the version first, keep the model, and never drop the context gauge", () => {
-	const ctx = { model: { provider: "openai-codex", id: "gpt-6.2-astra" }, getContextUsage: () => ({ percent: 42 }) };
+	const ctx = { model: { provider: "openai-codex", id: "gpt-6.3-astra" }, getContextUsage: () => ({ percent: 42 }) };
 	const { footer } = productionFooter(ctx);
-	const gauge = "[####------] 42%", model = "openai-codex/gpt-6.2-astra (med)";
+	const gauge = "[####------] 42%", model = "openai-codex/gpt-6.3-astra (med)";
 	const wide = footer.render(200)[0];
 	assert.match(wide, /agent fleet/); assert.ok(wide.includes(model) && wide.includes("Alt+A fleet") && wide.includes(gauge));
 	const at80 = footer.render(80)[0];

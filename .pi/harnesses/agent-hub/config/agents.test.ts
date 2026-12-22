@@ -59,8 +59,9 @@ test('practice_models parses inline and nested entries, diagnoses unknown practi
 test('the shipped role files keep the retired personas\' practice models and list them as candidates', () => {
  const { roles } = selectRoleDefinitions(['editor','reviewer','researcher'].map(name=>parseAgentFile(`agents/${name}.md`)!));
  const byName=Object.fromEntries(roles.map(def=>[def.name,def]));
+ assert.equal(byName.editor.model,"openai-codex/gpt-6.3-astra");
  assert.deepEqual(byName.editor.practiceModels,{
-  planning:{model:'openai-codex/gpt-6.2-astra',thinking:'high'},
+  planning:{model:'openai-codex/gpt-6.3-astra',thinking:'high'},
   architecture:{model:'openai-codex/gpt-6.2-sol',thinking:'high'},
   testing:{model:'xai/grok-4.7',thinking:'low'},
   documentation:{model:'openai-codex/gpt-6.2-sol',thinking:'minimal'},

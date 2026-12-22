@@ -90,7 +90,7 @@ test("extractSentinelReply reads a narrow pane: wrapped markers and Claude Code'
 		"────────────────────────────",
 		"❯",
 		"────────────────────────────",
-		"  Opus 5.5 [26%]",
+		"  Opus 5.6 [26%]",
 		"  ⏵⏵ auto mode on (shift+tab to cycle)",
 	].join("\n");
 	assert.equal(extractSentinelReply(pane, id, nonce), "A short joke.");

@@ -3,9 +3,9 @@
 # docs/agent-fleet-setup.md for defaults, child roles, services and policies.
 mix-max:
   reviewer: xai/grok-4.7
-  editor: openai-codex/gpt-6.2-sol
+  editor: openai-codex/gpt-6.3-astra
   # Keeps the retired planner and security-auditor choices (D9).
-  editor.planning: openai-codex/gpt-6.2-astra
+  editor.planning: openai-codex/gpt-6.3-astra
   reviewer.security: openai-codex/gpt-6.2-sol
 local-workers:
   version: 2

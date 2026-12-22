@@ -81,10 +81,10 @@ branching: never
 
 ## agent-hub
 language: Bulgarian
-model.editor: anthropic/claude-sonnet-5-5
-models.editor: anthropic/claude-sonnet-5-5, anthropic/claude-haiku-5-5
+model.editor: anthropic/claude-sonnet-5-6
+models.editor: anthropic/claude-sonnet-5-6, anthropic/claude-haiku-5-5
 thinking.reviewer: xhigh
-subagents.reviewer.docs: anthropic/claude-sonnet-5-5, tools=read,grep
+subagents.reviewer.docs: anthropic/claude-sonnet-5-6, tools=read,grep
 delegate-depth.reviewer: 1
 recon-search-timeout-s: 120
 rules: docs/rules
