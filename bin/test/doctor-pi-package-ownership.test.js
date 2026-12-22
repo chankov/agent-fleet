@@ -19,7 +19,7 @@ import {
   runDoctor,
   scanPiPackageOwnership,
 } from "../lib/doctor.js";
-import { runVerify, hasDrift, ADVISORY_FINDINGS } from "../lib/verify.js";
+import { runVerify, hasDrift, isAdvisoryFinding, ADVISORY_FINDINGS } from "../lib/verify.js";
 import { writeState, emptyState } from "../lib/state.js";
 
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -229,6 +229,10 @@ test("filters that disable skills and prompts suppress the finding", () => {
 
 test("ownership finding is advisory and does not make verify exit broken", async () => {
   assert.ok(ADVISORY_FINDINGS.has("pi-package-ownership"));
+  assert.equal(isAdvisoryFinding({ type: "pi-package-ownership" }), true);
+  assert.equal(isAdvisoryFinding({ type: "future-type", classification: "advisory" }), true, "the producer's classification decides");
+  assert.equal(isAdvisoryFinding({ type: "manifest-tool", classification: "environment" }), false);
+  assert.equal(isAdvisoryFinding({ type: "broken-symlink" }), false, "unclassified findings stay actionable");
 
   const ws = tempWorkspace();
   const home = tempWorkspace();

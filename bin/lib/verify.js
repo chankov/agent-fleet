@@ -57,6 +57,15 @@ export const ADVISORY_FINDINGS = new Set([
   "pi-package-ownership",
 ]);
 
+/**
+ * The one advisory rule for both `doctor` and `verify`. A producer that marks
+ * its finding `classification: "advisory"` is authoritative; the type list
+ * covers the producers that do not classify. Anything else stays actionable.
+ */
+export function isAdvisoryFinding(finding) {
+  return finding.classification === "advisory" || ADVISORY_FINDINGS.has(finding.type);
+}
+
 // Worst-wins ordering when a tree item's files disagree.
 const SEVERITY = {
   "not-applicable": 0,
@@ -215,7 +224,7 @@ export async function runVerify({
   if (includeDoctor) {
     findings.push(...(await runDoctor({ workspace, sourceRoot })));
   }
-  for (const f of findings) f.severity = ADVISORY_FINDINGS.has(f.type) ? "advisory" : "problem";
+  for (const f of findings) f.severity = isAdvisoryFinding(f) ? "advisory" : "problem";
 
   const byState = {};
   for (const entry of items) byState[entry.state] = (byState[entry.state] ?? 0) + 1;

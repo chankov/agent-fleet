@@ -250,6 +250,40 @@ test("CLI JSON/text and --fix keep System 1 advisory with zero outstanding work"
   assert.equal(existsSync(join(ws, ".env")), false, "doctor never creates or loads .env");
 });
 
+test("CLI doctor exits 0 when every finding is advisory, whichever System 1 producer reported it", t => {
+  const env = { ...process.env, PI_OFFLINE: "1" };
+  delete env.TYPESAFE_API_KEY;
+  const doctor = (ws, ...flags) => {
+    const result = spawnSync(process.execPath, [cli, "doctor", "--workspace", ws, "--json", ...flags], { encoding: "utf8", env });
+    return { status: result.status, stderr: result.stderr, report: JSON.parse(result.stdout) };
+  };
+  const cases = {
+    "system1-agentic-ask": ws => writeConfig(ws, { ...validConfig, consumers: { agenticAsk: { mode: "on", remoteContextApproved: true, include: ["docs"] } } }),
+    "system1-config": ws => writeConfig(ws, { ...validConfig, model: "wrong" }),
+    "system1-legacy": ws => { writeConfig(ws); writeFileSync(join(ws, ".ai/proactive-review.json"), "{}"); },
+    "system1-backup": ws => {
+      writeConfig(ws);
+      const entry = join(ws, ".ai/.agent-fleet-recovery/kept");
+      mkdirSync(join(entry, "backup"), { recursive: true });
+      writeFileSync(join(entry, ".gitignore"), "*\n");
+    },
+  };
+  for (const [type, arrange] of Object.entries(cases)) {
+    const ws = workspace(t);
+    selectSystem1(ws);
+    arrange(ws);
+    for (const flags of [[], ["--fix"]]) {
+      const { status, stderr, report } = doctor(ws, ...flags);
+      assert.ok(report.findings.some(f => f.type === type), `${type} is still reported`);
+      assert.ok(report.findings.every(f => f.classification === "advisory"), type);
+      assert.equal(report.summary.fixable, 0, type);
+      assert.equal(report.summary.advisories, report.findings.length, type);
+      assert.equal(report.summary.outstanding, 0, type);
+      assert.equal(status, 0, `${type}: ${stderr}`);
+    }
+  }
+});
+
 test("doctor shows Ask System 1's canonical mode and why the tool is or is not available, offline and without secrets (task 17)", t => {
   const secret = "synthetic-agentic-doctor-key";
   const cases = [

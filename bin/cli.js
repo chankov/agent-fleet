@@ -15,7 +15,7 @@ import { stdin, stdout, exit } from "node:process";
 
 import { manifestPreflight, runDoctor } from "./lib/doctor.js";
 import { loadManifest } from "./lib/manifest.js";
-import { runVerify, hasDrift } from "./lib/verify.js";
+import { runVerify, hasDrift, isAdvisoryFinding } from "./lib/verify.js";
 import { buildPlan, hasConflicts, isNoop } from "./lib/plan.js";
 import { buildReconcilePlan } from "./lib/reconcile.js";
 import { applyPlan, applyConfiguration, retryRuntimeRepairs } from "./lib/apply.js";
@@ -481,7 +481,6 @@ async function cmdDoctor() {
     catch (err) { fail(`cannot recover pending transaction: ${err.message}`); }
   }
 
-  const ADVISORY_FINDING_TYPES = new Set(["overrides", "yaml-shape", "retired-persona", "system1", "system1-binding", "task-triage"]);
   // These findings affect launch readiness and the doctor exit code, but npm
   // execution remains behind its dedicated explicit-consent commands.
   const MANUAL_FINDING_TYPES = new Set(["runtime-dependencies", "manifest-tool"]);
@@ -513,7 +512,7 @@ async function cmdDoctor() {
 
   const manual = findings.filter((f) => MANUAL_FINDING_TYPES.has(f.type));
   const fixable = findings.filter((f) =>
-    !ADVISORY_FINDING_TYPES.has(f.type) &&
+    !isAdvisoryFinding(f) &&
     !MANUAL_FINDING_TYPES.has(f.type) &&
     f.type !== "unrecoverable-transaction"
   );
