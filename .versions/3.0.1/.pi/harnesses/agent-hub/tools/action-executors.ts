@@ -1,0 +1,184 @@
+import {currentDurableLocalRole} from '../durable-local-role-context.ts';
+import type { PrivateProofUse } from '../private-config-review.ts';
+import { profilePeerGate } from '../policy/profile-runtime.ts';
+import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
+import { validateAssertionBatch } from "../assertion-ledger.js";
+import { validateEvidence } from "../evidence-rules.js";
+import { applyProcessClassification, createProcessState, processPreEffectGate, type ProcessObligationState } from "../process-obligations.ts";
+import { safePathWithin } from "../helpers.ts";
+import { TIMEOUT_MS } from "../../lib/coms-core.ts";
+import type { Assertion, AssertionStatus, AssertionsArtifactsContext } from "../context/assertions-artifacts.ts";
+import type { BudgetContext, TurnReport } from "../context/budgets.ts";
+import type { HubStateContext } from "../context/hub-state.ts";
+import type {
+	ComsAwaitParams, ComsGetParams, ComsListParams, ComsSendParams, SetAssertionsParams,
+	SetRiskScopeParams, ToolExecutionResult, ToolExecutor, UpdateAssertionParams,
+} from "./context.ts";
+
+type Refusal = ToolExecutionResult | null;
+
+export interface ActionExecutorDeps {
+	budget: BudgetContext;
+	artifacts: AssertionsArtifactsContext;
+	hubState: HubStateContext;
+	provisionalCapabilityRefusal(pack: "fleet" | "peer"): Refusal;
+	/** Current accepted user input only; never a model reason or restored transcript. */
+	getAcceptedUserInput?(): string | undefined;
+	getProcessState?(): ProcessObligationState | null;
+	processBlock?(): { reason: string; message: string } | null;
+	adoptTaskTriage?(taskId: string, expandedScope?: string): Promise<ProcessObligationState>;
+	setProcessState?(value: ProcessObligationState): void;
+	persistProcessState?(value: ProcessObligationState): void;
+	getTaskDispatchCount(): number;
+	getTaskResearchCount(): number;
+	getTurnReport(): TurnReport;
+	getAssertions(): Assertion[];
+	setAssertions(value: Assertion[]): void;
+	/** Appends the authoritative task-bound ledger snapshot; throws when the journal append fails. */
+	persistLedger?(value: Assertion[]): void;
+	/** After a committed set_assertions; returns a notice for the model when the Hub goal reacted. */
+	onLedgerReplaced?(value: Assertion[]): string | null;
+	/** Why the ledger could not be restored at session start, if it could not. */
+	ledgerRestoreDiagnostic?(): string | null;
+	currentTaskId(): string;
+	currentRevision(ctx: ExtensionContext): string;
+	/** The revision over a recorded stage basis; [] is the whole root repository (D8). */
+	revisionOf?(ctx: ExtensionContext, scopes: readonly string[]): string;
+ privateProofUse?(ctx: ExtensionContext): PrivateProofUse;
+	getIdentity(): unknown | null;
+	getComs(): any;
+	resolveTarget(target: string): { name: string; session_id?: string; model?: string } | null;
+	appendMachineHandoffSections(brief: string): string;
+	markPeerAddressed(name: string): void;
+}
+
+export interface ActionExecutors {
+	executeSetRiskScope: ToolExecutor<SetRiskScopeParams>;
+	executeSetAssertions: ToolExecutor<SetAssertionsParams>;
+	executeUpdateAssertion: ToolExecutor<UpdateAssertionParams>;
+	executeGetAssertions: ToolExecutor<Record<string, never>>;
+	executeComsList: ToolExecutor<ComsListParams>;
+	executeComsSend: ToolExecutor<ComsSendParams>;
+	executeComsGet: ToolExecutor<ComsGetParams>;
+	executeComsAwait: ToolExecutor<ComsAwaitParams>;
+}
+
+export function createActionExecutors(d: ActionExecutorDeps): ActionExecutors {
+	let fallbackProcessState = createProcessState();
+	const getProcessState = () => d.getProcessState?.() ?? fallbackProcessState;
+	const setProcessState = (value: ProcessObligationState) => { fallbackProcessState = value; d.setProcessState?.(value); d.persistProcessState?.(value); };
+	// Consecutive no-op calls. A model that keeps re-binding is looping; say so instead of repeating one neutral line.
+	let unchangedCalls = 0;
+	const executeSetRiskScope: ToolExecutor<SetRiskScopeParams> = async (_callId, params, _signal, _onUpdate, ctx) => {
+		const { risk, scope, reason } = params;
+		// T7: single authoritative snapshot for setter/result/gate. Prompt prose never
+		// changes state — only this explicit tool call does, against one snapshot.
+		const snapshot = { taskId: d.currentTaskId(), revision: "unavailable", process: getProcessState() };
+		const refusal = d.provisionalCapabilityRefusal("fleet"); if (refusal) return refusal;
+		if (d.processBlock?.()?.reason === "process_state_corrupt") return { content: [{ type: "text", text: d.processBlock()!.message }], details: { status: "refused", reason: "process_state_corrupt" } };
+		const processChange = applyProcessClassification(snapshot.process, { risk, scope, reason });
+		if (!processChange.ok) return { content: [{ type: "text", text: processChange.message }], details: { status: "error", reason: "process_classification", risk: processChange.state.risk, scope: processChange.state.scope } };
+		if (processChange.state.risk === snapshot.process.risk && processChange.state.scope === snapshot.process.scope && !d.processBlock?.()) {
+			unchangedCalls++;
+			return { content: [{ type: "text", text: `${unchangedCalls > 1 ? `Repeated set_risk_scope (call ${unchangedCalls} in a row with no change) - this is a loop, stop it. ` : ""}Classification unchanged: risk ${snapshot.process.risk}, scope ${snapshot.process.scope}. The input is already bound to the current task and no task transition is pending; any pending-transition notice in the system prompt is a start-of-turn snapshot that is already satisfied. Do not call set_risk_scope again for this input - call the next work tool now.` }], details: { status: "ok", unchanged: true, repeated: unchangedCalls, risk: snapshot.process.risk, scope: snapshot.process.scope } };
+		}
+		try { snapshot.revision = d.currentRevision(ctx); } catch { /* unchanged unavailable revision remains explicit */ }
+		let adopted = processChange.state;
+		try { if (d.adoptTaskTriage) {
+			// Binds a pending input to this same task; a scope expansion re-evaluates it for the wider scope.
+			const bound = await d.adoptTaskTriage(snapshot.taskId, processChange.state.scope !== snapshot.process.scope ? processChange.state.scope : undefined);
+			adopted = applyProcessClassification(bound, { risk, scope, reason }).state;
+		} } catch {
+			return { content: [{ type: "text", text: "Task-triage binding could not be persisted; the classification was not applied." }], details: { status: "refused", reason: "task_triage_persistence" } };
+		}
+		unchangedCalls = 0;
+		setProcessState(adopted);
+		const postCommitBlock = d.processBlock?.();
+		if (postCommitBlock) return { content: [{ type: "text", text: postCommitBlock.message }], details: { status: "refused", reason: postCommitBlock.reason, classificationCommitted: true } };
+		return { content: [{ type: "text", text: `${processChange.message}\nThe input is bound to this task; no task transition is pending. Do not call set_risk_scope again unless the risk or the scope really changes.` }], details: { status: "ok", risk: adopted.risk, scope: adopted.scope, process: adopted, snapshot: { taskId: snapshot.taskId, revision: snapshot.revision } } };
+	};
+
+	// Persist before adopting: a failed journal append leaves the live ledger untouched.
+	const persistOrRefuse = (next: Assertion[], prefix: string): ToolExecutionResult | null => {
+		try { d.persistLedger?.(next); return null; }
+		catch (error) { return { content: [{ type: "text", text: `${prefix}: the assertion ledger could not be saved to the session journal (${error instanceof Error ? error.message : String(error)}). Nothing was recorded; retry once the session journal is writable.` }], details: { status: "refused", reason: "ledger_persistence_failed" } }; }
+	};
+
+	const executeSetAssertions: ToolExecutor<SetAssertionsParams> = async (_id, params, _signal, _update, ctx) => {
+		const verdict = validateAssertionBatch(params.assertions, params.plan_step);
+		if (!verdict.ok) return { content: [{ type: "text", text: verdict.refusal! }], details: { status: "rejected", reason: verdict.reason ?? "missing-source" } };
+		const assertions = verdict.assertions.map(a => ({ ...a, status: "open" as AssertionStatus }));
+		const journalRefusal = persistOrRefuse(assertions, "Ledger unchanged");
+		if (journalRefusal) return journalRefusal;
+		d.setAssertions(assertions);
+		d.artifacts.persistAssertions(); d.artifacts.updateAssertionStatus();
+		if (verdict.warning) ctx.ui.notify(verdict.warning, "warning");
+		const goalNotice = d.onLedgerReplaced?.(assertions);
+		const head = `Ledger set: ${assertions.length} assertion(s) open — ${assertions.map(a => a.id).join(", ") || "(none)"}. Pass the relevant ones verbatim into each dispatch and advance only on proven.${goalNotice ? ` ${goalNotice}` : ""}`;
+		return { content: [{ type: "text", text: verdict.warning ? `${head}\n\n${verdict.warning}` : head }], details: { count: assertions.length, capWarning: Boolean(verdict.warning) } };
+	};
+
+	const executeUpdateAssertion: ToolExecutor<UpdateAssertionParams> = async (_id, params, _signal, _update, ctx) => {
+		const assertions = d.getAssertions().map(item => ({ ...item, ...(item.criticalConditions ? { criticalConditions: [...item.criticalConditions] } : {}) })); const wanted = String(params.status).trim().toLowerCase();
+		if (!["proven", "unproven", "failed"].includes(wanted)) return { content: [{ type: "text", text: `status must be one of proven | unproven | failed (got "${params.status}").` }], details: { status: "error" } };
+		const a = assertions.find(x => x.id.toLowerCase() === String(params.id).trim().toLowerCase());
+		if (!a) return { content: [{ type: "text", text: `No assertion "${params.id}" in the ledger. Call set_assertions first, or check the id. Current: ${assertions.map(x => x.id).join(", ") || "(empty)"}.` }], details: { status: "error" } };
+		if (wanted === "proven") {
+			const gate = d.processBlock?.() ?? processPreEffectGate(getProcessState(), "prove", "", d.revisionOf ? (scopes: readonly string[]) => d.revisionOf!(ctx, scopes) : d.currentRevision(ctx), d.privateProofUse?.(ctx));
+			if (gate) return { content: [{ type: "text", text: gate.message }], details: { status: "refused", reason: gate.reason } };
+			const validation = validateEvidence(a.tag, params.evidence || "", { fileExists: d.artifacts.evidencePathExists, evidenceRoot: safePathWithin(d.artifacts.artifactsRoot(), "evidence") });
+			if (!validation.ok) return { content: [{ type: "text", text: `${a.id} stays ${a.status}: ${validation.reason}` }], details: { status: "rejected", reason: validation.reason } };
+		}
+		a.status = wanted as AssertionStatus; a.evidence = wanted === "unproven" ? undefined : (params.evidence?.trim() || undefined);
+		if (wanted === "unproven") { a.evidenceTaskId = undefined; a.evidenceRevision = undefined; }
+		else { a.evidenceTaskId = d.currentTaskId(); a.evidenceRevision = wanted === "proven" && getProcessState().review.worktree ? getProcessState().review.revision ?? undefined : d.currentRevision(ctx); }
+		const journalRefusal = persistOrRefuse(assertions, `${a.id} unchanged`);
+		if (journalRefusal) return journalRefusal;
+		d.setAssertions(assertions);
+		d.artifacts.persistAssertions(); d.artifacts.updateAssertionStatus();
+		const open = assertions.filter(x => x.status === "open" || x.status === "unproven").map(x => x.id); const failed = assertions.filter(x => x.status === "failed").map(x => x.id);
+		const tail = failed.length ? `Failed: ${failed.join(", ")}. Still open: ${open.join(", ") || "none"}.` : open.length ? `Still open: ${open.join(", ")}.` : "All assertions proven.";
+		return { content: [{ type: "text", text: `${a.id} → ${a.status}${a.evidence ? ` (${a.evidence})` : ""}. ${tail}` }], details: { id: a.id, status: a.status } };
+	};
+
+	const executeGetAssertions: ToolExecutor<Record<string, never>> = async () => d.getAssertions().length === 0
+		? (() => { const restore = d.ledgerRestoreDiagnostic?.() ?? null; return { content: [{ type: "text", text: `Ledger is empty. ${restore ? `${restore}` : "Call set_assertions to build the acceptance assertions before dispatching."}` }], details: { count: 0, ...(restore ? { restoreDiagnostic: restore } : {}) } }; })()
+		: { content: [{ type: "text", text: d.artifacts.renderAssertionLedgerText() }], details: { count: d.getAssertions().length } };
+
+	const executeComsList: ToolExecutor<ComsListParams> = async (_id, params) => {
+		if (!d.getIdentity()) return { content: [{ type: "text", text: "coms not initialised." }], details: { agents: [], project: null } };
+		const coms = d.getComs(); const result = await coms.list(params);
+		const notice = result.widenRequested ? `\n\n(Discovery is scoped to "${result.project}"${coms.scope.includeExplicit ? "" : ", explicit peers hidden"}. Widening to other projects or revealing --explicit peers is a human action via /af-coms --project <name> or /af-coms --all.)` : "";
+		const lines = result.agents.length === 0 ? "No peer agents in your pool." : result.agents.map((agent: any) => `${agent.alive ? "●" : "✗"} ${agent.name} (${agent.model}, ${agent.delivery ?? "legacy"})${agent.context_used_pct != null ? ` ${agent.context_used_pct}%` : " ?%"} [${agent.alive ? agent.status ?? "unknown" : "unreachable"}${agent.pane_id ? ` pane ${agent.pane_id}` : ""}]${agent.purpose ? ` — ${agent.purpose}` : ""}`).join("\n");
+		const recent = (result.deliveries ?? []).map((item: {id:string;state:string}) => `${item.id} ${item.state}`).join("\n");
+		return { content: [{ type: "text", text: `${result.agents.length} peer(s) in pool (project ${result.project}):\n${lines}${notice}${recent ? "\nRecent messages:\n"+recent : ""}` }], details: result };
+	};
+	const executeComsSend: ToolExecutor<ComsSendParams> = async (_id, params) => {
+		const gate = d.processBlock?.() ?? processPreEffectGate(getProcessState(), "child", "");
+		if (gate) {
+   return { content: [{ type: "text", text: gate.message }], details: { status: "refused", reason: gate.reason } };
+  }
+		const target = d.resolveTarget(params.target);
+		const profileRefusal = profilePeerGate({ peerModel: target?.model, targetResolved: !!target }); if (profileRefusal) return profileRefusal;
+		const refusal = d.provisionalCapabilityRefusal("peer"); if (refusal) return refusal;
+		const pending = d.hubState.getPendingHandoff();
+		const authorized = !!(target && pending && pending.target === target.name && params.handoff_token === pending.token);
+		const prompt = authorized ? d.appendMachineHandoffSections(String(params.prompt || "")) : String(params.prompt || "");
+		const role = currentDurableLocalRole();
+		const sent = await d.getComs().send({ target: params.target, expected_session:target?.session_id, require_delivery_v1:!!role,
+			...(role ? { directRequest: { task: role.taskId, request: role.requestId } } : {}), prompt, conversation_id: params.conversation_id ?? null, response_schema: (params.response_schema as object | undefined) ?? null, reply_timeout_ms: params.reply_timeout_ms ?? null });
+		d.markPeerAddressed(sent.target); if (authorized) d.hubState.setPendingHandoff(null);
+		return { content: [{ type: "text", text: `coms_send → ${sent.target}\nmsg_id ${sent.msg_id}\nhops ${sent.hops}` }], details: { delivery: sent.delivery, msg_id: sent.msg_id, target: sent.target, target_session: sent.target_session, hops: sent.hops } };
+	};
+	const executeComsGet: ToolExecutor<ComsGetParams> = async (_id, params) => {
+		const result = d.getComs().get(params.msg_id); const text = result.status === "error" ? `coms_get: unknown msg_id ${params.msg_id}` : result.status === "pending" ? `coms_get: pending${result.deliveryState ? " (" + result.deliveryState + ")" : ""}` : result.error ? `coms_get: error — ${result.error}` : `coms_get: complete\n${typeof result.response === "string" ? result.response : JSON.stringify(result.response, null, 2)}`;
+		return { content: [{ type: "text", text }], details: result };
+	};
+	const executeComsAwait: ToolExecutor<ComsAwaitParams> = async (_id, params) => {
+		const result = await d.getComs().await(params.msg_id, typeof params.timeout_ms === "number" && params.timeout_ms > 0 ? params.timeout_ms : TIMEOUT_MS);
+		if (result.status === "pending") return { content: [{ type: "text", text: `coms_await: pending — wait limit reached; poll coms_get or coms_await with ${params.msg_id}; do not re-dispatch` }], details: { status: "pending" } };
+		if (result.status === "error") { const unknown = result.error === "unknown msg_id"; return { content: [{ type: "text", text: unknown ? `coms_await: unknown msg_id ${params.msg_id}` : `coms_await: error — ${result.error}` }], details: unknown ? { error: "unknown msg_id" } : { status: "error", error: result.error } }; }
+		return { content: [{ type: "text", text: typeof result.response === "string" ? result.response : JSON.stringify(result.response, null, 2) }], details: { response: result.response } };
+	};
+	return { executeSetRiskScope, executeSetAssertions, executeUpdateAssertion, executeGetAssertions, executeComsList, executeComsSend, executeComsGet, executeComsAwait };
+}
