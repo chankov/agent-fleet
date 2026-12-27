@@ -76,11 +76,11 @@ test("template ids are unique: no duplicated policy under two names", () => {
 test("routing keeps docs-only work free of implementation bundles", () => {
   const bundles = text("catalog/rules/bundles/README.md");
   assert.match(bundles, /Docs-only task/i);
-  const docsRow = bundles.split("\n").find((line) => /docs-maintenance/i.test(line) && line.startsWith("|"));
+  const docsRow = bundles.split("\n").find((line) => /^\| Docs-only task/i.test(line) && /docs-maintenance/i.test(line));
   assert.ok(docsRow, "docs row exists");
   assert.doesNotMatch(docsRow, /csharp|javascript|sql|vue|boundaries/i, "docs-only row loads no implementation rules");
   assert.match(bundles, /before any diff/i, "planning without a diff is explicit");
   assert.match(bundles, /Monorepo/i, "monorepo routing is explicit");
-  assert.match(text("catalog/rules/docs/docs-maintenance.md"), /explicit target decision|explicit local decision/i, "allowed types are decided, not prescribed");
+  assert.match(text("catalog/rules/docs/docs-maintenance.md"), /living-specification model is the Fleet standard[\s\S]*explicit target decision/i, "the model is standard, the module list is a target decision");
   assert.match(text("catalog/rules/testing/verification-conventions.md"), /no second quality subsystem/i, "no duplicate quality ownership");
 });

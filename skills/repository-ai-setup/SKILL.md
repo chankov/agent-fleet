@@ -53,6 +53,21 @@ up, review, or extend a repository's AI rules from the Fleet catalogue.
    A rule inferred only from code frequency or consistency is a proposal with
    cited evidence — never normative — until the user explicitly accepts it.
 
+## Documentation model
+
+The living specification (`modules/`, `changes/`, `archive/`, defined in the
+catalogue rule `docs/docs-maintenance.md`) is the standard. Include that rule in
+every setup that covers documentation; do not offer the model as one option
+among several. What the target decides is the documentation root, the module
+list, the language, and exceptions. An explicit existing policy that contradicts
+the standard is a conflict to grill, as in boundary 5.
+
+Propose the move of an existing `docs/prds/` and `docs/plans/` layout as its own
+reviewed change with a file map: open records to `changes/`, closed ones to
+`archive/`, inbound links fixed, `agent-fleet docs-check` before and after.
+Accepting the rule does not authorize moving files. Do not convert every module
+at once; the rule's Adoption section says when a module is created.
+
 ## External content destinations
 
 Keep overrides, provenance and lifecycle state in the checkout's real `.ai/`.

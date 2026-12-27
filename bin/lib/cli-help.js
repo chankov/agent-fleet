@@ -135,6 +135,26 @@ Exit codes:
 `);
     return;
   }
+  if (sub === "docs-check") {
+    console.log(`agent-fleet docs-check [root] [options]
+
+  Read-only check of a living-specification documentation tree (default root:
+  docs). Reports broken links and anchors, missing or unexpected module files,
+  duplicate requirement IDs, history without a source, records missing from an
+  index, and oversized files. It does not check whether a statement is true.
+
+Options:
+  --workspace <path>                  Directory the root is relative to (default: cwd)
+  --json                              Emit the machine report on stdout
+  -h, --help                          Show this help
+
+Exit codes:
+  0   no errors; warnings do not fail the run
+  1   could not run (root missing, or not a living-specification layout)
+  2   errors found
+`);
+    return;
+  }
   if (sub === "verify") {
     console.log(`agent-fleet verify [options]
 
@@ -308,6 +328,7 @@ Commands:
   doctor              Find and repair breakage (--fix); advisory findings listed
   verify              Read-only report: manifest × install state × disk (--json)
   inspect             Read-only JSON composition of verify + doctor + desired state for in-session screens
+  docs-check          Read-only structure and link check of a living-specification docs tree
   install             Install from a profile or explicit item ids
   upgrade             Upgrade what is installed, with a three-way merge
   setup               Reconcile Default/Full desired state (interactive in a TTY)

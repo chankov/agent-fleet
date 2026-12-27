@@ -47,7 +47,7 @@ Rules that follow from this:
 
 ## Output Location
 
-By default, save the plan to `docs/plans/{area}/PLAN-{prd-name}-{phase}.md`:
+By default, save the plan to `docs/changes/plans/{area}/PLAN-{prd-name}-{phase}.md`:
 
 - `{area}` — the functional area; match the area of the PRD this plan implements.
 - `{prd-name}` — the name of the PRD this plan implements (e.g. `PRD3-tournament-copy`). If there is no PRD, use a short kebab-case topic slug instead.
@@ -55,7 +55,11 @@ By default, save the plan to `docs/plans/{area}/PLAN-{prd-name}-{phase}.md`:
 
 The task list is **embedded** in the plan file as the `## Task List` section. Do **not** create a separate `todo.md`.
 
-Match the project's existing `docs` vs `Docs` capitalization, and create the directory if it does not exist.
+Match the project's existing `docs` vs `Docs` capitalization, create the directory if it does not exist, and list the new plan in `docs/changes/README.md`. If the resolved name already exists there or under `docs/archive/plans/`, choose another; archived names are never reused.
+
+**Existing layout.** A repository that still keeps its open plans in `docs/plans/` and has no `docs/changes/` stays on that layout until its move is accepted (`/af-setup-rules` proposes it). Never start a second layout beside the first.
+
+**The plan closes into the living specification.** When a plan changes behavior, name the affected `docs/modules/{module}/` files in it and make their update part of the tasks that change the behavior. Its last task moves the plan to `docs/archive/plans/` and updates both indexes; if acceptance or rollout is still pending, the plan stays open and the move waits. The project's documentation maintenance rule holds the details.
 
 **Project overrides:** if `.ai/agent-fleet-overrides.md` has a `## planning-and-task-breakdown` section, its keys (`plan-dir`, `naming`, `todo`) override these defaults — `todo: separate` restores a standalone `todo.md`, and `todo: tracker` routes tasks to an external issue tracker (below). See [docs/agent-fleet-setup.md](../../docs/agent-fleet-setup.md).
 
@@ -237,6 +241,7 @@ Execution is strictly sequential. Close one task before starting the next. No pa
 
 ### Checkpoint: Complete
 - [ ] All acceptance criteria met
+- [ ] Living specification of the touched modules updated (requirements with history, design, changelog)
 - [ ] Ready for review
 
 ## Risks and Mitigations
@@ -304,6 +309,7 @@ Before starting implementation, confirm:
 - [ ] Task dependencies are identified and ordered correctly
 - [ ] Tasks are recorded in the task list target resolved from `todo` (default: the plan's `## Task List`)
 - [ ] No pre-existing incomplete plan was overwritten without explicit user confirmation
+- [ ] A plan that changes behavior names the module specifications it updates
 - [ ] No task touches more than ~5 files
 - [ ] Checkpoints exist between major phases
 - [ ] The human has reviewed and approved the plan

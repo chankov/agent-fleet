@@ -102,7 +102,7 @@ const KNOWN_SECTIONS = {
     keys: {
       "plan-dir": null,
       "naming": null,
-      "todo": oneOf(["embedded", "separate"]),
+      "todo": oneOf(["embedded", "separate", "tracker"]),
     },
   },
   "browser-testing-with-devtools": {

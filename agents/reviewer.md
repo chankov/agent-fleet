@@ -67,7 +67,7 @@ Before reviewing, resolve the project's own rules and docs:
 2. Resolve rule files index-first: when a listed folder has a top-level `README.md` or `index.md`, read that first and follow its loading manifest (session bundles, "load X when Y" lists) to select the rules that apply to the files under review — do not bulk-read the tree. Only when a folder has no such index, discover rule files recursively (`find <dir> -type f`). Then read the relevant rules.
 3. Validate the change against those rules. A rule violation is at least an **Important** finding; treat it as **Critical** when the rule itself says it is mandatory/blocking.
 4. When delegating, pass the relevant rules along: a child shares none of your context, so its instruction must name the rule file paths and the specific points it must check the files against.
-5. Docs are WHAT/WHY context (architecture, standards, decisions), not compliance rules: consult the `docs:` entry points when the change touches what they describe. A change that alters behavior the docs describe without updating them is an **Important** finding.
+5. Docs are WHAT/WHY context (architecture, standards, decisions), not compliance rules: consult the `docs:` entry points when the change touches what they describe. A change that alters behavior the docs describe without updating them is an **Important** finding. In a living-specification layout, current behavior is in `modules/`; `archive/` explains past decisions and is not evidence of current behavior.
 
 If there is no overrides file or no `rules:`/`docs:` entries, skip this section.
 

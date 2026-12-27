@@ -62,7 +62,7 @@ One-off typos, task-specific facts, and anything a test now guards are not lesso
 ### 3. Classify each candidate: rule, doc, or neither
 
 - **Rule (HOW)** — a repeatable implementation constraint future work must comply with. Goes to the `rules:` tree.
-- **Doc (WHAT/WHY)** — the codebase's shape or rationale changed and the docs are now stale. Goes to the `docs:` targets.
+- **Doc (WHAT/WHY)** — the codebase's shape or rationale changed and the docs are now stale. Goes to the `docs:` targets: current behavior and design into the owning module's living specification (`modules/{module}/`), system-wide facts into the shared guides. Never into an archived PRD or plan, and never into an open one as the only record of a current rule.
 - **Neither** — the default. Drop it when: the code or tests now make the mistake impossible, git history already records it, it's specific to this one task, or it restates something the rules already say.
 
 The bar for keeping: *would a future session, reading this line, act differently?* If not, drop it.

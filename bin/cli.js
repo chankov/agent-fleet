@@ -32,6 +32,7 @@ import { acquireWorkspaceLock, breakWorkspaceLock } from "./lib/workspace-safety
 import { publicPlan, publicReport, publicResult } from "./lib/public-plan.js";
 import { runInspect } from "./lib/inspect.js";
 import { printHelp } from "./lib/cli-help.js";
+import { checkDocs } from "./lib/docs-check.js";
 import { assertLocalInstallation, readInstallationState } from '../.pi/harnesses/lib/installation-state.js';
 import { readState, readLegacyRecord, isAgentFleetCheckout, STATE_REL_PATH } from "./lib/state.js";
 import { detectAgent, agentLabel, AGENTS } from "./lib/detect-agent.js";
@@ -154,7 +155,7 @@ if (opts.help) {
 // `verify` stays out of it as well: it is a machine contract (exit codes +
 // --json), and a banner racing onto the stream helps nobody scripting it.
 // `install` and `upgrade` join it for the same reason.
-if (!["update", "check-update", "verify", "install", "upgrade", "uninstall", "doctor"].includes(sub)) {
+if (!["update", "check-update", "verify", "install", "upgrade", "uninstall", "doctor", "docs-check"].includes(sub)) {
   checkAndNotify(pkg.version);
 }
 
@@ -165,6 +166,7 @@ switch (sub) {
   case "doctor":            await cmdDoctor();           break;
   case "verify":            await cmdVerify();           break;
   case "inspect":           await cmdInspect();          break;
+  case "docs-check":        cmdDocsCheck();              break;
   case "install":           warnAlias("install"); await (opts.preset || opts.features ? cmdSetup() : cmdPlanVerb("install")); break;
   case "upgrade":           warnAlias("upgrade"); await cmdPlanVerb("upgrade"); break;
   case "uninstall":         await cmdPlanVerb("uninstall"); break;
@@ -177,6 +179,20 @@ switch (sub) {
 }
 
 // ── commands ──────────────────────────────────────────────────────────────
+
+function cmdDocsCheck() {
+  if (parsed.positionals.length > 1) fail("docs-check accepts one documentation root");
+  let result;
+  try { result = checkDocs(resolve(workspace, parsed.positionals[0] ?? "docs")); } catch (error) { fail(error.message); }
+  if (opts.json) writeJson(result);
+  else {
+    for (const { level, check, path, line, message } of result.findings) {
+      console.log(`${level} [${check}] ${path}${line ? `:${line}` : ""} — ${message}`);
+    }
+    console.log(`${result.files} Markdown files checked: ${result.errors} error(s), ${result.warnings} warning(s).`);
+  }
+  process.exitCode = result.errors ? 2 : 0;
+}
 
 async function cmdSetHermesWatchdog() {
   try {

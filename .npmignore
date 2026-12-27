@@ -32,6 +32,8 @@
 # Source-of-truth docs that live in the repo but should not ship
 docs/ideas/
 docs/prds/
+docs/changes/
+docs/archive/
 docs/plans/
 docs/pi-specs/
 

@@ -19,7 +19,7 @@ test("shipped prompts carry valid provenance and reuse skills by reference", () 
   for (const rel of prompts) {
     assert.ok(existsSync(join(root, rel)), `${rel} exists`);
     const body = text(rel);
-    assert.match(body, /^---\nfleet-template: [a-z-]+\nfleet-source-version: 1\n---\n/);
+    assert.match(body, /^---\nfleet-template: [a-z-]+\nfleet-source-version: [12]\n---\n/);
     assert.match(body, /## (Context|Workflow)/, "bounded task structure");
     assert.match(body, /## (Boundaries|Output and done when)/i, "boundaries and done-when");
     assert.match(body, /existing \w+ skill/i, "reuses a Fleet skill instead of copying its workflow");

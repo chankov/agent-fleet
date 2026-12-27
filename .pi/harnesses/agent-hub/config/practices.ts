@@ -109,7 +109,7 @@ export const PRACTICES: Readonly<Record<PracticeId, PracticeRecord>> = Object.fr
 		roles: ALL_ROLES,
 		method: [
 			"Size the plan to the request. Order tasks by dependency, give each acceptance criteria, keep each task to about five files, and cite the applicable project rule files in the affected criteria.",
-			"An editor saves the plan as one document (alone, or before implementing when the assignment also carries implementation): resolve the directory from `.ai/agent-fleet-overrides.md` → `## planning-and-task-breakdown` → `plan-dir` (default `docs/plans/{area}`) and the name from its `naming` key (default `PLAN-{prd-name}.md`), then end the final response with `PLAN_FILE: <repo-relative path>` on its own line.",
+			"An editor saves the plan as one document (alone, or before implementing when the assignment also carries implementation): resolve the directory from `.ai/agent-fleet-overrides.md` → `## planning-and-task-breakdown` → `plan-dir` (default `docs/changes/plans/{area}`, or `docs/plans/{area}` in a repository still on that layout) and the name from its `naming` key (default `PLAN-{prd-name}.md`), then end the final response with `PLAN_FILE: <repo-relative path>` on its own line.",
 			"A researcher or reviewer returns planning advice or plan critique and writes nothing.",
 		].join("\n"),
 		system1: "When the first step depends on two unsettled assumptions and either could change the sequence, suggest a choice among the listed dependency IDs: which assumption, if false, would invalidate the first step? Next, inspect that dependency's contract or fixture and validate the assumption before ordering tasks.",
@@ -196,6 +196,7 @@ export const PRACTICES: Readonly<Record<PracticeId, PracticeRecord>> = Object.fr
 		roles: ["editor"],
 		method: [
 			"Prefer updating the project's documentation entry points (`docs:` in `.ai/agent-fleet-overrides.md`) over new files, keep indexes and cross-links current, and check every statement against the code.",
+			"Follow the project's documentation rule. Current behavior belongs in the module's living specification (`modules/{module}/`: requirements with history, design, changelog). PRDs and plans are change records: merge their outcome into the module, then move them from `changes/` to `archive/`. Do not edit archived records except to repair a link.",
 			"A compound task (session lessons into rules or docs) follows the compound-learning skill exactly.",
 		].join("\n"),
 	}),

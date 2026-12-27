@@ -31,6 +31,8 @@ tmp/
 ONBOARDING.md
 plans/
 docs/prds/
+docs/changes/
+docs/archive/
 .tmp-proactive-*
 .pi/tmp-*/
 .tmp-*

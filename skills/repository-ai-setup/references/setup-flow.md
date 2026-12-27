@@ -17,6 +17,10 @@ use `agent-fleet configure` only.
   CI workflows; module boundaries with actual consumers; existing document
   templates (PRD / ADR / runbook); current quality gates (`quality:` under
   `## workflows`, CONSTRAINTS.md when present).
+- Documentation: root (`docs/`, `Docs/`, or a separate repository), current
+  layout, open and closed PRDs and plans, candidate modules from code boundaries
+  and existing records, and the result of `agent-fleet docs-check`. For a separate
+  repository, fetch and report whether the checkout is behind its remote.
 - Skip generated, vendor, build, and cache trees. Never read secret values.
 - Classify every finding: **confirmed** (explicit policy — reuse without
   re-asking), **proposed** (code-observed practice with cited files, scope, and
@@ -52,7 +56,8 @@ One question at a time. Each question carries:
 
 Typical families: canonical practice among conflicting patterns; formatter /
 analyzer policy vs. established variants (no semantic reorder); local module
-boundaries and exceptions; allowed document types, paths, and indexes;
+boundaries and exceptions; documentation root, module list, and moving an
+existing docs layout (the living-specification model itself is not a question);
 blocking vs. advisory verification and which existing checker owns it; which
 optional roles and tool integrations materially help; handling of existing
 edits, replacements, retirements, and unresolved conflicts.
@@ -88,6 +93,12 @@ it and proceed. In headless runs produce analysis and proposal only.
    ```sh
    agent-fleet configure --rules .ai/rules --docs docs/README.md --expect-hash <expectedHash> --yes --workspace <project>
    ```
+
+   The `spec-dir` and `plan-dir` defaults already match the standard under
+   `docs/`. For another documentation root, show the user the exact
+   `## spec-driven-development` and `## planning-and-task-breakdown` lines to add;
+   `configure` does not write them. Writing to a separate documentation
+   repository also needs Fleet installed in the common parent directory.
 
    Omit a key to leave it byte-identical. Repeat the preview to confirm a
    no-op. Missing configured paths warn and continue; they never fail setup.

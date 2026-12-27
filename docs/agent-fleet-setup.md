@@ -687,20 +687,39 @@ it here, and the reader picks it up.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `spec-dir` | `docs/prds/{area}` | Directory specs are written to |
-| `naming` | `PRD{n}-{topic}` | File name pattern; `{n}` = next free PRD number, `{topic}` = kebab-case slug |
+| `spec-dir` | `docs/changes/prds/{area}` | Directory open specs are written to |
+| `naming` | `PRD{n}-{topic}` | File name pattern; `{n}` = next free PRD number across the open and archived specs, `{topic}` = kebab-case slug |
 
-Default output: `docs/prds/{area}/PRD{n}-{topic}.md`.
+Default output: `docs/changes/prds/{area}/PRD{n}-{topic}.md`.
 
 ### `planning-and-task-breakdown`
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `plan-dir` | `docs/plans/{area}` | Directory plans are written to |
+| `plan-dir` | `docs/changes/plans/{area}` | Directory open plans are written to |
 | `naming` | `PLAN-{prd-name}-{phase}` | File name pattern; `{phase}` suffix only when a plan spans multiple files |
-| `todo` | `embedded` | `embedded` keeps the task list inside the plan; `separate` writes a standalone `todo.md` |
+| `todo` | `embedded` | `embedded` keeps the task list inside the plan; `separate` writes a standalone `todo.md`; `tracker` puts the tasks in the project's issue tracker |
 
-Default output: `docs/plans/{area}/PLAN-{prd-name}-{phase}.md`, task list embedded.
+Default output: `docs/changes/plans/{area}/PLAN-{prd-name}-{phase}.md`, task list embedded.
+
+### Documentation layout
+
+Specs and plans are change records. They stay in `docs/changes/` while open and
+move to `docs/archive/` once their outcome is in the living specification under
+`docs/modules/{module}/` (`README.md`, `requirements.md`, `design.md`,
+`CHANGELOG.md`). `/af-setup-rules` installs the full rule as
+`.ai/rules/docs/docs-maintenance.md`.
+
+- A repository that keeps open records in `docs/prds/` or `docs/plans/` and has no
+  `docs/changes/` stays on that layout until you accept a move. To keep it
+  permanently, set `spec-dir` and `plan-dir` to those paths.
+- For a separate documentation repository, install Fleet in the common parent
+  directory and set both keys to paths relative to it, for example
+  `spec-dir: my-docs/changes/prds/{area}`. See
+  [external project AI content](external-project-ai-content.md#non-git-parent-workspaces).
+- `npx @chankov/agent-fleet docs-check [root]` checks links, module files,
+  requirement IDs and history, indexes, and file sizes. It is read-only and exits
+  `0` without errors, `2` with errors, and `1` when it cannot run.
 
 ### `browser-testing-with-devtools`
 
@@ -1012,11 +1031,11 @@ back to that reader's default.
 # Keys not listed keep the default. Absent file/section → pure defaults.
 
 ## spec-driven-development
-spec-dir: docs/prds/{area}
+spec-dir: docs/changes/prds/{area}
 naming:   PRD{n}-{topic}
 
 ## planning-and-task-breakdown
-plan-dir: docs/plans/{area}
+plan-dir: docs/changes/plans/{area}
 naming:   PLAN-{prd-name}-{phase}
 todo:     embedded
 

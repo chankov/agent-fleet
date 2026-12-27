@@ -56,11 +56,11 @@ test("a canonical file matching the documented template is clean", () => {
 # Comment lines are ignored.
 
 ## spec-driven-development
-spec-dir: docs/prds/{area}
+spec-dir: docs/changes/prds/{area}
 naming:   PRD{n}-{topic}
 
 ## planning-and-task-breakdown
-plan-dir: docs/plans/{area}
+plan-dir: docs/changes/plans/{area}
 naming:   PLAN-{prd-name}-{phase}
 todo:     embedded
 
@@ -492,5 +492,15 @@ thinking.editor: warp
     assert.deepEqual({ repaired, deleted, skipped }, { repaired: 0, deleted: 0, skipped: 0 });
   } finally {
     rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("every documented todo target is accepted", (t) => {
+  for (const todo of ["embedded", "separate", "tracker"]) {
+    const dir = mkdtempSync(join(tmpdir(), "af-overrides-todo-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, ".ai"));
+    writeFileSync(join(dir, ".ai/agent-fleet-overrides.md"), `## planning-and-task-breakdown\ntodo: ${todo}\n`);
+    assert.deepEqual(validateOverrides({ workspace: dir }), []);
   }
 });

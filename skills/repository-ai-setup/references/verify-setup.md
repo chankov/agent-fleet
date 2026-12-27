@@ -9,6 +9,7 @@ Start a fresh session (or a fresh prompt context) and confirm the configured pol
 ## Binding sweep
 
 - Links: every reference in the new and touched `.ai/` files resolves to a real target file; no catalogue (`catalog/…`) path leaks into `.ai/`.
+- Documentation: `agent-fleet docs-check <root>` reports no new errors compared with the discovery run; no PRD or plan layout exists twice.
 - Triggers: each new rule names the task intent that loads it; no empty rules block when the index is absent.
 - Placeholders: no stale template markers, no invented paths, checks, or commands.
 - Overrides: `agent-fleet configure --dry-run` repeats as a no-op (`write: false`); unknown sections, comments, and unrelated settings are intact.

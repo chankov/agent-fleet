@@ -9,7 +9,7 @@ Catalogue templates are starting points, not target policy. Select only entries 
 | Planning, changing, or reviewing JavaScript code | [languages/javascript.md](languages/javascript.md) | Bind to the target runtime, module format, and formatter/linter; never inherit bundler, store, or client defaults. |
 | Planning database schema or data changes | [languages/sql.md](languages/sql.md) | Bind to the target engine and migration mechanism; dialect-aware guidance only, never a deployment pipeline. |
 | Planning, changing, or reviewing Vue components | [frameworks/vue.md](frameworks/vue.md) | Bind to the installed Vue version and API style; framework profile, never a language rule or component inventory. |
-| Creating or maintaining documentation | [docs/docs-maintenance.md](docs/docs-maintenance.md) | Bind to the target's accepted document types, paths, and index; no imported taxonomy. |
+| Creating or maintaining documentation, or changing behavior it describes | [docs/docs-maintenance.md](docs/docs-maintenance.md) | The standard living-specification model; bind the module list, documentation root, language, and exceptions. |
 | Binding policy to observable checks | [testing/verification-conventions.md](testing/verification-conventions.md) | Link every rule to a real checker or assign review; no invented thresholds. |
 | Authoring repository AI rules or task prompts | [policy-authoring.md](ai/policy-authoring.md) | Clear triggers, scope, rationale, and checkable outcomes without model-specific prescriptions. |
 | Changing externally consumed interfaces | [public-contracts.md](architecture/public-contracts.md) | Bind compatibility checks and exceptions to actual consumers and accepted policy. |

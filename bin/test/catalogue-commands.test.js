@@ -19,7 +19,7 @@ test("shipped commands declare inputs, discovery, and one done-when", () => {
   for (const rel of commands) {
     assert.ok(existsSync(join(root, rel)), `${rel} exists`);
     const body = text(rel);
-    assert.match(body, /^---\nfleet-template: [a-z-]+\nfleet-source-version: 1\n---\n/);
+    assert.match(body, /^---\nfleet-template: [a-z-]+\nfleet-source-version: [12]\n---\n/);
     assert.match(body, /Inputs:/, "required inputs declared");
     assert.match(body, /discover|trace inbound|establish .* from/i, "target/capability discovery");
     assert.match(body, /## Output and done when/i, "single done-when");

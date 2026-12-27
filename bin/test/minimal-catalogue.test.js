@@ -21,7 +21,7 @@ test("minimal catalogue is indexed and requires semantic adaptation", () => {
   for (const [kind, name] of entries) {
     assert.match(text(`${kind}/README.md`), new RegExp(name.replace(".", "\\.")));
     const body = text(`${kind}/${name}`);
-    assert.match(body, /^---\nfleet-template: [a-z-]+\nfleet-source-version: 1\n---\n/);
+    assert.match(body, /^---\nfleet-template: [a-z-]+\nfleet-source-version: [12]\n---\n/);
     assert.doesNotMatch(body, /RIN\.|Presentation\/|META_PRD\.md|router\.js|\.get\(/);
   }
   assert.match(text("commands/assess-change-impact.md"), /agent-prompts/);

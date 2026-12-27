@@ -34,13 +34,15 @@ Before writing one, answer in one sentence: **what did the human actually ask fo
 
 ## Output Location
 
-By default, save the spec to `docs/prds/{area}/PRD{n}-{topic}.md`:
+A spec is a change record: it proposes changes to the living specification in `docs/modules/{module}/`, which says how the system works today. By default, save it to `docs/changes/prds/{area}/PRD{n}-{topic}.md`:
 
-- `{area}` — the functional area of the codebase the change belongs to. Ask the user or infer it from the change (e.g. `tournaments`, `calendar`, `auth`).
-- `{n}` — the next free PRD number. Scan `docs/prds/` recursively for the highest existing `PRD<number>` and add 1; start at `1` if none exist.
+- `{area}` — the module the change mainly belongs to, or the functional area when no module exists yet. Ask the user or infer it from the change (e.g. `tournaments`, `calendar`, `auth`).
+- `{n}` — the next free PRD number. Scan the spec directory **and** its archive (`docs/archive/prds/`) recursively for the highest existing `PRD<number>` and add 1; start at `1` if none exist. When `spec-dir` is overridden, the archive is the same path with `changes` replaced by `archive`. Archived numbers are never reused.
 - `{topic}` — a short kebab-case slug of the feature.
 
-Match the project's existing `docs` vs `Docs` capitalization, and create the directory if it does not exist.
+Match the project's existing `docs` vs `Docs` capitalization, create the directory if it does not exist, and list the new spec in `docs/changes/README.md`.
+
+**Existing layout.** A repository that still keeps its open specs in `docs/prds/` and has no `docs/changes/` stays on that layout until its move is accepted (`/af-setup-rules` proposes it). Never start a second layout beside the first.
 
 **Project overrides:** if `.ai/agent-fleet-overrides.md` has a `## spec-driven-development` section, its keys (`spec-dir`, `naming`) override these defaults. Absent file or section → use the defaults above. See [docs/agent-fleet-setup.md](../../docs/agent-fleet-setup.md).
 
@@ -87,7 +89,7 @@ Build order: identity → billing, notifications → reporting
 
 **The map is gated like every phase.** The human reviews module boundaries, dependency direction, and build order before any module spec is written. Getting the map wrong is expensive; reviewing ten lines is not.
 
-**Then recurse per module.** Run Specify → Plan → Tasks → Implement for each module in dependency order. Each module gets its own spec, scoped to that module's objective, boundaries, and success criteria. Save the approved map in the same spec directory the Output Convention above resolves to (default `docs/prds/{area}/`), as `CAPABILITY-MAP-{topic}.md`, and give each module its own PRD under the project's normal naming with the module id as the `{topic}` slug. The map, not filename guessing, is the index of what exists.
+**Then recurse per module.** Run Specify → Plan → Tasks → Implement for each module in dependency order. Each module gets its own spec, scoped to that module's objective, boundaries, and success criteria. Save the approved map in the same spec directory the Output Convention above resolves to (default `docs/changes/prds/{area}/`), as `CAPABILITY-MAP-{topic}.md`, and give each module its own PRD under the project's normal naming with the module id as the `{topic}` slug. The map, not filename guessing, is the index of what exists.
 
 ### Phase 1: Specify
 

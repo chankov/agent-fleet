@@ -142,7 +142,7 @@ dispatch_agent({
   agent: "editor",
   practices: ["planning", "implementation", "testing"],
   task: "Plan and add rate limiting to the export endpoint; cover the 429 path with a test",
-  scope: ["src/export", "test/export", "docs/plans"],
+  scope: ["src/export", "test/export", "docs/changes/plans"],
 })
 ```
 
