@@ -20,7 +20,7 @@ Helper-ът не изпълнява binary, не отваря socket, не ст�
 директно и декодира JSON със strict UTF-8 (без заместване на невалидни байтове). BOM също
 участва в hash-а. Тестовете са изцяло offline.
 
-Evidence е тук, а не в `docs/plans/`, защото плановете са gitignored. `0.167-shared.json`
+Evidence е тук, а не при плановете, защото те са частни и не са в това repo. `0.167-shared.json`
 е общ fixture за **два отделно измерени** локални Linux binary експорта, чиито 11 избрани
 source файла са byte-for-byte еднакви. SHA-256 покрива **целите оригинални source файлове**,
 а fragments пазят без нормализация само избраните JSON Pointer стойности. Hash-овете не

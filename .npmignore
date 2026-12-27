@@ -35,7 +35,7 @@ docs/prds/
 docs/changes/
 docs/archive/
 docs/plans/
-docs/pi-specs/
+dev-docs/
 
 # Build / runtime artifacts
 .pi/agent-sessions/

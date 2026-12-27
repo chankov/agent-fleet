@@ -679,7 +679,7 @@ export function registerHub(extensionApi: ExtensionAPI, grant?: SubmissionReadFa
 	// Capability snapshots are not written while a restore runs: a reset default must not become
 	// the branch's latest state before the saved one is adopted.
 	let capabilityPersistenceHeld = false;
-	// The human-confirmed Hub goal over this ledger (docs/prds/PRD-af-goal.md); journaled like the ledger.
+	// The human-confirmed Hub goal over this ledger (docs/hub-goal.md); journaled like the ledger.
 	const goalStore = createGoalStore({ append: (type, data) => pi.appendEntry(type, data), now: () => Date.now(), onChange: goal => {
 		// Only the step that achieves it shows it; a restored achieved goal stays off screen.
 		if (goal?.status === "achieved" && lastAdoptedGoal?.goalId === goal.goalId && lastAdoptedGoal.status !== "achieved") achievedGoalShown = goal.goalId;

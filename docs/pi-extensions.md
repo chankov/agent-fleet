@@ -8,7 +8,7 @@ supporting data it needs, and how the ported set differs from upstream.
 ## Attribution
 
 The session harnesses documented here — together with their supporting agent
-definitions, design specs, and the `justfile` — are ported
+definitions and the `justfile` — are ported
 from the **`pi-vs-claude-code`** project:
 
 - **Author:** [disler](https://github.com/disler) (IndyDevDan)
@@ -16,7 +16,7 @@ from the **`pi-vs-claude-code`** project:
 - **License:** MIT — Copyright (c) 2026 IndyDevDan
 
 Ported files retain their original authorship; this repo adapts them to its layout and
-conventions. Runtime design specs for the imported harnesses live in `docs/pi-specs/`.
+conventions.
 
 The model-poll / debate / merge mechanism (`.pi/agents/voices.yaml`, `/af-poll` and
 `poll_panel`, `/af-debate` and `debate_panel`, `just flow poll`, `just flow debate`) follows the *form* of
@@ -442,8 +442,6 @@ These ported files are runtime dependencies of the extensions above:
   (`playwright-cli`), which is **not** bundled — install it once with
   `npm install -g @playwright/cli@latest` (deterministic setup checks for it when
   the bowser skill is selected). Docs: <https://playwright.dev/agent-cli/installation>.
-- **`docs/pi-specs/`** — the original design specifications: `agent-forge` (now consolidated
-  into `agent-hub`), `agent-workflow` (retired `agent-chain`), and `damage-control`.
 
 ---
 

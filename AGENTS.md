@@ -20,6 +20,13 @@ include a proportionate alignment note and distinguish current guarantees from
 proposed behavior. Surface conflicts for a maintainer decision rather than
 silently changing these principles.
 
+## Developer Documentation
+
+Requirements, design records, PRDs and plans live in `dev-docs/`, a private Git
+repository that this one ignores. Read `dev-docs/README.md` first when it exists;
+a public clone and a worktree do not have it. `docs/` holds public user guides only.
+Commit `dev-docs/` separately, and never link to it from a public file.
+
 ## Skill-Driven Execution
 
 ### Core Rules

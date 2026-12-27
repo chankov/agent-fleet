@@ -2,7 +2,7 @@
 //
 // The manifest is the deterministic installer's catalogue: what can be
 // installed, for which agent, from where, to where, with which strategy.
-// See plans/deterministic-installer-manifest-spec.md for the normative schema.
+// This module is the normative schema.
 //
 // It is GENERATED from the repository tree, never hand-written. Everything
 // mechanical (which skills exist, which agent has a source for a command) is

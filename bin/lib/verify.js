@@ -7,7 +7,7 @@
 // that plan executed. Keeping the state computation in one place is what stops
 // setup and doctor from drifting apart.
 //
-// See plans/deterministic-installer-manifest-spec.md §4.1 for the state table.
+// See docs/npm-install.md ("What reconcile does to each file") for the state table.
 
 import { readInstallationState, RETIRED_INSTALLATION_OWNER_MESSAGE } from '../../.pi/harnesses/lib/installation-state.js';
 import { existsSync, readFileSync, statSync } from "node:fs";

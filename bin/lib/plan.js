@@ -11,8 +11,8 @@
 // writes nothing. Two runs against an unchanged workspace produce identical
 // output.
 //
-// See plans/deterministic-installer-manifest-spec.md §4 for the state and merge
-// tables this implements, and plans/deterministic-installer.md phases 3 and 5.
+// See docs/npm-install.md ("What reconcile does to each file") for the state and
+// merge table this implements.
 
 import { itemsForAgent, resolveSelection, loadSnapshotManifest } from "./manifest.js";
 import { evaluateWorkspace, resolveBaseRoot } from "./verify.js";

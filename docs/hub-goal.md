@@ -254,4 +254,4 @@ The Hub runs the operator's turn in its own host process, so Pi itself never rep
 | `agent-hub/durable-entry.ts` | The Durable request events (`started`, `settled`) the goal follows, and steering |
 | `agent-hub/attach-import.ts` | Copies the goal and the Hub state from the previous journal when a session is continued |
 
-The design and its decisions are in the local PRD `docs/prds/PRD-af-goal.md`, which is not published.
+The original design decisions are in a private maintainer record, which is not published.

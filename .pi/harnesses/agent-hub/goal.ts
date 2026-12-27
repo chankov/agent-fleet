@@ -4,7 +4,7 @@ import type { ObligationStatus, ProcessVerdict } from "./process-obligations.ts"
 import { safeTerminalText } from "../lib/fleet-strip-view.ts";
 
 // Hub goal: a human-confirmed completion condition over the existing assertion
-// ledger and process verdict (docs/prds/PRD-af-goal.md, section 3). This module is
+// ledger and process verdict (docs/hub-goal.md). This module is
 // pure: no Pi, no filesystem, no model. The host supplies the recorded state.
 
 export const GOAL_SCHEMA = "agent-fleet.goal/v1" as const;
@@ -179,7 +179,7 @@ export function pausedGoal(goal: GoalRecord, reason: GoalPauseReason, detail: st
 	return { ...goal, status: "paused", pause: { reason, detail: bounded }, updatedAt: now };
 }
 
-// ── After a turn settles (docs/prds/PRD-af-goal.md, 4.2) ─────────────────────
+// ── After a turn settles (docs/hub-goal.md) ─────────────────────
 
 /** Marks the Hub's own follow-up turn; the input handler recognises it by this prefix. */
 export const GOAL_CONTINUATION_MARKER = "[Hub goal — not met]";

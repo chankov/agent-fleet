@@ -5,7 +5,7 @@ import { isLiveGoal, type GoalController, type GoalStore } from "../goal-runtime
 import { GOAL_PAUSE_WORDS } from "../../lib/goal-view.ts";
 import { safeTerminalText as safe } from "../../lib/fleet-strip-view.ts";
 
-// `/af-goal`: the human's controls over the Hub goal (docs/prds/PRD-af-goal.md, 4.1 and 4.3).
+// `/af-goal`: the human's controls over the Hub goal (docs/hub-goal.md).
 // The model has no counterpart for clear, resume or activation.
 
 export type GoalCommand =

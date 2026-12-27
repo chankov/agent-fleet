@@ -3,7 +3,7 @@
 // `.ai/agent-fleet-state.json` records what agent-fleet installed into a
 // workspace: which items, which files, which method, and the content hash at
 // install time. It is the machine contract that replaces parsing the prose
-// install record — see plans/deterministic-installer-manifest-spec.md §3.
+// install record.
 //
 // Two things depend on it that prose cannot provide:
 //   • ownership — an entry means "we installed this"; anything absent is never

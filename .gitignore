@@ -39,3 +39,6 @@ docs/archive/
 .codex/config.toml
 .codex/config.toml.s5c-backup-20261029T064030Z
 .pi/t/
+
+# Developer documentation: its own private Git repository, never published
+dev-docs/

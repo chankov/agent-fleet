@@ -36,7 +36,8 @@ justfile      → Recipes to launch pi with each harness plus the single public 
 .pi/skills/   → pi-runtime skills (e.g. bowser browser automation)
 .pi/damage-control-rules.yaml → rule set for the damage-control harness
 references/   → Supplementary checklists (testing, performance, security, accessibility, observability); each installs as a companion of the skills that cite it
-docs/         → ARCHITECTURE.md (runtime layers + module map), UPSTREAM-SKILLS.md (vendoring policy — update it when touching vendor/ or shadowed skills), MIGRATION-agent-fleet.md (major-release migration matrix), setup guides, agent-fleet-setup.md (per-project overrides + ownership), npm-install.md (deterministic lifecycle reference), claude-code-coms-bridge.md and coms-hermes-bridge.md (bridge references), plus pi-extensions.md and pi-specs/ for the pi extensions
+docs/         → ARCHITECTURE.md (runtime layers + module map), UPSTREAM-SKILLS.md (vendoring policy — update it when touching vendor/ or shadowed skills), MIGRATION-agent-fleet.md (major-release migration matrix), setup guides, agent-fleet-setup.md (per-project overrides + ownership), npm-install.md (deterministic lifecycle reference), claude-code-coms-bridge.md and coms-hermes-bridge.md (bridge references), plus pi-extensions.md for the pi extensions. Public user and setup guides only
+dev-docs/     → PRIVATE developer documentation: its own Git repository, ignored here and never packaged. modules/ (living specification), changes/ (open PRDs and plans), archive/ (closed ones). Start at dev-docs/README.md; absent in a public clone and in worktrees
 ```
 
 ## Skills by Phase
@@ -82,6 +83,7 @@ docs/         → ARCHITECTURE.md (runtime layers + module map), UPSTREAM-SKILLS
 
 ## Boundaries
 
+- Always: Keep requirements, design records, PRDs and plans in `dev-docs/`, and user guides in `docs/`. When a change touches an area that has a module in `dev-docs/modules/`, update that module in the same piece of work and commit it in the `dev-docs` repository. Never link from a public file into `dev-docs/`
 - Always: Follow the skill-anatomy.md format for new skills
 - Always: Treat pi as the only coding agent. Claude Code is a **coms peer**, never an install target — it joins a fleet through `.pi/agent-fleet/scripts/coms-claude-bridge.ts` (`just fleet peer <name> --runner claude-code`), reads `skills/peer-coms`, and reports turns through `.pi/agent-fleet/hooks/coms-stop-hook.mjs`. Adding a `.claude/` install path for anything else re-opens a runtime we deliberately closed — see `docs/claude-code-coms-bridge.md`
 - Never: Add skills that are vague advice instead of actionable processes

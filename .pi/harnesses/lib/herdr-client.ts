@@ -5,7 +5,7 @@
 // file opens the socket directly.
 //
 // Wire facts this client is built on (validated live against herdr 0.7.1,
-// protocol 14 — see docs/plans/herdr/spike-notes.md):
+// protocol 14):
 // - ndjson over a unix socket; the server closes the connection after each
 //   response, so request() opens a fresh connection per call.
 // - events.subscribe is the exception: the connection stays open and streams

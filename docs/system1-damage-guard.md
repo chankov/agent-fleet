@@ -185,9 +185,8 @@ structured error script values retain advice. Therefore not every failure or
 script surface carries visible coverage. Older version-specific compatibility
 observations elsewhere remain historical, not superseded universal claims.
 
-`npm run test:damage-guard` remains absent until F12; it is the required later
-acceptance command, not a documentation check or an executed F11 test. No A1–A8
+`npm run test:damage-guard` runs the local D6 tests. A pass is not acceptance: no A1–A8
 assertion is proven by these documents or by module presence. Packaging, final
 regression, independent review, Checkpoint D and final acceptance remain open.
-The original implementation record is a maintainer working-tree plan
-(`docs/plans/`, not published).
+The original implementation record is a private maintainer plan
+that is not published.

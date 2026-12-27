@@ -2,7 +2,7 @@
  * fleet-config/snapshot — deterministic, side-effect-free collection of the
  * configuration facts a live Fleet session can show without a model.
  *
- * Boundaries (see docs/plans/todo/PLAN-fleet-config-screen.md):
+ * Boundaries:
  *   - Only file facts: existence, size, parse, sha256 against a recorded hash,
  *     environment variable present/absent. Installer rules (item states,
  *     action kinds, feature availability) stay in bin/lib and arrive through

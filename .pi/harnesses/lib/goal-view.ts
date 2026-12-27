@@ -1,7 +1,7 @@
 import type { ThemeLike } from "./fleet-dashboard-view.ts";
 import { safeTerminalText, type TextMetrics } from "./fleet-strip-view.ts";
 
-// The Hub goal checklist below the prompt (docs/prds/PRD-af-goal.md, 4.4). Pure and
+// The Hub goal checklist below the prompt (docs/hub-goal.md). Pure and
 // display-cell bounded; the host passes an already evaluated view and never reads
 // the filesystem while painting.
 

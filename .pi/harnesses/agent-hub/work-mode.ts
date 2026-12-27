@@ -16,7 +16,7 @@ export const VERIFICATION_TOOLS = ["set_assertions", "update_assertion", "get_as
 /** Compatibility export for callers that need every orchestration-owned tool. */
 export const ORCHESTRATION_TOOLS = [...FLEET_TOOLS, ...VERIFICATION_TOOLS] as const;
 
-/** Hub goal (docs/prds/PRD-af-goal.md): proposing is always available; only a human activates. */
+/** Hub goal (docs/hub-goal.md): proposing is always available; only a human activates. */
 export const GOAL_TOOLS = ["propose_goal"] as const;
 /** Listed only while a goal is held for the task. */
 export const HELD_GOAL_TOOLS = ["pause_goal"] as const;

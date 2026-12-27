@@ -15,7 +15,7 @@
 // The state file is written even when the pass fails partway: a workspace with
 // files but no record of them is worse than one that admits what it has.
 //
-// See plans/deterministic-installer.md phase 4.
+// See docs/npm-install.md for the transaction and recovery contract.
 
 import {
   existsSync, mkdirSync, copyFileSync, writeFileSync, readFileSync,
