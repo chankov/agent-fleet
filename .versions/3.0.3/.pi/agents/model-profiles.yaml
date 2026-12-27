@@ -1,0 +1,82 @@
+# Flat profiles switch named roles (researcher, reviewer, editor) and per-practice
+# choices (<role>.<practice>); version: 2 profiles switch the complete fleet. See
+# docs/agent-fleet-setup.md for defaults, child roles, services and policies.
+mix-max:
+  reviewer: xai/grok-4.7
+  editor: openai-codex/gpt-6.3-astra
+  # Keeps the retired planner and security-auditor choices (D9).
+  editor.planning: openai-codex/gpt-6.3-astra
+  reviewer.security: openai-codex/gpt-6.2-sol
+local-workers:
+  version: 2
+  defaults:
+    model: &qwenWorkers omlx/Qwen4-35B-A3B-4bit
+    thinking: off
+  allowed-models:
+    - *qwenWorkers
+  fallback: none
+  routing: native
+  agents:
+    editor: *qwenWorkers
+    researcher: *qwenWorkers
+    reviewer: *qwenWorkers
+  subagents:
+    editor:
+      recon: *qwenWorkers
+      verifier: *qwenWorkers
+    reviewer:
+      preflight: *qwenWorkers
+      quality: *qwenWorkers
+      perf: *qwenWorkers
+      docs: *qwenWorkers
+      feasibility: *qwenWorkers
+      deps: *qwenWorkers
+  services:
+    watchdog: *qwenWorkers
+    return-extractor: *qwenWorkers
+  panel:
+    - name: qwen-a
+      model: *qwenWorkers
+    - name: qwen-b
+      model: *qwenWorkers
+    - name: qwen-integrator
+      model: *qwenWorkers
+      integrator: true
+
+# Single-model local profile. Every role and service uses omlx/Qwen4-35B-A3B-4bit.
+local-full:
+  version: 2
+  defaults:
+    model: &qwenFull omlx/Qwen4-35B-A3B-4bit
+    thinking: off
+  allowed-models:
+    - *qwenFull
+  fallback: none
+  routing: native
+  dispatcher: *qwenFull
+  agents:
+    editor: *qwenFull
+    researcher: *qwenFull
+    reviewer: *qwenFull
+  subagents:
+    editor:
+      recon: *qwenFull
+      verifier: *qwenFull
+    reviewer:
+      preflight: *qwenFull
+      quality: *qwenFull
+      perf: *qwenFull
+      docs: *qwenFull
+      feasibility: *qwenFull
+      deps: *qwenFull
+  services:
+    watchdog: *qwenFull
+    return-extractor: *qwenFull
+  panel:
+    - name: qwen-a
+      model: *qwenFull
+    - name: qwen-b
+      model: *qwenFull
+    - name: qwen-integrator
+      model: *qwenFull
+      integrator: true
