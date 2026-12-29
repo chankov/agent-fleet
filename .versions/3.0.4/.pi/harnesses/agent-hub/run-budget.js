@@ -1,0 +1,208 @@
+// Usage accounting. Dispatch/research counts and task/turn duration are observable,
+// never continuation quotas, and they appear only in /af-hub-report and /af-audit.
+// The watchdog's silence rule, cancellation and context recycling bound a physical run.
+// There is no task tier (2026-11-30, PLAN-goal-led-autonomy task 11): risk and scope,
+// declared with set_risk_scope, and the goal carry what the tier used to.
+
+// Session-recycle context threshold (percent, measured over input+cacheRead+
+// cacheWrite): beyond this, resuming the specialist session mostly re-bills
+// stale context, so a fresh session is cheaper than the memory is worth.
+export const RECYCLE_CONTEXT_PCT = 60;
+
+// Hard ceiling: at or past a full window the accumulated session no longer
+// fits, so no threshold override may keep it alive. Session 1 of the
+// post-mortem logged 315% → 176% → 100% while the configured threshold was
+// still being consulted as if it were advisory.
+export const HARD_RECYCLE_CONTEXT_PCT = 100;
+
+// Session recycling, delegation and the specialist's run bound do not depend on a task tier
+// (2026-11-30, PLAN-goal-led-autonomy tasks 4 and 5): a specialist's session is recycled after this
+// many runs (or by context, see shouldRecycleSession), delegation is always available within its own
+// caps (helpers.ts: 4 helpers, depth 1), and no specialist, research helper or delegate has a turn
+// deadline. The watchdog stops one after DEFAULT_WATCHDOG_SILENCE_MS without observed activity
+// (silence-clock.ts, spawn.ts); `watchdog-silence-min` changes the threshold, nothing turns it off.
+export const SPECIALIST_RECYCLE_RUNS = 5;
+export const DEFAULT_WATCHDOG_SILENCE_MS = 15 * 60_000;
+
+/** Overrides may only lower the recycle run count and set the silence threshold. Legacy quota and deadline overrides are ignored. */
+export function resolveTurnBudget(overrides = {}) {
+	const recycle = overrides.recycleRuns;
+	return {
+		recycleRuns: recycle === undefined || recycle === null ? SPECIALIST_RECYCLE_RUNS : Math.min(SPECIALIST_RECYCLE_RUNS, recycle),
+		delegation: true,
+		silenceMs: Number.isSafeInteger(overrides.watchdogSilenceMs) && overrides.watchdogSilenceMs > 0 ? overrides.watchdogSilenceMs : DEFAULT_WATCHDOG_SILENCE_MS,
+	};
+}
+
+/**
+ * Recycle the specialist's accumulated session before this run? True when the
+ * session already served `recycleRuns` runs, its context reached a full window
+ * (HARD_RECYCLE_CONTEXT_PCT, not overridable), or it passed the configured
+ * RECYCLE_CONTEXT_PCT — resuming past any of those mostly re-bills stale
+ * context on every subsequent model call.
+ */
+export function shouldRecycleSession(runsSinceFresh, contextPct, budget, thresholdPct = RECYCLE_CONTEXT_PCT) {
+	if (runsSinceFresh <= 0) return false;
+	if (contextPct >= HARD_RECYCLE_CONTEXT_PCT) return true;
+	if (budget.recycleRuns != null && runsSinceFresh >= budget.recycleRuns) return true;
+	return contextPct >= thresholdPct;
+}
+
+/**
+ * The one case recycling cannot fix: a *fresh* session already measured over a
+ * full window means a single run overflowed on its own, so there is no
+ * accumulated history to drop. Either `contextWindow` is wrong for that
+ * provider or the run genuinely ran over — both need a human, not a retry.
+ * Returns the diagnostic line, or null when recycling covers the situation.
+ */
+export function contextOverflowDiagnostic(runsSinceFresh, contextPct, { agent = "agent", model = "unknown model" } = {}) {
+	if (runsSinceFresh > 0) return null;
+	if (!(contextPct >= HARD_RECYCLE_CONTEXT_PCT)) return null;
+	return (
+		`⚠ ${agent} measured ${Math.round(contextPct)}% context on a fresh session (${model}) — ` +
+		"recycling cannot help, one run overflowed the window on its own. Either the resolved " +
+		"contextWindow is wrong for this provider or the run genuinely ran over: check the model's " +
+		"declared window and narrow the task's inputs."
+	);
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Task clock — active time is visible accounting, never a continuation quota
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * ACTIVE milliseconds in one turn: wall clock minus the time the human was away.
+ * A lunch break, an overnight pause or a long `ask_user` answer is not fleet work,
+ * so the reported task duration excludes it.
+ */
+export function turnActiveMs(turnStartedAt, now, askUserWaitMs = 0) {
+	if (!turnStartedAt) return 0;
+	return Math.max(0, now - turnStartedAt - Math.max(0, askUserWaitMs || 0));
+}
+
+/** A serializable, deterministic task clock. `active` is authoritative. */
+export function createTaskClock() {
+	return { active: false, accumulatedMs: 0, turnStartedAt: 0, askUserWaitMs: 0 };
+}
+
+/**
+ * Open a task turn. A still-open prior interval is closed first as defensive
+ * recovery for a missing end event; normal turns are closed by agent_end.
+ */
+export function openTaskClock(clock, now) {
+	const base = clock?.active ? closeTaskClock(clock, now) : { ...createTaskClock(), ...clock };
+	return { ...base, active: true, turnStartedAt: now, askUserWaitMs: 0 };
+}
+
+/** Add a completed ask_user wait to the currently open turn. */
+export function addTaskClockWait(clock, waitMs) {
+	if (!clock?.active) return { ...createTaskClock(), ...clock };
+	return {
+		...clock,
+		askUserWaitMs: Math.max(0, clock.askUserWaitMs || 0) + Math.max(0, waitMs || 0),
+	};
+}
+
+/** Finished turns plus the open turn, excluding completed and in-flight waits. */
+export function taskClockElapsedMs(clock, now, openWaitMs = 0) {
+	if (!clock) return 0;
+	const accumulated = Math.max(0, clock.accumulatedMs || 0);
+	if (!clock.active) return accumulated;
+	return accumulated + turnActiveMs(
+		clock.turnStartedAt,
+		now,
+		Math.max(0, clock.askUserWaitMs || 0) + Math.max(0, openWaitMs || 0),
+	);
+}
+
+/** Close the current turn once. Repeated closes are no-ops. */
+export function closeTaskClock(clock, now) {
+	const base = { ...createTaskClock(), ...clock };
+	if (!base.active) return base;
+	return {
+		active: false,
+		accumulatedMs: taskClockElapsedMs(base, now),
+		turnStartedAt: 0,
+		askUserWaitMs: 0,
+	};
+}
+
+/**
+ * Open a fresh task window. During an active turn, the new task begins at the
+ * reset instant; between turns, no timestamp is carried into the next task.
+ */
+export function resetTaskClock(clock, now) {
+	const active = clock?.active === true;
+	return {
+		active,
+		accumulatedMs: 0,
+		turnStartedAt: active ? now : 0,
+		askUserWaitMs: 0,
+	};
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Heavy practice gate (B3) — the apparatus follows the declared scope and risk
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// "A trivial ask gets one specialist" was prose in the system prompt, and prose
+// lost: a one-line Azure permission change was routed through planner →
+// plan-reviewer → security-auditor and grew a 1216-line plan. A heavy practice
+// opens a pipeline (plans, reviews, findings that ratchet back into the plan), so
+// it is refused in code unless the task's declared scope is wide or its risk high.
+// Until 2026-11-30 the task tier decided this; the tier is a model label and no
+// longer sizes the process (PHILOSOPHY.md, Proportionality).
+
+// Roles replaced personas (PLAN-11-01): weight now comes from the practices an
+// assignment opens, and the only reviewer is the `reviewer` role.
+export const HEAVY_PRACTICES = ["architecture"];
+export const HEAVY_REVIEW_PRACTICES = ["security"];
+export const REVIEW_PERSONAS = ["reviewer"];
+
+/**
+ * Refuse a heavy practice unless the task's declared scope is wide or its risk is
+ * high. Returns null when allowed, else { reason, message }.
+ */
+export function checkScopePersonaGate(process, persona, practices = []) {
+	const scope = process?.scope ?? "unknown", risk = process?.risk ?? "unknown";
+	if (scope === "wide" || risk === "high") return null;
+	const name = basePersonaName(persona);
+	const ids = (practices || []).map(id => String(id).trim().toLowerCase());
+	const heavy = ids.filter(id => HEAVY_PRACTICES.includes(id) || (name === "reviewer" && HEAVY_REVIEW_PRACTICES.includes(id)));
+	if (!heavy.length) return null;
+	const label = `${name} with ${heavy.join(", ")}`;
+	return {
+		reason: "scope_persona_gate",
+		message: `⚠ ${label} needs a wide scope or a high risk; this task is declared scope ${scope}, risk ${risk}.\n` +
+			`Below that the apparatus is one specialist plus its own evidence: no planning pipeline, no plan review, ` +
+			`no separate audit pass. Each of those opens a document/finding loop whose output then has to be executed and re-reviewed.\n` +
+			`Either dispatch the assignment that does the actual work (an editor with implementation, testing or ` +
+			`documentation, or a reviewer with independent-review), or — if the work really is wide or risky — call set_risk_scope ` +
+			`with scope "wide" (or risk "high") and a reason naming what it turned out to contain. Do not widen the scope merely to unlock a practice.`,
+	};
+}
+
+/** Reserved infix of a parallel persona instance: builder--p2 ... builder--p16. */
+export const PARALLEL_INSTANCE_INFIX = "--p";
+
+/** The instance name for slot n (2..16) of a persona. */
+export function parallelInstanceName(persona, n) {
+	return `${String(persona || "").trim().toLowerCase()}${PARALLEL_INSTANCE_INFIX}${n}`;
+}
+
+/**
+ * The persona a parallel instance was cloned from; any other name is returned
+ * normalized. Role rules use it so an instance keeps the base persona's review
+ * meaning and practice gates. Agent keys are slugs, so the instance marker is the
+ * reserved `--p<n>` suffix rather than a plain `-<n>` that a real name may use.
+ */
+export function basePersonaName(persona) {
+	const name = String(persona || "").trim().toLowerCase();
+	const match = /^(.+)--p([2-9]|1[0-6])$/.exec(name);
+	return match ? match[1] : name;
+}
+
+export function isReviewPersona(persona) {
+	return REVIEW_PERSONAS.includes(basePersonaName(persona));
+}
