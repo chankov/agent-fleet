@@ -95,6 +95,14 @@ export function linuxUserNamespaceSandboxAvailable(): boolean {
 	return probe.status === 0;
 }
 
+/** True only when this host's own write-isolation backend really starts a child. */
+export function nativeSandboxAvailable(): boolean {
+	if (process.platform !== "darwin") return linuxUserNamespaceSandboxAvailable();
+	const backendPath = findExecutable("sandbox-exec");
+	// Seatbelt refuses to nest, so an existing binary is not enough inside another sandbox.
+	return !!backendPath && spawnSync(backendPath, ["-p", "(version 1)(allow default)", "/usr/bin/true"], { stdio: "ignore", timeout: 5_000 }).status === 0;
+}
+
 function quoteSeatbelt(value: string): string {
 	return `\"${value.replace(/\\/g, "\\\\").replace(/\"/g, '\\"')}\"`;
 }

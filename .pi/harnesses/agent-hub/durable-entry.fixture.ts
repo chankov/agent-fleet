@@ -5,7 +5,7 @@ import { once } from "node:events";
 import {registerFixturePeer,fixturePeerTurn} from './durable-coms.fixture.ts';
 import { groupFixture } from './durable-group.fixture.ts';
 import { canonicalExecutor, createNoProgressGuard } from './no-progress.ts';
-import { mkdtempSync, mkdirSync, appendFileSync, readFileSync, existsSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, appendFileSync, readFileSync, existsSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -21,7 +21,8 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 export async function exercise(t: TestContext, terminal: boolean, crash: boolean | 'stopped-without-receipt' | 'compare' | 'a1-background' | 'editor-background' | 'operator-stop' | 'stop-background' | 'group-pty' | 'coms' | 'compaction-policy' | 'codex-inbound' | 'background-group' | 'parallel-group' | 'batch' | 'journal' | 'stale' | 'before' | 'result' | 'worktree' | 'decision' | 'expiry' | 'panel' | 'panel-cancel' | 'request-cancel' | 'missing-binding' | 'research' | 'research-budget' | 'research-cancel' | 'research-journal-lost' | 'research-journal-lost-running' | 'a1-dispatch' | 'a1-dispatch-deny' | 'a1-research' | 'a1-command-restart' | 'a1-command-recover' | 'editor-allow' | 'editor-approval' | 'editor-permissions' | 'editor-crash' | 'editor-bridge' | 'recover-interrupted' | 'operator-tools'=false, tempRoot = tmpdir(), a3?: { role: 'researcher' | 'reviewer'; id: string; interrupt?: boolean; workerFault?: boolean; probeWrite?: boolean }) {
 	const panelMode=crash==='panel'||crash==='panel-cancel'||crash==='request-cancel';
-	const dir = mkdtempSync(join(tempRoot, "fleet-durable-entry-"));
+	// macOS temp roots are symlinks (/var): the project is canonical, TMPDIR stays as the user has it.
+	const dir = realpathSync(mkdtempSync(join(tempRoot, "fleet-durable-entry-")));
 	const cwd = join(dir, "project");
 	const agentDir = join(dir, "agent");
 	mkdirSync(join(cwd, "agents"), { recursive: true });

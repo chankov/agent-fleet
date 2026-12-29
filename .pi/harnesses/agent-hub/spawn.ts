@@ -21,6 +21,7 @@ import { damageAssignmentEnv, type DamagePhysicalLease, type DamageSpawnRegistra
 import { admitDurableRoleExtensions } from './safety-routing.ts';
 import { validateBoundAssertionIds } from './return-contract.js';
 import { SYSTEM1_API_KEY_ENV } from "../lib/system1/config.js";
+import { parentWatchEnv } from "./child-parent-watch.ts";
 import { confineNativeChild, type WriteIsolationRequest, type WriteIsolationResult } from "./write-isolation.ts";
 /**
  * spawnPiAgent — the ONE place agent-hub code spawns a headless `pi` child and
@@ -430,7 +431,7 @@ async function spawnPiAgentUnchecked(
   endAttempt();return {output:"",stderr:"",exitCode:null,modelUsed:opts.model,toolCallsStarted:0,termination:{reason:"cancelled",confirmed:false,escalated:false},lifecycle:{launched:false,closeSeen:false}};
  }
  checkDamage();
-	const childEnv = {...nativeChildEnv(process.env, opts.env), ...(opts.assignedEvidenceFile ? {[SPECIALIST_EVIDENCE_FILE_ENV]:opts.assignedEvidenceFile} : {}), ...discoveryAttempt?.env,...damageEnv,...(contextAssignment?{[CONTEXT_CHANNEL_ENV]:contextAssignment}:{})};
+	const childEnv = {...nativeChildEnv(process.env, opts.env), ...(opts.assignedEvidenceFile ? {[SPECIALIST_EVIDENCE_FILE_ENV]:opts.assignedEvidenceFile} : {}), ...discoveryAttempt?.env,...damageEnv,...(contextAssignment?{[CONTEXT_CHANNEL_ENV]:contextAssignment}:{}),...(opts.durableRoleTool?{}:parentWatchEnv())};
 	if (opts.durableRoleTool) {
 		const storeDir = opts.durableRoleTool.storeDir;
 		const env = childEnv as NodeJS.ProcessEnv;

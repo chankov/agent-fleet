@@ -1,5 +1,6 @@
 import type { OperatorContext } from "./durable-context.ts";
 import { DatabaseSync } from "./durable-sqlite.ts";
+import { processInstance } from "./process-instance.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -179,11 +180,4 @@ export function claimGeneration(dir: string, key: string): boolean {
   return db.prepare('UPDATE commands SET activated=1 WHERE key=? AND generation >= (SELECT coalesce(max(generation),0) FROM commands WHERE activated=1)').run(key).changes === 1;
  } finally { db.close(); }
 }
-export function processInstance(pid: number): string | null {
- try {
-  const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-  const fields = stat.slice(stat.lastIndexOf(')')+2).split(' ');
-  if (['Z','X'].includes(fields[0]) || !/^\d+$/.test(fields[19])) return null;
-  return readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim()+':'+fields[19];
- } catch { return null; }
-}
+export { processInstance };

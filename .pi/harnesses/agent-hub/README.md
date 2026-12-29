@@ -1568,10 +1568,10 @@ lease or socket loss and must never persist or log the token.
 
 ## Requires
 
-- Linux on x64 or arm64 with `/proc`, Node.js 22.19 or newer, and Pi plus Pi Durable 1.11.0 beside the
+- Linux with `/proc` or macOS, on x64 or arm64, Node.js 22.19 or newer, and Pi plus Pi Durable 1.11.0 beside the
   Hub runtime: run `just fleet deps` once (the launcher stops at its preflight until they are
   installed). A Pi agent directory outside the worktree and configured Pi credentials.
-- A working `bwrap` user-namespace sandbox for editors, reviewer shells, active checks and profiles
+- A working write sandbox (`bwrap` on Linux, the built-in `sandbox-exec` on macOS) for editors, reviewer shells, active checks and profiles
   requiring isolation. See [Durable Hub](../../../docs/durable-hub.md#requirements).
 - The three role definitions (`researcher.md`, `reviewer.md`, `editor.md`, installed in
   `.pi/agents/personas/`; a project file with a role's name may replace one) and (strongly recommended)
@@ -1958,12 +1958,12 @@ on every refresh.
 The Hub runs on the Durable backend only; the full description, with what changed against the
 removed Legacy backend, is in [Durable Hub](../../../docs/durable-hub.md). In short:
 
-- **Starting.** `just fleet` opens a new Durable Hub. It needs Linux (x64 or arm64) with procfs,
+- **Starting.** `just fleet` opens a new Durable Hub. It needs Linux with procfs or macOS (x64 or arm64),
   Node.js 22.19+, Pi and Pi Durable 1.11.0 (`just fleet deps`), a persistent session and configured
   Pi credentials. Every launch Durable cannot serve stops with the reason and starts nothing else:
   another platform, `--no-session`, `--api-key`, Pi's history flags (`--continue`, `--resume`,
   `--session`, `--fork`, `--session-id`) and `--hub-backend legacy`. `--hub-backend durable` is
-  accepted and changes nothing. Without a working `bwrap` sandbox the Hub still starts.
+  accepted and changes nothing. Without a working sandbox the Hub still starts.
   Ordinary inspection can run with read tools alone.
 - **Continuing.** `just fleet --fleet-session <id>` attaches to an existing Hub conversation from
   its original worktree, project and Pi agent directory. The Hub prints that command when it

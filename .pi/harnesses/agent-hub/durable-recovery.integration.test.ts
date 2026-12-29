@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +29,7 @@ test('cancelling a request stops its owner and fences late approval without repl
 test('noninteractive just fleet hub print, JSON and piped stdin use the Durable owner', {timeout:180_000}, t=>exercise(t,false,'batch'));
 
 test('passive projection distinguishes all six states; a receipt alone is not Fleet acceptance', t => {
-    const dir = mkdtempSync(join(tmpdir(), 'fleet-durable-projection-'));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'fleet-durable-projection-')));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const key = digest('request');
     const owner = join(dir, `${key}.owner.json`);
@@ -59,7 +59,7 @@ test('passive projection distinguishes all six states; a receipt alone is not Fl
 });
 
 for (const closes of [true, false]) test(`a host that never claims its request is restarted once, then ${closes ? "closed" : "left unclaimed"}, and never holds the next input`, { timeout: 30_000 }, async t => {
-    const root = mkdtempSync(join(tmpdir(), "fleet-tui-receipt-"));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "fleet-tui-receipt-")));
     const agentDir = join(root, "agent");
     const cwd = join(root, "worktree");
     mkdirSync(agentDir);
@@ -138,7 +138,7 @@ if (mode === "close-unclaimed" && ${closes}) {
 });
 
 test("a turn ends once: not while its host waits to claim it, and not in the gap before the owner record", { timeout: 30_000 }, async t => {
-    const root = mkdtempSync(join(tmpdir(), "fleet-turn-once-"));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "fleet-turn-once-")));
     const agentDir = join(root, "agent"), cwd = join(root, "worktree");
     mkdirSync(agentDir); mkdirSync(cwd);
     const originalDir = process.env.PI_CODING_AGENT_DIR;
@@ -185,7 +185,7 @@ writeFileSync(dir + "/" + key + ".receipt.json", JSON.stringify({ failure: "fixt
 test("an attached Hub finds the previous journal, rebuilds its history from the receipts and names the command that continues the session", async t => {
     const { createExecutionHistoryStore } = await import("./ui/history-store.ts");
     const { durableResumeCommand } = await import("./durable-entry.ts");
-    const root = mkdtempSync(join(tmpdir(), "fleet-attach-"));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "fleet-attach-")));
     const agentDir = join(root, "agent"), cwd = join(root, "worktree");
     mkdirSync(agentDir); mkdirSync(cwd);
     const originalDir = process.env.PI_CODING_AGENT_DIR;
@@ -262,7 +262,7 @@ test("an attached Hub finds the previous journal, rebuilds its history from the 
 });
 
 test("a message sent while a request runs steers it with its next tool result; one it never reads becomes the next request", { timeout: 30_000 }, async t => {
-    const root = mkdtempSync(join(tmpdir(), "fleet-steer-"));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "fleet-steer-")));
     const agentDir = join(root, "agent"), cwd = join(root, "worktree");
     mkdirSync(agentDir); mkdirSync(cwd);
     const originalDir = process.env.PI_CODING_AGENT_DIR;
@@ -331,7 +331,7 @@ for (const [scenario, title] of [
     ["recover", "a background result survives detachment during admission without automatic replay"],
     ["switch", "a late background reviewer result cannot start an operator turn in a new session"],
 ] as const) test(title, { timeout: 30_000 }, async t => {
-    const root = mkdtempSync(join(tmpdir(), "fleet-steer-dispatch-"));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "fleet-steer-dispatch-")));
     const agentDir = join(root, "agent"), cwd = join(root, "worktree"), evidence = join(root, "evidence");
     mkdirSync(agentDir); mkdirSync(cwd); mkdirSync(evidence);
     const originalDir = process.env.PI_CODING_AGENT_DIR;
@@ -344,8 +344,8 @@ import { randomUUID } from "node:crypto";
 const [dir, key, mode] = process.argv.slice(2);
 if (mode) process.exit(1);
 const command = JSON.parse(readFileSync(dir + "/" + key + ".command.json", "utf8"));
-const stat = readFileSync("/proc/" + process.pid + "/stat", "utf8");
-const instance = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() + ":" + stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+const { processInstance } = await import(${JSON.stringify(new URL("./process-instance.ts", import.meta.url).href)});
+const instance = processInstance(process.pid);
 writeFileSync(dir + "/" + key + ".owner.json", JSON.stringify({ pid: process.pid, instance }), { mode: 0o600 });
 const id = randomUUID();
 const text = command.content !== "ask the reviewer" ? "unexpected follow-up" : await new Promise(resolve => {
@@ -455,7 +455,7 @@ process.disconnect();
 });
 
 test("the host closes only a request nobody claimed, under the owner lock", t => {
-    const store = mkdtempSync(join(tmpdir(), "af-close-unclaimed-"));
+    const store = realpathSync(mkdtempSync(join(tmpdir(), "af-close-unclaimed-")));
     t.after(() => rmSync(store, { recursive: true, force: true }));
     const host = new URL("./durable-entry-host.ts", import.meta.url).pathname;
     const key = digest("unstarted");
@@ -485,7 +485,7 @@ test("the host closes only a request nobody claimed, under the owner lock", t =>
 });
 
 test("reconciliation needs the operator's record and a dead owner; otherwise the store is untouched", t => {
-    const store = mkdtempSync(join(tmpdir(), "af-reconcile-"));
+    const store = realpathSync(mkdtempSync(join(tmpdir(), "af-reconcile-")));
     t.after(() => rmSync(store, { recursive: true, force: true }));
     const host = new URL("./durable-entry-host.ts", import.meta.url).pathname;
     const key = digest("interrupted");

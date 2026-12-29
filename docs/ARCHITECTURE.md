@@ -163,8 +163,8 @@ harness. The Hub runs as two processes ([durable-hub.md](durable-hub.md)):
   whose host stopped without a receipt is reported as `effect unknown` and never replayed.
 
 The launcher (`pi-session.ts` with `lib/hub-backend.ts`) starts only this Durable form. It refuses,
-with the reason, every launch Durable cannot serve: a platform other than Linux x64/arm64 with
-procfs, `--no-session`, `--api-key`, Pi's history flags and `--hub-backend legacy`. The Legacy
+with the reason, every launch Durable cannot serve: a platform other than Linux with procfs or
+macOS (x64/arm64), `--no-session`, `--api-key`, Pi's history flags and `--hub-backend legacy`. The Legacy
 backend, where Pi ran the operator's turn in the Hub process, was removed. Three independent axes
 shape the runtime:
 
@@ -595,8 +595,9 @@ injection controls prevent same-uid cross-process escape (for example Linux Yama
 and disabled legacy TIOCSTI). Linux enforcement is exercised on a real bubblewrap host. Seatbelt
 canonicalizes only trusted runtime/artifact/temp aliases such as `/tmp` → `/private/tmp`, while user
 scope grants retain strict symlink rejection; its only device write exceptions are literal
-`/dev/null` and `/dev/tty`, never a blanket `/dev` grant. The Seatbelt profile has contract coverage
-but still requires a Darwin runtime check before T6c is fully verified.
+`/dev/null` and `/dev/tty`, never a blanket `/dev` grant. The Seatbelt profile is exercised
+on a real macOS host. Seatbelt cannot end a child with its parent as `--die-with-parent` does, so on
+macOS every native child watches its Hub's process id and ends its own group (`child-parent-watch.ts`).
 
 T4 adds a code-owned effective-tool catalog without creating another recovery policy. Every
 application of work-mode tools compares the actual active catalog before and after
@@ -730,7 +731,7 @@ These are the external systems Agent Fleet assumes or integrates with — not np
 | --- | --- | --- |
 | **[pi](https://github.com/badlogic/pi-mono)** (or your pi install) | Primary coding-agent runtime; loads harnesses, extensions, prompts, and role files | Yes for `just fleet` |
 | **Pi + Pi Durable 1.11.0** (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-durable`) | The Hub window and the Durable host that runs each operator request; pinned in `.pi/harnesses` and installed by `just fleet deps` | Yes for the Hub |
-| **Linux x64/arm64 with procfs; `bwrap`** | The Hub's owner identity and descriptor-pinned reads need procfs; ordinary inspection can use read tools alone | Linux for the Hub, `bwrap` for editors, reviewer shells, active checks and profiles requiring isolation |
+| **Linux with procfs and `bwrap`, or macOS with `sandbox-exec` (x64/arm64)** | Owner identity (`process-instance.ts`) and pinned reads (`durable-role-read-target.ts`) use procfs on Linux, and `ps`, `sysctl` and `/.vol` on macOS; ordinary inspection can use read tools alone | One of them for the Hub, its sandbox for editors, reviewer shells, active checks and profiles requiring isolation |
 | **[herdr](https://herdr.dev)** | Workspace control plane: Hub/peer panes, presence push events | Required for `--herdr`, `just fleet conductor hermes` and `just fleet peer` (except with `--here`); optional for bare `just fleet` |
 | **[Claude Code](https://docs.anthropic.com/en/docs/claude-code)** | First-class coms peer via the [coms bridge](claude-code-coms-bridge.md) — cross-model review and analysis. Never an install target: it hosts no skills, commands, or role files | Optional peer |
 | **Hermes** | Remote human-in-the-loop (Telegram relay for hub questions — [coms-hermes-bridge](coms-hermes-bridge.md)) and the Desktop fleet panel ([hermes-desktop-plugins](hermes-desktop-plugins.md), needs v0.19.0+ and the Desktop app) | Optional |

@@ -9,6 +9,8 @@ is the one thing a fake cannot prove.
 Run: python3 .pi/agent-fleet/hermes/plugins/agent-fleet-herdr/dashboard/tasks.test.py
 """
 
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -256,6 +258,19 @@ class SiblingImportTest(unittest.TestCase):
             self.assertIn("no monitor adapter", result["reason"])
         finally:
             tasks._load_adapter = original
+
+
+class ProcessInstanceTest(unittest.TestCase):
+    def test_a_live_process_has_a_stable_instance_and_a_dead_one_has_none(self):
+        own = tasks._process_instance(os.getpid())
+        self.assertRegex(own, r"^[0-9A-Fa-f-]{36}:\d+$")
+        self.assertEqual(tasks._process_instance(os.getpid()), own)
+        child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+        self.assertIsNotNone(tasks._process_instance(child.pid))
+        child.kill()
+        child.communicate()
+        for pid in (child.pid, 0, -1, None, "1"):
+            self.assertIsNone(tasks._process_instance(pid))
 
 
 if __name__ == "__main__":

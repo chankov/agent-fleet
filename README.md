@@ -78,8 +78,8 @@ For a separate Fleet workspace and session-scoped `--worktree` selection, see
 
 ### Install into a repository
 
-Requirements: Linux (x64 or arm64) for the Hub, Node.js 22.19 or newer, and Pi. A working `bwrap`
-sandbox enables editors, reviewer shells and active checks. `just fleet deps` installs the pinned Pi and Pi Durable
+Requirements: Linux or macOS (x64 or arm64) for the Hub, Node.js 22.19 or newer, and Pi. A working
+sandbox (`bwrap` on Linux, the built-in `sandbox-exec` on macOS) enables editors, reviewer shells and active checks. `just fleet deps` installs the pinned Pi and Pi Durable
 1.11.0 the Hub runs on. See [Durable Hub](docs/durable-hub.md#requirements).
 
 From the **target repository**. The first install goes through `npx` — `just

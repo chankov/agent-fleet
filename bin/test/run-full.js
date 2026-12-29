@@ -65,6 +65,8 @@ const fullTestPatterns = [
   ".pi/agent-fleet/scripts/fleet-codex*.test.ts",
   ".pi/agent-fleet/scripts/lib/fleet-command.test.ts",
   ".pi/agent-fleet/scripts/lib/hub-backend.test.ts",
+  ".pi/harnesses/agent-hub/process-instance.test.ts",
+  ".pi/harnesses/agent-hub/child-parent-watch.test.ts",
   ".pi/agent-fleet/scripts/lib/flow-command.test.ts",
   ".pi/agent-fleet/scripts/lib/flow-maintenance.test.ts",
   ".pi/agent-fleet/scripts/workflows/lib/env.test.ts",

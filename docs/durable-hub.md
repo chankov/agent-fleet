@@ -20,7 +20,7 @@ practices, the Verification Contract, coms) is described in the
 | A message typed while the operator worked queued behind the turn or interrupted it. | Agents work in the background, so the operator is usually free and reads a message at once. A message typed while a request runs **steers** it: it reaches the operator with its next tool result. `/hub-stop` stops the request and its agents. |
 | Esc interrupted the operator. | Esc does not reach the host. Use `/hub-stop`, or `/hub-cancel <requestId>` for a specific request. |
 | The Hub process watched its own context and compacted its Pi session. | Pi Durable compacts the operator's conversation in the host; `/compact` and `/hub-compact` ask for a Durable compaction. |
-| Ran on any platform Pi supports, also with `--no-session` or `--api-key`. | Needs Linux (x64 or arm64) with procfs, a persistent session and configured Pi credentials. Other launches are refused with the reason. |
+| Ran on any platform Pi supports, also with `--no-session` or `--api-key`. | Needs Linux with procfs or macOS (x64 or arm64), a persistent session and configured Pi credentials. Other launches are refused with the reason. |
 | `--hub-backend legacy` and `AGENT_FLEET_DURABLE_ENABLED=0` selected Legacy. | `--hub-backend legacy` is refused. `AGENT_FLEET_DURABLE_ENABLED=0` refuses new Hub sessions; attaching still works. |
 | `pi -e .pi/harnesses/agent-hub/index.ts` started a Hub. | Start a Hub with `just fleet`. A plain `pi -e` launch is not supported. |
 
@@ -31,15 +31,34 @@ The differences are listed under [Differences for the operator](#differences-for
 
 ## Requirements
 
-- Linux on x64 or arm64, with `/proc`.
+- Linux on x64 or arm64 with `/proc`, or macOS on x64 or arm64.
 - Node.js 22.19 or newer.
 - Pi and Pi Durable 1.11.0 beside the Hub runtime. `just fleet deps` installs them (or
   `just fleet setup --allow-exec`); the launcher stops at its preflight until they are there.
 - A Pi agent directory outside the worktree (the default `~/.pi/agent` is) and configured Pi
   credentials. `--api-key` is refused.
-- A working `bwrap` user-namespace sandbox for editors, reviewer shells, active checks and profiles
+- A working write sandbox (`bwrap` with user namespaces on Linux, the built-in `sandbox-exec` on macOS) for editors, reviewer shells, active checks and profiles
   requiring write isolation. Without it the launcher warns you. The Hub still starts and ordinary
   inspection can use the read tools alone.
+
+### macOS
+
+The Hub gives the same guarantees on macOS through that system's own facilities:
+
+| Guarantee | Linux | macOS |
+|---|---|---|
+| A recycled process id is never taken for the host that owns a request | `/proc` start time and boot id | `ps` start time (whole seconds) and the boot session id |
+| An approved file is the file that is opened, also when a directory is replaced in between | descriptors under `/proc/self/fd` | inode paths under `/.vol`. A path must also use the file's exact name on disk, because macOS usually ignores case |
+| Editors and checks write only inside their scope | `bwrap` | Seatbelt (`sandbox-exec`) |
+| Agents stop when the Hub process is killed | `bwrap` ends them at once | each agent checks for its Hub twice a second |
+
+Some limits remain on macOS:
+
+- Checks in the isolated container (`AGENT_FLEET_REVIEW_TEST_IMAGE`) and the reviewer's private
+  shared memory are Linux only.
+- Seatbelt does not nest. A Hub started inside another sandbox runs without editors and checks, and says so.
+- Peer messaging uses a Unix socket, whose whole path must fit in 103 bytes. The default `~/.pi/coms`
+  does; choose a short path if you set `PI_COMS_DIR`.
 
 ## How a request runs
 

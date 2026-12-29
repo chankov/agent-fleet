@@ -39,7 +39,7 @@ large.
 A Pi workspace has one public runtime entry point. Bare Fleet loads Fleet Core
 plus Agent Hub with its one **operator**, in the current terminal. The Hub runs on
 Pi Durable: each operator turn is a request that a separate host process runs and
-records ([Durable Hub](durable-hub.md)). It needs Linux (x64 or arm64), Node.js
+records ([Durable Hub](durable-hub.md)). It needs Linux or macOS (x64 or arm64), Node.js
 22.19+ and `just fleet deps`:
 
 ```bash

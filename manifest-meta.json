@@ -919,6 +919,8 @@
             ".pi/harnesses/agent-hub/policy/profile-runtime.ts",
             ".pi/harnesses/agent-hub/config/model-profiles.ts",
             ".pi/harnesses/agent-hub/scope-gate.js",
+            ".pi/harnesses/agent-hub/child-parent-watch.ts",
+            ".pi/harnesses/agent-hub/process-instance.ts",
             ".pi/harnesses/agent-hub/write-isolation.ts",
             ".pi/harnesses/agent-hub/deterministic-fs.ts",
             ".pi/harnesses/agent-hub/helpers.ts",

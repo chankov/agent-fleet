@@ -2,8 +2,10 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, sta
 import { open, type FileHandle } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 
-// Linux-only pilot. The host supplies trusted procfs; the SDK never sees these
-// descriptor paths. File contents can change; this binds the file object only.
+// Node has no openat, so each platform supplies a kernel path that names an open
+// directory by object, not by spelling: procfs descriptors on Linux, volfs
+// (/.vol/<device>/<inode>) on macOS. The SDK never sees these paths. File contents
+// can change; this binds the file object only.
 export type ReadTarget = Readonly<{ path: string; close(): Promise<void> }>;
 const pins = new WeakMap<ReadTarget, { directories: readonly string[]; file: string }>();
 const procFd = '/proc/self/fd';
@@ -11,12 +13,30 @@ const procFd = '/proc/self/fd';
 const oPath = 0o10000000;
 const procSuperMagic = 0x9fa0;
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-const pinFlags = oPath | constants.O_NOFOLLOW;
+// XNU's O_EVTONLY, the closest macOS has to O_PATH: it does not keep a volume busy, but
+// needs read permission. The pin is only ever used for stat, never for content.
+const oEvtOnly = 0x8000;
+const pinFlags = process.platform === 'darwin' ? oEvtOnly | constants.O_NOFOLLOW | constants.O_NONBLOCK : oPath | constants.O_NOFOLLOW;
 export const ROLE_READ_TARGET_UNAVAILABLE = 'descriptor_relative_read_unavailable';
 
 function hasRoleReadPlatform(): boolean {
-	return process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch) && typeof constants.O_DIRECTORY === 'number' &&
-		typeof constants.O_NOFOLLOW === 'number' && statfsSync(procFd).type === procSuperMagic;
+	if (!['x64', 'arm64'].includes(process.arch) || typeof constants.O_DIRECTORY !== 'number' || typeof constants.O_NOFOLLOW !== 'number') return false;
+	// volfs has no filesystem type of its own; the probe and every walk check what it opened.
+	return process.platform === 'darwin' || (process.platform === 'linux' && statfsSync(procFd).type === procSuperMagic);
+}
+
+/** A path prefix that resolves inside the open directory, wherever that directory is now. */
+function inside(fd: number, stat: { dev: bigint; ino: bigint }): string {
+	return process.platform === 'darwin' ? `/.vol/${stat.dev}/${stat.ino}` : `${procFd}/${fd}`;
+}
+
+/**
+ * macOS filesystems usually ignore case and Unicode form, and /.vol and firmlinks add
+ * further names. Path policy compares spellings, so accept only the canonical one.
+ */
+function canonicalSpelling(path: string): boolean {
+	// realpath keeps the data volume's own mount path, a second name for every user file.
+	return process.platform !== 'darwin' || (!path.toLowerCase().startsWith('/system/volumes/') && realpathSync.native(path) === path);
 }
 
 /** Probe real operations on a known directory; never read directory or file contents. */
@@ -25,12 +45,13 @@ export function supportsRoleReadTarget(): boolean {
 		if (!hasRoleReadPlatform()) return false;
 		const root = openSync('/', directoryFlags);
 		try {
-			const reopened = openSync(`${procFd}/${root}/.`, directoryFlags);
+			const rootStat = fstatSync(root, { bigint: true });
+			const reopened = openSync(`${inside(root, rootStat)}/.`, directoryFlags);
 			try {
-				const pin = openSync(`${procFd}/${reopened}/.`, pinFlags);
+				const pin = openSync(`${inside(reopened, fstatSync(reopened, { bigint: true }))}/.`, pinFlags);
 				try {
 					const stat = fstatSync(pin, { bigint: true });
-					return stat.isDirectory() && identity(stat) === identity(fstatSync(root, { bigint: true }));
+					return stat.isDirectory() && identity(stat) === identity(rootStat);
 				} finally { closeSync(pin); }
 			} finally { closeSync(reopened); }
 		} finally { closeSync(root); }
@@ -57,13 +78,18 @@ async function walk<T>(path: string, leaf: (at: string, ids: readonly string[], 
 	}
 	const name = parts.pop()!;
 	const directories: FileHandle[] = [];
+	const ids: string[] = [];
 	try {
-		directories.push(await open('/', directoryFlags));
-		for (const part of parts) {
-			directories.push(await open(`${procFd}/${directories.at(-1)!.fd}/${part}`, directoryFlags));
+		// An open directory keeps its inode, so the prefix cannot come to name another one.
+		let prefix = '';
+		for (const part of ['', ...parts]) {
+			const dir = await open(`${prefix}/${part}`, directoryFlags);
+			directories.push(dir);
+			const stat = await dir.stat({ bigint: true });
+			ids.push(identity(stat));
+			prefix = inside(dir.fd, stat);
 		}
-		const ids = await Promise.all(directories.map(async dir => identity(await dir.stat({ bigint: true }))));
-		return await leaf(`${procFd}/${directories.at(-1)!.fd}/${name}`, ids, directories);
+		return await leaf(`${prefix}/${name}`, ids, directories);
 	} finally {
 		await closeAll(directories);
 	}
@@ -72,6 +98,7 @@ async function walk<T>(path: string, leaf: (at: string, ids: readonly string[], 
 /** Before Damage Control: pin identity, never open the file for content. */
 export function identifyRoleReadTarget(path: string): Promise<ReadTarget> {
 	return walk(path, async (at, directories, handles) => {
+		if (!canonicalSpelling(path)) throw Error('Authorized SDK target must use its canonical path');
 		const leaf = await open(at, pinFlags);
 		handles.push(leaf);
 		const stat = await leaf.stat({ bigint: true });

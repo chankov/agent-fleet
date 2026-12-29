@@ -2,7 +2,7 @@
 // with the reason, every launch Durable cannot serve. Pure: the launcher supplies the
 // environment and the platform probes, so every rule here is testable.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 
 export interface HubBackendSelection {
 	/** True for a Hub session; false for any other Pi session this launcher starts. */
@@ -14,16 +14,30 @@ export interface HubBackendSelection {
 }
 
 export interface DurablePlatform {
-	/** Durable owner identity and descriptor-pinned role reads need Linux procfs. */
-	procfs(): boolean;
-	/** Editors, reviewer shells and active checks require the bwrap sandbox. */
+	/** Durable owner identity and pinned role reads: procfs on Linux; ps, sysctl and /.vol on macOS. */
+	host(): boolean;
+	/** Editors, reviewer shells and active checks require the write sandbox: bwrap on Linux, Seatbelt on macOS. */
 	sandbox(): boolean;
+	/** The sandbox to name when it does not work. */
+	sandboxName: string;
+}
+
+const darwin = process.platform === 'darwin';
+
+function hostSupported(): boolean {
+	if (!['x64', 'arm64'].includes(process.arch)) return false;
+	if (!darwin) return process.platform === 'linux' && existsSync('/proc/self/stat');
+	const { dev, ino } = statSync('/', { bigint: true });
+	return ['/bin/ps', '/usr/sbin/sysctl', `/.vol/${dev}/${ino}/.`].every(path => existsSync(path));
 }
 
 export const hostPlatform: DurablePlatform = {
-	procfs: () => process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch) && existsSync('/proc/self/stat'),
+	host: hostSupported,
+	sandboxName: darwin ? 'sandbox-exec' : 'bwrap',
 	sandbox: () => {
-		try { return spawnSync('bwrap', ['--die-with-parent', '--ro-bind', '/', '/', '--', 'true'], { stdio: 'ignore', timeout: 5_000 }).status === 0; }
+		const [command, args] = darwin ? ['sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']]
+			: ['bwrap', ['--die-with-parent', '--ro-bind', '/', '/', '--', 'true']] as const;
+		try { return spawnSync(command, args, { stdio: 'ignore', timeout: 5_000 }).status === 0; }
 		catch { return false; }
 	},
 };
@@ -55,7 +69,7 @@ export function selectHubBackend(options: readonly string[], hub: boolean, env: 
 	const ephemeral = forwarded.find(arg => EPHEMERAL.includes(flag(arg)));
 	if (ephemeral) throw Error(`The Hub needs a persistent session and configured Pi credentials, so it does not start with ${flag(ephemeral)}`);
 	if (env.AGENT_FLEET_DURABLE_ENABLED === '0' && !attach) throw Error('New Hub sessions are disabled (AGENT_FLEET_DURABLE_ENABLED=0); attach to an existing one with --fleet-session <id>');
-	if (!platform.procfs()) throw Error('The Hub requires Linux (x64 or arm64) with procfs');
-	if (!platform.sandbox()) return { durable: true, forwarded, notice: 'No working bwrap sandbox. Ordinary inspection can run without bash. Restore bwrap for editors, reviewer checks and profiles that require isolation.' };
+	if (!platform.host()) throw Error('The Hub requires Linux (x64 or arm64) with procfs, or macOS (x64 or arm64)');
+	if (!platform.sandbox()) return { durable: true, forwarded, notice: `No working ${platform.sandboxName} sandbox. Ordinary inspection can run without bash. Restore ${platform.sandboxName} for editors, reviewer checks and profiles that require isolation.` };
 	return { durable: true, forwarded };
 }

@@ -104,7 +104,7 @@ AF_TEST_CONCURRENCY=2 npm run test:full
 fast and portability lanes rerun failed tests.
 
 The repository tests run on the Pi in `devDependencies` (1.11.0). The Hub runs on
-the Pi and Pi Durable 1.11.0 pinned in `.pi/harnesses` (Linux, Node.js 22.19+; see
+the Pi and Pi Durable 1.11.0 pinned in `.pi/harnesses` (Linux or macOS, Node.js 22.19+; see
 [docs/durable-hub.md](docs/durable-hub.md)), while native children and peers accept
 any Pi from 1.1.0 up. The real-Pi lifecycle probes (goal, `/tree`, specialist
 results, context continuity, watchdog silence) therefore run on both. `npm run test:pi-probes:min` installs Pi 1.1.0 into

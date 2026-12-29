@@ -210,7 +210,7 @@ just fleet doctor    # exit 0 = nothing to repair, 2 = repairable findings
 just fleet           # Hub/operator with the editor, researcher and reviewer roles
 ```
 
-The Hub runs on Pi Durable and needs Linux (x64 or arm64) and Node.js 22.19+; see
+The Hub runs on Pi Durable and needs Linux or macOS (x64 or arm64) and Node.js 22.19+; see
 [Durable Hub](durable-hub.md) for the requirements and for continuing a session with
 `just fleet --fleet-session <id>`.
 

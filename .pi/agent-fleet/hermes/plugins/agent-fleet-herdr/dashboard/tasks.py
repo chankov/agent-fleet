@@ -32,10 +32,12 @@ plugin was archived, or only this one was installed — that is `available:
 False` with a reason, never an exception.
 """
 
+import calendar
 import hashlib
 import json
 import os
 import stat
+import subprocess
 import time
 import uuid
 import importlib.util
@@ -228,6 +230,32 @@ def attach_output(monitor, roots: list[dict]) -> list[dict]:
     return roots
 
 
+def _darwin_tool(*command):
+    return subprocess.run(command, capture_output=True, check=True, timeout=5, text=True,
+                          env={"LC_ALL": "C", "TZ": "UTC"}).stdout.split()
+
+
+def _process_instance(pid):
+    """The identity the Hub records for a live process (agent-hub/process-instance.ts).
+
+    None when the process is gone, a zombie, or cannot be identified.
+    """
+    if type(pid) is not int or pid < 1:
+        return None
+    try:
+        if sys.platform == "darwin":
+            state, _, month, day, clock, year = _darwin_tool("/bin/ps", "-o", "stat=,lstart=", "-p", str(pid))
+            start = calendar.timegm(time.strptime(f"{day} {month} {year} {clock}", "%d %b %Y %H:%M:%S"))
+            boot, = _darwin_tool("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid")
+        else:
+            proc = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+            state, start = proc[0].decode(), proc[19].decode()
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except (OSError, IndexError, ValueError, subprocess.SubprocessError):
+        return None
+    return None if state[0] in "ZX" else f"{boot}:{start}"
+
+
 def _decision_state(data, ident):
     directory = Path(data["directory"])
     key = data["key"]
@@ -257,13 +285,10 @@ def _decision_state(data, ident):
         if end.get("id") != ident:
             return "unconfirmed"
         return "cancelled" if end.get("cancelled") is True else "finished"
-    try:
-        proc = Path(f'/proc/{data["pid"]}/stat').read_bytes().rsplit(b') ', 1)[1].split()
-        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-        if proc[0] in (b'Z', b'X') or boot + ':' + proc[19].decode() != data.get("instance"):
-            return "ui_disconnected" if data.get("instance") else "unconfirmed"
-    except FileNotFoundError:
-        return "ui_disconnected" if data.get("instance") else "unconfirmed"
+    if not data.get("instance"):
+        return "unconfirmed"
+    if _process_instance(data["pid"]) != data["instance"]:
+        return "ui_disconnected"
     if (directory / f"{key}.receipt.json").exists():
         return "finished"
     return "waiting_decision" if time.time()*1000 < wait["expiresAt"] else "expired"
@@ -336,12 +361,7 @@ def _durable_rows(pane_id, env):
         pid = owner.get("pid")
         if type(pid) is not int or pid < 1 or not owner.get("instance"):
             return False
-        try:
-            proc = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
-            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-            return proc[0] not in (b"Z", b"X") and boot + ":" + proc[19].decode() == owner["instance"]
-        except (OSError, IndexError):
-            return False
+        return _process_instance(pid) == owner["instance"]
 
     rows = []
     try:

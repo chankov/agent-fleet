@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { EventEmitter, once } from 'node:events';
@@ -20,7 +20,7 @@ import { PROFILE_ENV } from './policy/profile-runtime.ts';
 import { createDamageHubSession } from './damage-guard-hub.ts';
 import type { DamagePhysicalLease } from './damage-guard-owners.ts';
 import { normalizeSystem1Config } from '../lib/system1/config-v2.js';
-import { linuxUserNamespaceSandboxAvailable } from './write-isolation.ts';
+import { nativeSandboxAvailable } from './write-isolation.ts';
 import { supportsRoleReadTarget } from './durable-role-read-target.ts';
 
 for (const scenario of ['editor-permissions', 'editor-crash', 'editor-bridge', 'editor-approval', 'editor-allow'] as const) {
@@ -657,7 +657,7 @@ test('one SDK child runs two guarded reads and drops transport without late sett
 	}
 });
 
-test('pilot sandbox protects live owner roots and cancels the pinned SDK child', { timeout: 50_000, skip: !supportsRoleReadTarget() || !linuxUserNamespaceSandboxAvailable() }, async t => {
+test('pilot sandbox protects live owner roots and cancels the pinned SDK child', { timeout: 50_000, skip: !supportsRoleReadTarget() || !nativeSandboxAvailable() }, async t => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'fleet-role-sandbox-')));
 	const cwd = join(root, 'project');
 	const scratch = join(root, 'scratch');
@@ -772,17 +772,20 @@ test('pilot sandbox protects live owner roots and cancels the pinned SDK child',
 			...base, taskId: 'worker-sandbox', dispatchId: 'dispatch-sandbox', operationId: 'operation-sandbox', attemptId: 'attempt-sandbox',
 			scope: ['notes.txt'], prompt: 'Read notes.txt for the researcher.',
 			onToolProcess: proc => {
-				supervisorCommand = readFileSync(`/proc/${proc.pid}/cmdline`).toString();
+				supervisorCommand = process.platform === 'linux' ? readFileSync(`/proc/${proc.pid}/cmdline`).toString()
+					: execFileSync('/bin/ps', ['-ww', '-o', 'command=', '-p', String(proc.pid)], { encoding: 'utf8' });
 			},
 		});
 		assert.equal(answered.status, 'answered', answered.reason);
 		assert.equal(answered.text, 'operator-saw-SOURCE-MARKER');
 		assert.equal(answered.nativeIsolation?.applied, true);
 		assert.equal(answered.nativeIsolation?.failClosed, true);
-		assert.equal(answered.nativeIsolation?.mechanism, 'bubblewrap');
-		assert.match(supervisorCommand, /bwrap/);
+		assert.equal(answered.nativeIsolation?.mechanism, process.platform === 'darwin' ? 'seatbelt' : 'bubblewrap');
+		assert.match(supervisorCommand, process.platform === 'darwin' ? /sandbox-exec/ : /bwrap/);
 		assert.ok(answered.supervisionPid);
-		assert.notEqual(answered.childPid, answered.supervisionPid, 'SDK pid is pipe correlation, not the wrapper pid');
+		// bwrap supervises the SDK child; sandbox-exec becomes it.
+		if (process.platform === 'darwin') assert.equal(answered.childPid, answered.supervisionPid);
+		else assert.notEqual(answered.childPid, answered.supervisionPid, 'SDK pid is pipe correlation, not the wrapper pid');
 		assert.equal(answered.session?.shutdowns, 1);
 		assert.equal(answered.session?.toolPids[0], answered.childPid);
 		assert.equal(leases.at(-1)?.identity.signal.aborted, true);
@@ -802,7 +805,7 @@ test('pilot sandbox protects live owner roots and cancels the pinned SDK child',
 		assert.ok(supervisor);
 		assert.throws(() => process.kill(supervisor, 0), { code: 'ESRCH' });
 		assert.ok(cancelled.childPid);
-		assert.notEqual(cancelled.childPid, supervisor);
+		if (process.platform !== 'darwin') assert.notEqual(cancelled.childPid, supervisor);
 		assert.throws(() => process.kill(cancelled.childPid!, 0), { code: 'ESRCH' });
 		assert.equal(leases.at(-1)?.identity.signal.aborted, true);
 		assert.equal(existsSync(join(roleAttemptStorePath(cancelAttempt), 'role-receipt.json')), false);
@@ -831,7 +834,7 @@ test('pilot sandbox protects live owner roots and cancels the pinned SDK child',
 	}
 });
 
-test('reviewer catalog uses one exact sandboxed SDK read and refuses unsupported calls', { timeout: 180_000, skip: !supportsRoleReadTarget() || !linuxUserNamespaceSandboxAvailable() }, async t => {
+test('reviewer catalog uses one exact sandboxed SDK read and refuses unsupported calls', { timeout: 180_000, skip: !supportsRoleReadTarget() || !nativeSandboxAvailable() }, async t => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'fleet-role-catalog-')));
 	const cwd = join(root, 'project');
 	const scratch = join(root, 'scratch');
@@ -1080,7 +1083,7 @@ test('reviewer catalog uses one exact sandboxed SDK read and refuses unsupported
 	}
 });
 
-test('inspection mode correlates one descriptor-backed result and refuses an unread reference', { timeout: 120_000, skip: !supportsRoleReadTarget() || !linuxUserNamespaceSandboxAvailable() }, async t => {
+test('inspection mode correlates one descriptor-backed result and refuses an unread reference', { timeout: 120_000, skip: !supportsRoleReadTarget() || !nativeSandboxAvailable() }, async t => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'fleet-inspection-')));
 	const cwd = join(root, 'project');
 	const scratch = join(root, 'scratch');

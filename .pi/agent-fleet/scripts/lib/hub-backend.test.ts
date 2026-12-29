@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { selectHubBackend, type DurablePlatform } from './hub-backend.ts';
+import { hostPlatform, selectHubBackend, type DurablePlatform } from './hub-backend.ts';
 
-const linux: DurablePlatform = { procfs: () => true, sandbox: () => true };
-const noSandbox: DurablePlatform = { procfs: () => true, sandbox: () => false };
-const other: DurablePlatform = { procfs: () => false, sandbox: () => { throw Error('sandbox is not probed without procfs'); } };
+const linux: DurablePlatform = { host: () => true, sandbox: () => true, sandboxName: 'bwrap' };
+const noSandbox: DurablePlatform = { ...linux, sandbox: () => false };
+const other: DurablePlatform = { ...linux, host: () => false, sandbox: () => { throw Error('sandbox is not probed on an unsupported host'); } };
 const select = (args: string[], platform = linux, env: NodeJS.ProcessEnv = {}) => selectHubBackend(args, true, env, platform);
 
 test('a Hub is always a Durable session', () => {
@@ -17,11 +17,12 @@ test('without the sandbox the Hub still starts and says what is refused', () => 
 	const selected = select([], noSandbox);
 	assert.equal(selected.durable, true);
 	assert.match(selected.notice!, /bwrap.*inspection.*without bash.*editors.*checks/);
+	assert.match(select([], { ...noSandbox, sandboxName: 'sandbox-exec' }).notice!, /No working sandbox-exec.*Restore sandbox-exec/);
 });
 
 test('a launch Durable cannot serve is refused with its reason, never started another way', () => {
-	assert.throws(() => select([], other), /requires Linux/);
-	assert.throws(() => select(['--fleet-session', 'id'], other), /requires Linux/);
+	assert.throws(() => select([], other), /requires Linux .* or macOS/);
+	assert.throws(() => select(['--fleet-session', 'id'], other), /requires Linux .* or macOS/);
 	for (const args of [['--no-session'], ['--api-key', 'k'], ['--api-key=k']]) assert.throws(() => select(args), /persistent session and configured Pi credentials/);
 	for (const args of [['--continue'], ['-c'], ['--resume'], ['--session', 's'], ['--fork=s'], ['--continue', '--fleet-session', 'id']]) assert.throws(() => select(args), /--fleet-session <id>/);
 });
@@ -40,4 +41,9 @@ test('the disable switch refuses new Hubs and still permits attachment', () => {
 
 test('a non-Hub session never parses the Hub backend flag', () => {
 	assert.deepEqual(selectHubBackend(['--hub-backend', 'legacy'], false, {}, other), { durable: false, forwarded: ['--hub-backend', 'legacy'] });
+});
+
+test('the real probe admits a Linux or macOS host', { skip: !['linux', 'darwin'].includes(process.platform) }, () => {
+	assert.equal(hostPlatform.host(), true);
+	assert.equal(hostPlatform.sandboxName, process.platform === 'darwin' ? 'sandbox-exec' : 'bwrap');
 });

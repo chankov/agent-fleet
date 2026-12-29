@@ -1,5 +1,6 @@
 import { createCompactionMonitor } from "./context-compaction-monitor.ts";
 import { COMPACTION_MIN_PERCENT, COMPACTION_EARLY_PERCENT, COMPACTION_TARGET_PERCENT, COMPACTION_MAX_PERCENT, compactionRearmed, compactionShortOfTarget } from "../lib/context-compaction-policy.js";
+import { watchParent } from "./child-parent-watch.ts";
 import type {ExtensionAPI,ExtensionContext} from "@earendil-works/pi-coding-agent";
 import {createHash,randomUUID} from "node:crypto";
 import {SettingsManager,buildSessionContext} from "@earendil-works/pi-coding-agent";
@@ -28,6 +29,7 @@ function shortOfOutputRoom(usage:ReturnType<ExtensionContext["getContextUsage"]>
 
 /** Trusted common physical-attempt adapter. Never receives System1 credentials. */
 export default function contextContinuityChild(pi:ExtensionAPI) {
+ watchParent(); // Before any return: it does not depend on context continuity.
  const channel=parseContextChannel(process.env[CONTEXT_CHANNEL_ENV]);
  if(!contextContinuityCompatibility(currentPiRuntimeVersion()).supported)return;
  const assignment=channel??{socket:"",owner:createHash("sha256").update(randomUUID()).digest("hex"),attempt:randomUUID(),token:""};

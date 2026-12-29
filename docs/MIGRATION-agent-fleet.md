@@ -11,7 +11,7 @@ This guide covers the major releases. Each change breaks something different:
 | 5 | The orchestrator work mode removed; one operator | Scripts using `--work-mode`, habits built on `/af-work-mode` or Alt+M | [One operator](#5-one-operator-the-orchestrator-work-mode-is-removed) |
 | 6 | Three runtime roles with practices replace the 14 personas; native teams and peer groups removed (2.3.0) | Dispatches, overrides and profiles that name a persona; `teams.yaml`, `peers.yaml`, `just fleet team …`, `/af-agents-*` | [Roles](#6-three-runtime-roles-replace-the-personas) |
 | 7 | No task tier; a confirmed goal starts a task; the watchdog's silence rule replaces the turn deadline; reviews close on a findings list | `agent-turn-timeout-s` in overrides, habits built on `set_task_tier` and tiers, reviewer prompts that return only a verdict | [Goal-led tasks](#7-goal-led-tasks-no-tier) |
-| 8 | The Hub runs on Pi Durable only; the Legacy backend is removed | Non-Linux machines, Node.js older than 22.19, `--continue`/`--resume`/`--session` for a Hub, `--no-session`, `--api-key`, `--hub-backend legacy`, plain `pi -e …/agent-hub/index.ts` launches, Esc to stop the operator | [Durable Hub](#8-the-hub-runs-on-pi-durable) |
+| 8 | The Hub runs on Pi Durable only; the Legacy backend is removed | Windows machines, Node.js older than 22.19, `--continue`/`--resume`/`--session` for a Hub, `--no-session`, `--api-key`, `--hub-backend legacy`, plain `pi -e …/agent-hub/index.ts` launches, Esc to stop the operator | [Durable Hub](#8-the-hub-runs-on-pi-durable) |
 
 If you read only one thing: **update with `just fleet setup --dry-run` first.**
 The plan names every file it will overwrite, and this release changes enough
@@ -412,13 +412,14 @@ unchanged; how you start, stop, continue and recover a Hub changed. The full des
 
 ### Before upgrading
 
-- **Linux only for the Hub.** It needs Linux on x64 or arm64 with procfs. On any other platform
+- **Linux or macOS for the Hub.** It needs Linux on x64 or arm64 with procfs, or macOS on x64 or arm64
+  (versions 3.0.0 to 3.0.3 refused macOS). On any other platform
   `just fleet` no longer starts a Hub (coms peers and `just flow` are not affected).
 - **Node.js 22.19 or newer** (previously 18).
 - **Run `just fleet deps` once** (or `just fleet setup --allow-exec`). The Hub runtime pins Pi and
   Pi Durable 1.11.0 in `.pi/harnesses`, and `just fleet` stops at its preflight until they are
   installed.
-- **A `bwrap` user-namespace sandbox** for editors, reviewer shells, active checks and profiles
+- **A working write sandbox** (`bwrap` with user namespaces on Linux, the built-in `sandbox-exec` on macOS) for editors, reviewer shells, active checks and profiles
   requiring isolation. Without it the Hub still starts. Ordinary inspection can use read tools alone.
 
 ### What changes in daily use

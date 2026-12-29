@@ -79,8 +79,9 @@ test('unavailable descriptor metadata stops the pilot before admitting or claimi
 	const opened: number[] = [];
 	const closed: number[] = [];
 	const openProbe = t.mock.method(fs, 'openSync', (...args: Parameters<typeof originalOpen>) => {
-		if (typeof args[0] === 'string' && args[0].startsWith('/proc/self/fd/') &&
-			typeof args[1] === 'number' && (args[1] & 0o10000000)) throw Error('fixture: metadata pin unavailable');
+		const [prefix, pinFlag] = process.platform === 'darwin' ? ['/.vol/', 0x8000] : ['/proc/self/fd/', 0o10000000];
+		if (typeof args[0] === 'string' && args[0].startsWith(prefix) &&
+			typeof args[1] === 'number' && (args[1] & pinFlag)) throw Error('fixture: metadata pin unavailable');
 		const fd = originalOpen(...args);
 		opened.push(fd);
 		return fd;
@@ -110,6 +111,19 @@ test('unavailable descriptor metadata stops the pilot before admitting or claimi
 	assert.equal(refused.reason, 'descriptor_relative_read_unavailable');
 	assert.equal(admissions, 0);
 	assert.deepEqual(readdirSync(root), []);
+});
+
+test('macOS role read targets accept only the canonical name of a file', { skip: process.platform !== 'darwin' }, async t => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'fleet-role-names-')));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const file = join(root, 'secret.txt');
+	writeFileSync(file, 'fixture');
+	symlinkSync(file, join(root, 'link.txt'));
+	const { dev, ino } = fs.statSync(root, { bigint: true });
+	await (await identifyRoleReadTarget(file)).close();
+	for (const alias of [join(root, 'SECRET.txt'), join(root, 'link.txt'), `/.vol/${dev}/${ino}/secret.txt`, `/System/Volumes/Data${file}`]) {
+		await assert.rejects(identifyRoleReadTarget(alias), undefined, alias);
+	}
 });
 
 test('role read target detects replacement of the scoped fixture directory', { skip: !supportsRoleReadTarget() }, async t => {

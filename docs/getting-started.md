@@ -54,9 +54,9 @@ just fleet peer claude-reviewer --runner claude-code --read-only --project af
                                                 # one addressable peer in a pane of its own
 ```
 
-The Hub needs Linux (x64 or arm64), Node.js 22.19 or newer and the pinned Pi and
+The Hub needs Linux or macOS (x64 or arm64), Node.js 22.19 or newer and the pinned Pi and
 Pi Durable that `just fleet deps` installs; reviewers and editors also need a
-working `bwrap` sandbox ([requirements](durable-hub.md#requirements)).
+working sandbox: `bwrap` on Linux, the built-in `sandbox-exec` on macOS ([requirements](durable-hub.md#requirements)).
 
 The operator works directly and dispatches a role with practices when that
 helps, for example an editor with `planning`, `implementation` and `testing`.
