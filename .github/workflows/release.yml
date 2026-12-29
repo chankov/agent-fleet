@@ -17,11 +17,12 @@ permissions:
 jobs:
   installer-matrix:
     name: Installer (${{ matrix.os }})
-    timeout-minutes: 12
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Intel: the arm64 macOS pool repeatedly had no free runner, which cancelled releases.
+        os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +50,7 @@ jobs:
       # CI qualification is the fast lane. The full suite stays available locally
       # via npm run test:full and is intentionally not run here.
       - name: Fast suite
-        timeout-minutes: 10
+        timeout-minutes: 18
         run: npm run test:fast
       - name: Verify generated manifest
         run: npm run check:manifest

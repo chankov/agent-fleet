@@ -124,7 +124,7 @@ inside a test, or `test.after?.(…)` in a fixture helper that has no `t`.
 The Release workflow runs the same Linux/macOS validation on pull requests and
 main. PR jobs have read-only permissions and cannot publish. Publishing runs only
 on main after both validation jobs pass. Repository administrators should make
-`Installer (ubuntu-latest)` and `Installer (macos-latest)` required status checks
+`Installer (ubuntu-latest)` and `Installer (macos-15-intel)` required status checks
 for main and require PRs; workflow files alone do not prevent direct pushes or
 merging failed checks. This change does not configure repository protection.
 

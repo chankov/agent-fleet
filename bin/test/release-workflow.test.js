@@ -15,7 +15,7 @@ test("PRs and releases share Linux/macOS validation without PR publishing author
   assert.equal(workflow.on.pull_request_target, undefined);
   assert.deepEqual(workflow.permissions, { contents: "read" });
   const checks = workflow.jobs["installer-matrix"];
-  assert.deepEqual(checks.strategy.matrix.os, ["ubuntu-latest", "macos-latest"]);
+  assert.deepEqual(checks.strategy.matrix.os, ["ubuntu-latest", "macos-15-intel"]);
   assert.equal(checks.permissions, undefined);
   assert.equal(checks.secrets, undefined);
   const commands = checks.steps.map(step => step.run).filter(Boolean);
